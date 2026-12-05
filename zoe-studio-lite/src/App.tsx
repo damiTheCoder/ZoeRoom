@@ -447,12 +447,17 @@ function App() {
   ) => {
     const previous = message.previous?.trim();
     if (previous) {
+      const previousKey = previous.toLowerCase();
       setDetections((current) =>
-        current.filter((item) => item.reference !== previous),
+        current.filter(
+          (item) =>
+            (item.reference ?? "").trim().toLowerCase() !== previousKey,
+        ),
       );
       setQueue((current) =>
         current.filter(
-          (item) => formatReference(item) !== previous,
+          (item) =>
+            formatReference(item).trim().toLowerCase() !== previousKey,
         ),
       );
       // Stop the old countdown; the corrected detection re-arms it.
