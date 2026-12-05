@@ -12,7 +12,7 @@ speech recogniser mangles.
 
 ```text
 zoe-studio-lite/   React + Tauri desktop app (SQLite Bible, projector, UI)
-zoe-engine/        Python perception engine (SenseVoice, VAD, parser, DeepSeek)
+zoe-engine/        Python perception engine (SenseVoice, streaming Zipformer, VAD, parser, DeepSeek)
 ```
 
 - `zoe-studio-lite/README.md` — app features, phases, build and verification.
@@ -47,6 +47,7 @@ committed:
 | --- | --- | --- |
 | Bible database (~288 MB) | `zoe-studio-lite/src-tauri/resources/bible.db` | `npm run bible:build` |
 | SenseVoice + Silero VAD models (~229 MB) | `zoe-studio-lite/src-tauri/resources/models/` | Download from the sherpa-onnx releases, as described in `zoe-engine/README.md` |
+| Streaming Zipformer (~68 MB) | `zoe-studio-lite/src-tauri/resources/models/streaming-zipformer/` | Download `sherpa-onnx-streaming-zipformer-en-2023-06-26` from the sherpa-onnx releases |
 | Packaged sidecar (~53 MB) | `zoe-studio-lite/src-tauri/binaries/` | Build with PyInstaller (above) |
 
 ## DeepSeek API key
@@ -67,6 +68,7 @@ cd zoe-engine
   test_audio_diagnostics.py \
   test_paraphrase_matcher.py \
   test_partial_reference.py \
+  test_streaming_recognizer.py \
   test_streaming.py
 ```
 

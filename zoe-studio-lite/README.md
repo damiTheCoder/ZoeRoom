@@ -521,6 +521,46 @@ Regression tests: **73 passed, 91 subtests**, including partial-reference
 dedup, async worker tests, paraphrase dedup by reference, and the new timing
 defaults.
 
+## Phase 10 — Streaming Zipformer dual pipeline
+
+Phase 9 left direct references limited by SenseVoice's offline decode. Phase 10
+adds a small streaming transducer alongside it:
+
+- `sherpa-onnx-streaming-zipformer-en-2023-06-26` lives in
+  `src-tauri/resources/models/streaming-zipformer/` and is loaded by
+  `zoe-engine/streaming_asr.py`.
+- Every 80 ms chunk is fed to both the streaming recognizer and the
+  VAD/SenseVoice pipeline.
+- Streaming text drives the live transcript and immediate direct-reference
+  parsing. SenseVoice remains the final transcript and the paraphrase source.
+- If the final SenseVoice reference differs, the engine emits
+  `DETECTION_CORRECTION`. If the streaming text grows from a partial reference
+  (“verse six” → “verse sixteen”), that correction also replaces the earlier
+  card.
+- `USE_STREAMING_PARTIALS=true` enables the path; set it to `false` for the
+  SenseVoice-only Phase 9 behavior. If the model directory is absent, the
+  engine logs a warning and falls back automatically.
+
+Measured on the 4-core host with a real-time-paced “Turn to John chapter 3
+verse 16” recording:
+
+| Stage | Time |
+| --- | ---: |
+| Streaming “TO JOHN CHAPTER THREE VERSE SIX” | 2,724 ms |
+| Tentative John 3:6 detection | 2,726 ms |
+| Streaming “TO JOHN CHAPTER THREE VERSE SIXTEEN” | 3,018 ms |
+| **John 3:6 → John 3:16 correction** | **3,019 ms (+255 ms after last word)** |
+| SenseVoice settled transcript | 4,370 ms |
+
+The white/settled transcript still comes from SenseVoice and matches
+“Turn to John chapter 3 verse 16.” The paraphrase FTS path is unchanged and
+still uses SenseVoice text.
+
+The small streaming model is trained on LibriSpeech and is more voice-sensitive
+than SenseVoice; the macOS “Daniel” TTS was recognized fully, while some other
+TTS voices dropped the final “sixteen”. In a noisy room it can be disabled with
+`USE_STREAMING_PARTIALS=false`.
+
 ## Run
 
 ```bash

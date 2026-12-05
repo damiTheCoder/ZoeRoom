@@ -10,7 +10,11 @@ export type Verse = {
   loading?: boolean;
 };
 
-export type DetectionSource = "sensevoice" | "deepseek" | "paraphrase";
+export type DetectionSource =
+  | "sensevoice"
+  | "deepseek"
+  | "paraphrase"
+  | "streaming";
 
 export type Detection = Verse & {
   confidence: number;
@@ -18,6 +22,7 @@ export type Detection = Verse & {
   source?: DetectionSource;
   kind?: string;
   matchedText?: string;
+  reference?: string;
   /** A DeepSeek "checking..." placeholder card. */
   pending?: boolean;
   raw?: string;

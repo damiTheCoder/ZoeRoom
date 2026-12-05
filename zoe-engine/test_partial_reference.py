@@ -105,6 +105,84 @@ class PartialReferenceTests(unittest.TestCase):
         )
         self.assertEqual(self.emitted(), [])
 
+    def test_streaming_reference_is_corrected_by_final(self):
+        state = main.EngineState(quiet=True)
+        now = time.monotonic()
+        state.streaming_reference = "John 3:16"
+        state.streaming_raw = "JOHN 3 16"
+        state.streaming_at = now
+
+        text = "Genesis 1:1"
+        update = main.ASRUpdate(
+            time=now + 0.5,
+            text=text,
+            words=[(word, 0.95) for word in text.split()],
+        )
+        main.process_update(update, state)
+
+        corrections = [
+            event
+            for event in self.detections
+            if event.get("type") == "DETECTION_CORRECTION"
+        ]
+        self.assertTrue(corrections, "no DETECTION_CORRECTION emitted")
+        self.assertEqual(corrections[-1]["previous"], "John 3:16")
+        self.assertEqual(corrections[-1]["reference"], "Genesis 1:1")
+        self.assertEqual(corrections[-1]["source"], "sensevoice")
+
+    def test_streaming_growth_corrects_the_earlier_card(self):
+        state = main.EngineState(quiet=True)
+        now = time.monotonic()
+        main._maybe_emit_partial_reference(
+            state,
+            "TO JOHN CHAPTER THREE VERSE SIX",
+            now,
+            source="streaming",
+        )
+        main._maybe_emit_partial_reference(
+            state,
+            "TO JOHN CHAPTER THREE VERSE SIXTEEN",
+            now + 0.3,
+            source="streaming",
+        )
+
+        detections = self.emitted()
+        corrections = [
+            event
+            for event in self.detections
+            if event.get("type") == "DETECTION_CORRECTION"
+        ]
+        self.assertEqual(detections[0]["reference"], "John 3:6")
+        self.assertTrue(corrections, "streaming growth was not corrected")
+        self.assertEqual(corrections[-1]["previous"], "John 3:6")
+        self.assertEqual(corrections[-1]["reference"], "John 3:16")
+        self.assertEqual(corrections[-1]["source"], "streaming")
+
+    def test_final_without_reference_removes_streaming_card(self):
+        state = main.EngineState(quiet=True)
+        now = time.monotonic()
+        state.streaming_reference = "John 3:16"
+        state.streaming_raw = "JOHN 3 16"
+        state.streaming_at = now
+
+        text = "Good morning church"
+        update = main.ASRUpdate(
+            time=now + 0.5,
+            text=text,
+            words=[(word, 0.95) for word in text.split()],
+        )
+        main.process_update(update, state)
+
+        corrections = [
+            event
+            for event in self.detections
+            if event.get("type") == "DETECTION_CORRECTION"
+        ]
+        self.assertTrue(corrections)
+        self.assertEqual(corrections[-1]["previous"], "John 3:16")
+        self.assertIsNone(corrections[-1]["reference"])
+        self.assertFalse(corrections[-1]["passed"])
+
 
 if __name__ == "__main__":
     unittest.main()

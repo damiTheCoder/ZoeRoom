@@ -43,12 +43,25 @@ export type ZoeDetectionCancelledMessage = {
   raw?: string;
 };
 
+export type ZoeDetectionCorrectionMessage = {
+  type: "DETECTION_CORRECTION";
+  previous?: string | null;
+  reference?: string | null;
+  confidence?: number;
+  passed?: boolean;
+  kind?: string;
+  source?: string;
+  matched_text?: string;
+  raw?: string;
+};
+
 type ZoeSocketMessage =
   | { type: "TRANSCRIPT_LIVE"; text?: string }
   | { type: "TRANSCRIPT_SETTLED"; text?: string }
   | ZoeDetectionMessage
   | ZoeDetectionPendingMessage
   | ZoeDetectionCancelledMessage
+  | ZoeDetectionCorrectionMessage
   | DeepseekConfigMessage
   | BibleConfigMessage
   | { type: "AI_STATE"; listening?: boolean };
@@ -58,6 +71,7 @@ type UseZoeSocketOptions = {
   onDetection?: (message: ZoeDetectionMessage) => void;
   onDetectionPending?: (message: ZoeDetectionPendingMessage) => void;
   onDetectionCancelled?: (message: ZoeDetectionCancelledMessage) => void;
+  onDetectionCorrection?: (message: ZoeDetectionCorrectionMessage) => void;
   deepseekApiKey?: string;
   deepseekEnabled?: boolean;
   deepseekClearKey?: boolean;
@@ -96,6 +110,7 @@ export function useZoeSocket({
   onDetection,
   onDetectionPending,
   onDetectionCancelled,
+  onDetectionCorrection,
   deepseekApiKey = "",
   deepseekEnabled = true,
   deepseekClearKey = false,
@@ -119,12 +134,19 @@ export function useZoeSocket({
   const onDetectionRef = useRef(onDetection);
   const onDetectionPendingRef = useRef(onDetectionPending);
   const onDetectionCancelledRef = useRef(onDetectionCancelled);
+  const onDetectionCorrectionRef = useRef(onDetectionCorrection);
 
   useEffect(() => {
     onDetectionRef.current = onDetection;
     onDetectionPendingRef.current = onDetectionPending;
     onDetectionCancelledRef.current = onDetectionCancelled;
-  }, [onDetection, onDetectionCancelled, onDetectionPending]);
+    onDetectionCorrectionRef.current = onDetectionCorrection;
+  }, [
+    onDetection,
+    onDetectionCancelled,
+    onDetectionCorrection,
+    onDetectionPending,
+  ]);
 
   const handleMessage = useCallback((raw: string) => {
     let message: ZoeSocketMessage | null = null;
@@ -168,6 +190,10 @@ export function useZoeSocket({
       }
       case "DETECTION_CANCELLED": {
         onDetectionCancelledRef.current?.(message);
+        return;
+      }
+      case "DETECTION_CORRECTION": {
+        onDetectionCorrectionRef.current?.(message);
         return;
       }
       case "AI_STATE": {

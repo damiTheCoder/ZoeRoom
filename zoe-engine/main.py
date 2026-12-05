@@ -62,6 +62,8 @@ from scripture_parser import (
 )
 import deepseek_extractor
 import paraphrase_matcher
+import streaming_asr
+import config
 from auto_trigger import AutoTrigger
 from ws_bridge import bridge
 from zoe_client import send_detection_event, send_reference, send_transcript_update
@@ -290,7 +292,12 @@ class FixedChunker:
 
 
 def _accept_audio(
-    engine, chunk, on_partial, on_final, partial_worker=None
+    engine,
+    chunk,
+    on_partial,
+    on_final,
+    partial_worker=None,
+    on_streaming_text=None,
 ) -> None:
     """Feed one exact audio chunk to the SenseVoice/VAD engine."""
     data = np.asarray(chunk, dtype=np.float32).reshape(-1)
@@ -302,16 +309,32 @@ def _accept_audio(
             file=sys.stderr,
             flush=True,
         )
-    engine.accept_audio(data, on_partial, on_final, partial_worker)
+    engine.accept_audio(
+        data,
+        on_partial,
+        on_final,
+        partial_worker,
+        on_streaming_text,
+    )
 
 
 def _flush_chunker(
-    engine, chunker: FixedChunker, on_partial, on_final, partial_worker=None
+    engine,
+    chunker: FixedChunker,
+    on_partial,
+    on_final,
+    partial_worker=None,
+    on_streaming_text=None,
 ) -> None:
     partial = chunker.flush()
     if partial is not None:
         _accept_audio(
-            engine, partial, on_partial, on_final, partial_worker
+            engine,
+            partial,
+            on_partial,
+            on_final,
+            partial_worker,
+            on_streaming_text,
         )
 
 
@@ -343,6 +366,15 @@ class EngineState:
     # References already emitted from a partial, so the final segment does not
     # broadcast/queue them a second time.
     partial_references: dict = field(default_factory=dict)
+    # Last reference emitted from the streaming/SenseVoice partial path. The
+    # final SenseVoice pass corrects it if the two disagree.
+    last_partial_reference: Optional[str] = None
+    last_partial_raw: str = ""
+    last_partial_at: float = 0.0
+    # The streaming transducer's latest reference; used for final correction.
+    streaming_reference: Optional[str] = None
+    streaming_raw: str = ""
+    streaming_at: float = 0.0
 
 
 def _print_update(update, state: EngineState) -> None:
@@ -551,7 +583,7 @@ def _partial_reference_candidate(text: str) -> bool:
 
 
 def _maybe_emit_partial_reference(
-    state: EngineState, text: str, now: float
+    state: EngineState, text: str, now: float, source: str = "sensevoice"
 ) -> None:
     """Parse a partial immediately and broadcast a direct detection."""
     if not _partial_reference_candidate(text):
@@ -576,15 +608,67 @@ def _maybe_emit_partial_reference(
         return
 
     reference = format_reference(metadata)
-    seen_at = state.partial_references.get(reference)
-    if seen_at is not None and now - seen_at < 5.0:
-        return
-
     minimum = min(confidences)
     if minimum < MIN_REFERENCE_CONFIDENCE:
         return
 
     raw = str(metadata.get("raw") or reference).strip()
+    # Remember the newest reference per source; the final SenseVoice segment
+    # corrects the streaming card when the two disagree.
+    previous_streaming = state.streaming_reference
+    previous_streaming_at = state.streaming_at
+    if source == "streaming":
+        state.streaming_reference = reference
+        state.streaming_raw = raw
+        state.streaming_at = now
+    else:
+        state.last_partial_reference = reference
+        state.last_partial_raw = raw
+        state.last_partial_at = now
+
+    # Streaming output can grow from a valid-but-wrong reference (e.g. "verse
+    # six") to the full one ("verse sixteen"). Replace the earlier card rather
+    # than leaving both in Recent Detections.
+    if (
+        source == "streaming"
+        and previous_streaming
+        and previous_streaming != reference
+        and now - previous_streaming_at < 10.0
+    ):
+        _emit_detection_correction(
+            state,
+            previous_streaming,
+            reference,
+            minimum,
+            True,
+            "direct",
+            raw,
+            source="streaming",
+        )
+        state.last_direct_time = now
+        state.detected += 1
+        state.partial_references[reference] = now
+        state.dedup.mark_sent(reference, raw, text, now)
+        if send_reference(
+            str(metadata["book"]),
+            int(metadata["chapter"]),
+            int(metadata["verse_start"]),
+            int(metadata["verse_end"]),
+        ):
+            state.sent += 1
+            if not HTTP_DISABLED:
+                state.trigger.arm()
+        LOGGER.info(
+            "Streaming reference corrected %r -> %r",
+            previous_streaming,
+            reference,
+        )
+        return
+
+    seen_at = state.partial_references.get(reference)
+    if seen_at is not None and now - seen_at < 5.0:
+        return
+
     state.last_direct_time = now
     emitted = _emit_detection(
         state,
@@ -594,7 +678,7 @@ def _maybe_emit_partial_reference(
         True,
         "direct",
         now,
-        source="sensevoice",
+        source=source,
         matched_text=raw,
     )
     if not emitted:
@@ -787,6 +871,64 @@ def _maybe_run_llm_paraphrase(state: EngineState, text: str) -> None:
     ).start()
 
 
+def _emit_detection_correction(
+    state: EngineState,
+    previous: str,
+    reference: Optional[str],
+    confidence: float = 0.0,
+    passed: bool = False,
+    kind: str = "direct",
+    raw: str = "",
+    source: str = "sensevoice",
+) -> None:
+    """Tell the studio that a newer transcript replaced a partial hit."""
+    bridge.broadcast(
+        {
+            "type": "DETECTION_CORRECTION",
+            "previous": previous,
+            "reference": reference,
+            "confidence": round(float(confidence), 4),
+            "passed": bool(passed),
+            "kind": kind,
+            "source": source,
+            "matched_text": raw or reference or "",
+            "raw": raw,
+        }
+    )
+    send_detection_event(
+        raw or reference or previous,
+        reference,
+        confidence,
+        passed,
+        kind,
+        f"correction:{previous}",
+    )
+    LOGGER.info("Corrected streaming reference %r -> %r", previous, reference)
+
+
+def _recent_partial_reference(
+    state: EngineState, now: float
+) -> Tuple[Optional[str], str]:
+    if (
+        state.streaming_reference
+        and now - state.streaming_at < 10.0
+    ):
+        return state.streaming_reference, state.streaming_raw
+    if (
+        state.last_partial_reference
+        and now - state.last_partial_at < 10.0
+    ):
+        return state.last_partial_reference, state.last_partial_raw
+    return None, ""
+
+
+def _clear_partial_reference(state: EngineState) -> None:
+    state.last_partial_reference = None
+    state.last_partial_raw = ""
+    state.streaming_reference = None
+    state.streaming_raw = ""
+
+
 def process_update(update, state: EngineState) -> None:
     """Handle one finalized SenseVoice segment.
 
@@ -814,6 +956,20 @@ def process_update(update, state: EngineState) -> None:
         state.last_direct_time = now
     if metadata is None:
         raw = tail_text.strip()
+        previous, previous_raw = _recent_partial_reference(state, now)
+        if previous:
+            # The streaming/SenseVoice partial suggested a reference, but the
+            # final high-quality text has none. Remove the tentative card.
+            _emit_detection_correction(
+                state,
+                previous,
+                None,
+                0.0,
+                False,
+                "direct",
+                previous_raw or previous,
+            )
+            _clear_partial_reference(state)
         if raw and _looks_like_reference(raw):
             confidence = min(
                 (conf for _, conf in tail[-8:]), default=0.0
@@ -837,10 +993,6 @@ def process_update(update, state: EngineState) -> None:
         return
 
     reference = format_reference(metadata)
-    partial_at = state.partial_references.get(reference)
-    if partial_at is not None and now - partial_at < 5.0:
-        LOGGER.info("Final duplicate of partial reference %r suppressed", reference)
-        return
     minimum = min(confidences)
     raw = str(metadata.get("raw") or reference).strip()
     chapter_only = int(metadata.get("verse_end", 0)) >= 999
@@ -853,9 +1005,24 @@ def process_update(update, state: EngineState) -> None:
     else:
         kind = "rejected"
 
+    previous, _previous_raw = _recent_partial_reference(state, now)
+    if previous and previous != reference:
+        _emit_detection_correction(
+            state, previous, reference, minimum, passed, kind, raw
+        )
+        _clear_partial_reference(state)
+        return
+
+    partial_at = state.partial_references.get(reference)
+    if partial_at is not None and now - partial_at < 5.0:
+        LOGGER.info("Final duplicate of partial reference %r suppressed", reference)
+        _clear_partial_reference(state)
+        return
+
     emitted = _emit_detection(
         state, raw, reference, minimum, passed, kind, now, matched_text=raw
     )
+    _clear_partial_reference(state)
 
     if chapter_only:
         if emitted:
@@ -1218,6 +1385,22 @@ class SenseVoiceEngine:
             SENSEVOICE_RMS_THRESHOLD,
         )
 
+        self.streaming = None
+        self.last_streaming_text = ""
+        if config.USE_STREAMING_PARTIALS:
+            stream_dir = config.STREAMING_MODEL_DIR or str(
+                root / config.STREAMING_MODEL_SUBDIR
+            )
+            try:
+                self.streaming = streaming_asr.StreamingRecognizer(
+                    stream_dir, config.STREAMING_NUM_THREADS
+                )
+                LOGGER.info("Streaming partials enabled: %s", stream_dir)
+            except Exception as exc:
+                LOGGER.warning("Streaming partials disabled: %s", exc)
+        else:
+            LOGGER.info("Streaming partials disabled by USE_STREAMING_PARTIALS")
+
     def transcribe(self, samples: np.ndarray) -> str:
         audio = np.asarray(samples, dtype=np.float32).reshape(-1)
         if audio.size < int(0.2 * SAMPLE_RATE):
@@ -1230,11 +1413,30 @@ class SenseVoiceEngine:
         return _strip_sensevoice_tags(raw_text)
 
     def accept_audio(
-        self, samples, on_partial, on_final, worker=None
+        self,
+        samples,
+        on_partial,
+        on_final,
+        worker=None,
+        on_streaming_text=None,
     ) -> None:
         audio = np.asarray(samples, dtype=np.float32).reshape(-1)
         if audio.size == 0:
             return
+
+        # Dual pipeline: the streaming transducer runs on every chunk for
+        # instant direct-reference detection; SenseVoice remains the final.
+        if self.streaming is not None and on_streaming_text is not None:
+            try:
+                stream_text = self.streaming.accept(audio)
+                if stream_text and stream_text != self.last_streaming_text:
+                    self.last_streaming_text = stream_text
+                    on_streaming_text(stream_text)
+                if self.streaming.is_endpoint():
+                    self.streaming.reset()
+                    self.last_streaming_text = ""
+            except Exception:
+                LOGGER.exception("Streaming ASR decode failed")
 
         self.audio_diagnostics.observe(audio)
 
@@ -1327,6 +1529,9 @@ class SenseVoiceEngine:
         self.vad.flush()
         self._drain_finals(on_final, worker)
         self.last_partial_text = ""
+        if self.streaming is not None:
+            self.streaming.reset()
+            self.last_streaming_text = ""
 
 
 def _final_update(text: str) -> ASRUpdate:
@@ -1353,7 +1558,7 @@ def _log_paraphrase_status() -> None:
         )
 
 
-def _make_callbacks(state: EngineState):
+def _make_callbacks(state: EngineState, broadcast_partials: bool = True):
     if state.paraphrase_scanner is None:
         # The LLM paraphrase check is only useful when the local FTS index is
         # available; this also keeps unit tests fully offline.
@@ -1382,10 +1587,22 @@ def _make_callbacks(state: EngineState):
         if _debug_asr_enabled():
             print(f"[ASR] partial text={text!r}", file=sys.stderr, flush=True)
         send_transcript_update(text, "")
-        bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": text})
+        if broadcast_partials:
+            bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": text})
         # Direct references must not wait for the VAD final segment.
         _maybe_emit_partial_reference(state, text, time.monotonic())
         scanner.feed_partial(text)
+
+    def on_streaming_text(text: str) -> None:
+        text = text.strip()
+        if not text or not useful(text):
+            return
+        bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": text})
+        # Instant direct-reference path; the paraphrase scanner stays on the
+        # higher-quality SenseVoice partials/finals.
+        _maybe_emit_partial_reference(
+            state, text, time.monotonic(), source="streaming"
+        )
 
     def on_final(text: str) -> None:
         text = text.strip()
@@ -1400,7 +1617,7 @@ def _make_callbacks(state: EngineState):
         process_update(update, state)
         scanner.feed_final(text)
 
-    return on_partial, on_final
+    return on_partial, on_final, on_streaming_text
 
 
 def run_microphone(
@@ -1420,7 +1637,10 @@ def run_microphone(
 
     engine = SenseVoiceEngine(model_dir)
     state = EngineState(quiet=quiet)
-    on_partial, on_final = _make_callbacks(state)
+    streaming_enabled = getattr(engine, "streaming", None) is not None
+    on_partial, on_final, on_streaming_text = _make_callbacks(
+        state, broadcast_partials=not streaming_enabled
+    )
     partial_worker = PartialASRWorker(
         engine.transcribe, on_partial, on_final
     )
@@ -1457,13 +1677,23 @@ def run_microphone(
                 except queue.Empty:
                     continue
                 _accept_audio(
-                    engine, chunk, on_partial, on_final, partial_worker
+                    engine,
+                    chunk,
+                    on_partial,
+                    on_final,
+                    partial_worker,
+                    on_streaming_text,
                 )
     except KeyboardInterrupt:
         LOGGER.info("Stopping microphone capture ...")
     finally:
         _flush_chunker(
-            engine, chunker, on_partial, on_final, partial_worker
+            engine,
+            chunker,
+            on_partial,
+            on_final,
+            partial_worker,
+            on_streaming_text,
         )
         engine.flush(on_final, partial_worker)
         partial_worker.wait_idle(3.0)
@@ -1494,7 +1724,10 @@ def run_audio_samples(
     _log_paraphrase_status()
     engine = SenseVoiceEngine(model_dir)
     state = EngineState(quiet=quiet)
-    on_partial, on_final = _make_callbacks(state)
+    streaming_enabled = getattr(engine, "streaming", None) is not None
+    on_partial, on_final, on_streaming_text = _make_callbacks(
+        state, broadcast_partials=not streaming_enabled
+    )
     partial_worker = PartialASRWorker(
         engine.transcribe, on_partial, on_final
     )
@@ -1503,10 +1736,20 @@ def run_audio_samples(
     audio = np.asarray(list(samples), dtype=np.float32).reshape(-1)
     for chunk in chunker.push(audio):
         _accept_audio(
-            engine, chunk, on_partial, on_final, partial_worker
+            engine,
+            chunk,
+            on_partial,
+            on_final,
+            partial_worker,
+            on_streaming_text,
         )
     _flush_chunker(
-        engine, chunker, on_partial, on_final, partial_worker
+        engine,
+        chunker,
+        on_partial,
+        on_final,
+        partial_worker,
+        on_streaming_text,
     )
     engine.flush(on_final, partial_worker)
     partial_worker.wait_idle(3.0)
@@ -1666,7 +1909,10 @@ class MicrophoneListener:
             return
 
         state = EngineState(quiet=self.quiet)
-        on_partial, on_final = _make_callbacks(state)
+        streaming_enabled = getattr(engine, "streaming", None) is not None
+        on_partial, on_final, on_streaming_text = _make_callbacks(
+            state, broadcast_partials=not streaming_enabled
+        )
         partial_worker = PartialASRWorker(
             engine.transcribe, on_partial, on_final
         )
@@ -1712,6 +1958,7 @@ class MicrophoneListener:
                         on_partial,
                         on_final,
                         partial_worker,
+                        on_streaming_text,
                     )
         except Exception as exc:  # pragma: no cover - environment dependent
             LOGGER.error("Microphone session failed: %s", exc)
@@ -1723,6 +1970,7 @@ class MicrophoneListener:
                         on_partial,
                         on_final,
                         partial_worker,
+                        on_streaming_text,
                     )
                     engine.flush(on_final, partial_worker)
                 except Exception:
@@ -1740,7 +1988,12 @@ class MicrophoneListener:
         # Normal stop.
         try:
             _flush_chunker(
-                engine, chunker, on_partial, on_final, partial_worker
+                engine,
+                chunker,
+                on_partial,
+                on_final,
+                partial_worker,
+                on_streaming_text,
             )
             engine.flush(on_final, partial_worker)
         except Exception:

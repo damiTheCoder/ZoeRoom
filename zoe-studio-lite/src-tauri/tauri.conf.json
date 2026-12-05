@@ -51,7 +51,12 @@
       "resources/models/sensevoice/model.int8.onnx",
       "resources/models/sensevoice/tokens.txt",
       "resources/models/sensevoice/LICENSE",
-      "resources/models/vad/silero_vad.onnx"
+      "resources/models/vad/silero_vad.onnx",
+      "resources/models/streaming-zipformer/encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+      "resources/models/streaming-zipformer/decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+      "resources/models/streaming-zipformer/joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx",
+      "resources/models/streaming-zipformer/tokens.txt",
+      "resources/models/streaming-zipformer/README.md"
     ],
     "macOS": {
       "infoPlist": "Info.plist",

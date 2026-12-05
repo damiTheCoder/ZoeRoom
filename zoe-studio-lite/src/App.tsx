@@ -25,6 +25,7 @@ import { useVersions } from "@/hooks/use-versions";
 import {
   useZoeSocket,
   type ZoeDetectionCancelledMessage,
+  type ZoeDetectionCorrectionMessage,
   type ZoeDetectionMessage,
   type ZoeDetectionPendingMessage,
 } from "@/hooks/useZoeSocket";
@@ -291,11 +292,14 @@ function App() {
       confidence,
       detectedAt: "now",
       source:
-        source === "deepseek" || source === "paraphrase"
+        source === "deepseek" ||
+        source === "paraphrase" ||
+        source === "streaming"
           ? source
           : "sensevoice",
       kind: kind || "direct",
       matchedText,
+      reference: formatReference(verse),
       loading,
     };
 
@@ -438,10 +442,40 @@ function App() {
       });
   };
 
+  const handleDetectionCorrection = (
+    message: ZoeDetectionCorrectionMessage,
+  ) => {
+    const previous = message.previous?.trim();
+    if (previous) {
+      setDetections((current) =>
+        current.filter((item) => item.reference !== previous),
+      );
+      setQueue((current) =>
+        current.filter(
+          (item) => formatReference(item) !== previous,
+        ),
+      );
+      // Stop the old countdown; the corrected detection re-arms it.
+      autoQueue.cancel();
+    }
+
+    const reference = message.reference?.trim();
+    if (!reference) return;
+    handleDetection({
+      type: "DETECTION",
+      reference,
+      confidence: message.confidence,
+      passed: message.passed,
+      kind: message.kind,
+      source: message.source,
+      matched_text: message.matched_text,
+      raw: message.raw,
+    });
+  };
+
   const handleDetectionPending = (
     message: ZoeDetectionPendingMessage,
-  ) => {
-    const raw = message.raw?.trim();
+  ) => {    const raw = message.raw?.trim();
     if (!raw) return;
     const id = `checking-${raw.toLowerCase()}`;
     const pending: Detection = {
@@ -482,6 +516,7 @@ function App() {
     onDetection: handleDetection,
     onDetectionPending: handleDetectionPending,
     onDetectionCancelled: handleDetectionCancelled,
+    onDetectionCorrection: handleDetectionCorrection,
     deepseekApiKey: deepseek.apiKey,
     deepseekEnabled: deepseek.enabled,
     deepseekClearKey,

@@ -9,6 +9,16 @@ DAMO. The model is distributed separately from this source tree.
 - GGUF/ONNX runtime project: <https://github.com/QwenAudio/SenseVoice>
 - Model card: see the Hugging Face page for the current license terms.
 
+## Streaming Zipformer
+
+The optional streaming partial model is
+`sherpa-onnx-streaming-zipformer-en-2023-06-26`, distributed through the
+sherpa-onnx `asr-models` release.
+
+- Source: <https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models>
+- Training model: <https://huggingface.co/Zengwei/icefall-asr-librispeech-streaming-zipformer-2023-05-17>
+- License: Apache License 2.0 (per the model archive's README)
+
 ## sherpa-onnx
 
 The Python runtime and native libraries are provided by **sherpa-onnx**.

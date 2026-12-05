@@ -77,9 +77,30 @@ zoe-engine/models/
 │   ├── model.int8.onnx   # ~228 MB
 │   ├── tokens.txt
 │   └── LICENSE
+├── streaming-zipformer/
+│   ├── encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx  # ~67 MB
+│   ├── decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx
+│   ├── joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx
+│   └── tokens.txt
 └── vad/
     └── silero_vad.onnx   # ~629 KB
 ```
+
+Download the streaming Zipformer with:
+
+```bash
+curl -L -o streaming.tar.bz2 \
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
+tar -xjf streaming.tar.bz2
+mkdir -p models/streaming-zipformer
+cp sherpa-onnx-streaming-zipformer-en-2023-06-26/*.int8.onnx \
+   sherpa-onnx-streaming-zipformer-en-2023-06-26/tokens.txt \
+   models/streaming-zipformer/
+```
+
+If the directory is missing, the engine logs a warning and falls back to the
+Phase 9 SenseVoice partial path. Set `USE_STREAMING_PARTIALS=false` to disable
+the streaming model deliberately.
 
 Download them with:
 
@@ -167,6 +188,9 @@ short noisy segments. If no updates appear, check the microphone device,
 | `ZOE_SENSEVOICE_MODEL_DIR` | bundled models | Override the model directory |
 | `ZOE_ASR_LANGUAGE` | `en` | SenseVoice language (`en`, `zh`, `yue`, `ja`, `ko`, `auto`) |
 | `ZOE_ASR_THREADS` | `4` | sherpa-onnx compute threads |
+| `USE_STREAMING_PARTIALS` | `true` | Enable the streaming Zipformer direct-reference path |
+| `ZOE_STREAMING_MODEL_DIR` | `models/streaming-zipformer` | Streaming transducer directory |
+| `ZOE_STREAMING_THREADS` | `2` | Streaming transducer compute threads |
 | `ZOE_PARTIAL_INTERVAL` | `0.35` | Seconds between partial VAD decodes |
 | `ZOE_PARTIAL_WINDOW` | `2.5` | Maximum seconds of audio per partial decode |
 | `ZOE_RMS_THRESHOLD` | `0.010` | Minimum segment RMS sent to SenseVoice (noise gate) |
@@ -204,8 +228,8 @@ Environment overrides include `ZOE_QUEUE_ENDPOINT`, `ZOE_TRIGGER_ENDPOINT`,
 `ZOE_ASR_LANGUAGE`, `ZOE_ASR_THREADS`, `ZOE_PARTIAL_INTERVAL`, `ZOE_VAD_*`,
 `ZOE_RMS_THRESHOLD`, `ZOE_AUDIO_*`, `ZOE_HTTP_TIMEOUT`, `ZOE_DEBUG_ASR`,
 `ZOE_AUTO_TRIGGER_DELAY`, `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`,
-`DEEPSEEK_MODEL`, `USE_LLM_FALLBACK`, `DEEPSEEK_TIMEOUT`, `ZOE_BIBLE_*` and
-`ZOE_PARAPHRASE_*`.
+`DEEPSEEK_MODEL`, `USE_LLM_FALLBACK`, `DEEPSEEK_TIMEOUT`, `ZOE_BIBLE_*`,
+`ZOE_PARAPHRASE_*`, `USE_STREAMING_PARTIALS` and `ZOE_STREAMING_*`.
 
 ### Audio diagnostics and VAD
 
@@ -259,6 +283,41 @@ partial still takes about 1.3 s under load. The audio-thread backlog is gone
 decoded; the remaining direct-reference latency is the offline ASR decode, not
 the parser, FTS5, or WebSocket. The paraphrase path reaches ~200 ms after the
 partial because FTS5 is only 1–6 ms.
+
+### Streaming Zipformer dual pipeline (Phase 10)
+
+A small streaming transducer runs alongside SenseVoice on every 80 ms chunk:
+
+- `streaming_asr.py` loads
+  `streaming-zipformer/encoder-…int8.onnx`, `decoder-…int8.onnx`,
+  `joiner-…int8.onnx`, and `tokens.txt` with
+  `sherpa_onnx.OnlineRecognizer.from_transducer`.
+- The streaming text is used for the live transcript and immediate direct
+  reference parsing (`source: "streaming"`). It does **not** feed the
+  paraphrase FTS index; SenseVoice remains the high-quality text for that.
+- SenseVoice still decodes the final VAD segment and sends
+  `TRANSCRIPT_SETTLED`. If the final reference differs from the streaming
+  reference, the engine emits `DETECTION_CORRECTION` so the UI can replace the
+  tentative card/queue entry.
+- If streaming text grows from a valid-but-incomplete reference (for example
+  “verse six” → “verse sixteen”), the engine also emits a correction so the
+  earlier card is not left behind.
+- `USE_STREAMING_PARTIALS=true` enables the path. Set it to `false` for the
+  Phase 9 SenseVoice-only partial path.
+
+Measured with a real-time-paced “Turn to John chapter 3 verse 16” recording:
+
+```
+streaming "TO JOHN CHAPTER THREE VERSE SIX"      2,724 ms  (-40 ms from last word)
+DETECTION John 3:6                                 2,726 ms
+streaming "TO JOHN CHAPTER THREE VERSE SIXTEEN"  3,018 ms  (+254 ms)
+DETECTION_CORRECTION John 3:6 -> John 3:16        3,019 ms  (+255 ms)
+TRANSCRIPT_SETTLED SenseVoice text                4,370 ms
+```
+
+The streaming model is the small LibriSpeech Zipformer; it is more sensitive
+to voice/accent than SenseVoice. If it becomes unreliable in a noisy room,
+disable it and the Phase 9 partial path remains available.
 
 ### Paraphrase detection
 
@@ -357,6 +416,7 @@ Zoe Studio exposes the React bridge at `ws://127.0.0.1:17891`:
 | `DETECTION` (paraphrase) | `{"type":"DETECTION","reference":"Psalms 23:1","confidence":0.89,"passed":true,"kind":"paraphrase","source":"paraphrase","matched_text":"the lord is my shepherd"}` |
 | `DETECTION_PENDING` | `{"type":"DETECTION_PENDING","raw":"Turn to 5 Corinthians…","source":"deepseek"}` |
 | `DETECTION_CANCELLED` | `{"type":"DETECTION_CANCELLED","raw":"Turn to 5 Corinthians…"}` |
+| `DETECTION_CORRECTION` | `{"type":"DETECTION_CORRECTION","previous":"John 3:6","reference":"John 3:16","confidence":0.95,"passed":true,"kind":"direct","source":"streaming","matched_text":"JOHN CHAPTER THREE VERSE SIXTEEN"}` |
 | `DEEPSEEK_CONFIG` | `{"type":"DEEPSEEK_CONFIG","enabled":true,"hasKey":true,"model":"deepseek-flash"}` |
 | `BIBLE_CONFIG` | `{"type":"BIBLE_CONFIG","translation":"eng-kjv2006","ready":true,"verses":31102}` |
 | `ERROR` | `{"type":"ERROR","error":"Unknown command"}` |
@@ -431,6 +491,9 @@ python -m unittest -v test_paraphrase_matcher
 # immediate partial direct-reference parsing
 python -m unittest -v test_partial_reference
 
+# streaming Zipformer wrapper smoke test (skipped if model is missing)
+python -m unittest -v test_streaming_recognizer
+
 # fixed 1280-sample chunking + live preview deduplication
 python -m unittest -v test_streaming
 ```
@@ -455,6 +518,7 @@ zoe-engine/
 ├── scripture_parser.py       # deterministic parser (unchanged)
 ├── deepseek_extractor.py     # optional DeepSeek fallback (OpenAI SDK)
 ├── paraphrase_matcher.py     # in-memory FTS5 paraphrase detection
+├── streaming_asr.py          # streaming Zipformer direct-reference path
 ├── ws_bridge.py              # WebSocket bridge for the React studio
 ├── zoe_client.py             # queue, trigger, detection, transcript clients
 ├── auto_trigger.py           # restartable 2 s quiet-period timer
@@ -467,6 +531,7 @@ zoe-engine/
 ├── test_audio_diagnostics.py
 ├── test_paraphrase_matcher.py
 ├── test_partial_reference.py
+├── test_streaming_recognizer.py
 ├── test_streaming.py
 ├── test_e2e.py
 ├── NOTICE.md

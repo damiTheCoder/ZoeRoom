@@ -125,6 +125,16 @@ SENSEVOICE_PARTIAL_INTERVAL_SECONDS = float(
 SENSEVOICE_PARTIAL_WINDOW_SECONDS = float(
     os.environ.get("ZOE_PARTIAL_WINDOW", "2.5")
 )
+
+# --- Streaming Zipformer (Phase 10) --------------------------------------
+# A small streaming transducer provides near-instant partial text for direct
+# reference detection while SenseVoice remains the high-quality final pass.
+USE_STREAMING_PARTIALS = os.environ.get(
+    "USE_STREAMING_PARTIALS", "true"
+).strip().lower() in {"1", "true", "yes", "on"}
+STREAMING_MODEL_SUBDIR = "streaming-zipformer"
+STREAMING_MODEL_DIR = os.environ.get("ZOE_STREAMING_MODEL_DIR", "").strip()
+STREAMING_NUM_THREADS = int(os.environ.get("ZOE_STREAMING_THREADS", "2"))
 # Segments quieter than this RMS are treated as room noise and never sent to
 # SenseVoice. Raise it if the microphone picks up a lot of hiss; lower it for a
 # very quiet speaker.
