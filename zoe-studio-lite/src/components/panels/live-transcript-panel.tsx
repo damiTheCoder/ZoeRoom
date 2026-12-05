@@ -16,21 +16,78 @@ import {
 } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Panel, PanelHeader, StatusDot } from "@/components/studio-panel";
-import type { TranscriptChunk } from "@/data/bible";
+import type { TranscriptChunk, TranscriptHighlight } from "@/data/bible";
 
 type LiveTranscriptPanelProps = {
   chunks: TranscriptChunk[];
+  highlights?: TranscriptHighlight[];
   transcribing: boolean;
   connected?: boolean;
   onToggleTranscribing: () => void;
   className?: string;
 };
 
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function HighlightedText({
+  text,
+  highlights,
+}: {
+  text: string;
+  highlights: TranscriptHighlight[];
+}) {
+  if (highlights.length === 0) return <>{text}</>;
+
+  const active = highlights
+    .filter(
+      (highlight) =>
+        highlight.text.trim() &&
+        text.toLowerCase().includes(highlight.text.trim().toLowerCase()),
+    )
+    .sort((a, b) => b.text.length - a.text.length);
+  if (active.length === 0) return <>{text}</>;
+
+  const pattern = new RegExp(
+    `(${active
+      .map((highlight) => escapeRegExp(highlight.text.trim()))
+      .join("|")})`,
+    "gi",
+  );
+
+  return (
+    <>
+      {text.split(pattern).map((part, index) => {
+        const match = active.find(
+          (highlight) =>
+            highlight.text.trim().toLowerCase() === part.toLowerCase(),
+        );
+        if (!match) return <span key={index}>{part}</span>;
+        return (
+          <span
+            key={`${match.id}-${index}`}
+            className={
+              match.kind === "paraphrase"
+                ? "zoe-highlight zoe-highlight-paraphrase"
+                : "zoe-highlight zoe-highlight-direct"
+            }
+          >
+            {part}
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
 function TranscriptBody({
   chunks,
+  highlights = [],
   large = false,
 }: {
   chunks: TranscriptChunk[];
+  highlights?: TranscriptHighlight[];
   large?: boolean;
 }) {
   return (
@@ -64,7 +121,7 @@ function TranscriptBody({
               chunk.settled ? "text-zinc-200" : "text-zinc-500",
             )}
           >
-            {chunk.text}
+            <HighlightedText text={chunk.text} highlights={highlights} />
             {!chunk.settled ? (
               <span className="ml-1 inline-block h-3.5 w-[1.5px] animate-pulse bg-orange-500 align-middle" />
             ) : null}
@@ -77,6 +134,7 @@ function TranscriptBody({
 
 export function LiveTranscriptPanel({
   chunks,
+  highlights = [],
   transcribing,
   connected = true,
   onToggleTranscribing,
@@ -120,7 +178,7 @@ export function LiveTranscriptPanel({
 
         <div className="relative min-h-0 flex-1">
           <ScrollArea className="h-full">
-            <TranscriptBody chunks={chunks} />
+            <TranscriptBody chunks={chunks} highlights={highlights} />
             <div ref={bottomRef} className="h-8" />
           </ScrollArea>
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#141416] via-[#141416]/80 to-transparent" />
@@ -182,7 +240,7 @@ export function LiveTranscriptPanel({
             </DialogDescription>
           </DialogHeader>
           <ScrollArea className="h-[55vh] rounded-lg border border-[#27272a] bg-[#0f0f11] p-4">
-            <TranscriptBody chunks={chunks} large />
+            <TranscriptBody chunks={chunks} highlights={highlights} large />
           </ScrollArea>
         </DialogContent>
       </Dialog>

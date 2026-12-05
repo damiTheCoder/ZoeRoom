@@ -15,6 +15,14 @@ export type ZoeDetectionMessage = {
   passed?: boolean;
   kind?: string;
   source?: string;
+  matched_text?: string;
+};
+
+export type BibleConfigMessage = {
+  type: "BIBLE_CONFIG";
+  translation?: string;
+  ready?: boolean;
+  verses?: number;
 };
 
 export type DeepseekConfigMessage = {
@@ -29,6 +37,7 @@ type ZoeSocketMessage =
   | { type: "TRANSCRIPT_SETTLED"; text?: string }
   | ZoeDetectionMessage
   | DeepseekConfigMessage
+  | BibleConfigMessage
   | { type: "AI_STATE"; listening?: boolean };
 
 type UseZoeSocketOptions = {
@@ -37,6 +46,7 @@ type UseZoeSocketOptions = {
   deepseekApiKey?: string;
   deepseekEnabled?: boolean;
   deepseekClearKey?: boolean;
+  translationId?: string;
 };
 
 type UseZoeSocketResult = {
@@ -47,12 +57,14 @@ type UseZoeSocketResult = {
   liveText: string;
   settledCount: number;
   deepseekStatus: DeepseekConfigMessage | null;
+  bibleStatus: BibleConfigMessage | null;
   sendCommand: (command: "START_LISTENING" | "STOP_LISTENING") => boolean;
   sendDeepseekConfig: (
     apiKey: string,
     enabled: boolean,
     clearKey?: boolean,
   ) => boolean;
+  sendBibleConfig: (translationId: string) => boolean;
   clearTranscript: () => void;
 };
 
@@ -70,6 +82,7 @@ export function useZoeSocket({
   deepseekApiKey = "",
   deepseekEnabled = true,
   deepseekClearKey = false,
+  translationId = "",
 }: UseZoeSocketOptions = {}): UseZoeSocketResult {
   const [status, setStatus] = useState<ZoeSocketStatus>("connecting");
   const [listening, setListening] = useState(false);
@@ -78,6 +91,9 @@ export function useZoeSocket({
   const [liveTime, setLiveTime] = useState(clockTime);
   const [deepseekStatus, setDeepseekStatus] =
     useState<DeepseekConfigMessage | null>(null);
+  const [bibleStatus, setBibleStatus] = useState<BibleConfigMessage | null>(
+    null,
+  );
 
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<number | null>(null);
@@ -131,6 +147,10 @@ export function useZoeSocket({
       }
       case "DEEPSEEK_CONFIG": {
         setDeepseekStatus(message);
+        return;
+      }
+      case "BIBLE_CONFIG": {
+        setBibleStatus(message);
         return;
       }
       default:
@@ -269,6 +289,30 @@ export function useZoeSocket({
     status,
   ]);
 
+  const sendBibleConfig = useCallback((translation: string) => {
+    const socket = socketRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    if (!translation) return false;
+
+    try {
+      socket.send(
+        JSON.stringify({
+          command: "SET_BIBLE_CONFIG",
+          translationId: translation,
+        }),
+      );
+    } catch {
+      return false;
+    }
+    return true;
+  }, []);
+
+  // Keep the engine's paraphrase index aligned with the visible translation.
+  useEffect(() => {
+    if (status !== "open" || !translationId) return;
+    sendBibleConfig(translationId);
+  }, [sendBibleConfig, status, translationId]);
+
   const clearTranscript = useCallback(() => {
     setSettled([]);
     setLiveText("");
@@ -295,8 +339,10 @@ export function useZoeSocket({
     liveText,
     settledCount: settled.length,
     deepseekStatus,
+    bibleStatus,
     sendCommand,
     sendDeepseekConfig,
+    sendBibleConfig,
     clearTranscript,
   };
 }

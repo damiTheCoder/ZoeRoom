@@ -19,18 +19,18 @@ import threading
 from typing import Any, Dict, Optional
 
 import config
-from scripture_parser import CANONICAL_BOOKS
+from scripture_parser import CANONICAL_BOOKS, extract_reference
 
 LOGGER = logging.getLogger("zoe.deepseek")
 
 SYSTEM_PROMPT = (
-    "You are a Bible reference extractor for a church presentation app. "
-    "The input is a raw speech-to-text transcript, which may contain phonetic "
-    "errors (e.g., '5 Corinthians' instead of '1 Corinthians', or 'first "
-    "grade' instead of 'first chapter'). Analyze the user's transcript, fix "
-    "obvious phonetic errors to the closest valid Bible book, and return ONLY "
-    "a JSON object with keys: book, chapter, verse. If there is no valid "
-    'Bible reference, return {"reference": "NONE"}.'
+    "You are a Bible reference extractor. First, look for explicit references "
+    "(e.g., 'John 3:16'). If none exist, look for famous Bible quotes (e.g., "
+    "'The Lord is my shepherd'). The input may contain speech-to-text "
+    "phonetic errors (e.g., '5 Corinthians' instead of '1 Corinthians', or "
+    "'first grade' instead of 'first chapter'); fix obvious phonetic errors "
+    "to the closest valid Bible book. Return JSON: "
+    '{"reference": "...", "kind": "direct" | "paraphrase"}.'
 )
 
 # Explicit repairs for common ASR/phonetic mistakes. The LLM normally returns
@@ -232,6 +232,60 @@ def _request_content(client, model: str, text: str) -> str:
     return response.choices[0].message.content or ""
 
 
+def _kind_from_payload(data: Dict[str, Any]) -> str:
+    return (
+        "paraphrase"
+        if str(data.get("kind", "")).strip().lower() == "paraphrase"
+        else "direct"
+    )
+
+
+def _fields_from_payload(
+    data: Dict[str, Any], transcript_text: str
+) -> Optional[Dict[str, Any]]:
+    """Accept either the new reference string or the old structured payload."""
+    kind = _kind_from_payload(data)
+    phonetic_book = _phonetic_book_from_transcript(transcript_text)
+
+    # The model sometimes labels a quoted verse as "direct". If the transcript
+    # does not contain an explicit reference or reference vocabulary, treat it
+    # as the paraphrase it is.
+    if kind == "direct":
+        lower = transcript_text.lower()
+        explicit = extract_reference(transcript_text) is not None
+        reference_vocab = bool(
+            re.search(r"\b\d+\b|\bchapter\b|\bverse\b|\bbook of\b", lower)
+        )
+        if not explicit and not reference_vocab:
+            kind = "paraphrase"
+
+    reference = data.get("reference")
+    if isinstance(reference, str) and reference.strip():
+        parsed = extract_reference(reference)
+        if parsed is not None:
+            verse_end = int(parsed["verse_end"])
+            verse = None if verse_end >= 999 else int(parsed["verse_start"])
+            book = str(parsed["book"])
+            if phonetic_book:
+                book = phonetic_book
+            return {
+                "book": book,
+                "chapter": int(parsed["chapter"]),
+                "verse": verse,
+                "kind": kind,
+            }
+
+    # Backwards-compatible structured form: {"book", "chapter", "verse"}.
+    book = _canonical_book(data.get("book"))
+    if phonetic_book:
+        book = phonetic_book
+    chapter = _as_positive_int(data.get("chapter"))
+    verse = _as_positive_int(data.get("verse"))
+    if book is None or chapter is None:
+        return None
+    return {"book": book, "chapter": chapter, "verse": verse, "kind": kind}
+
+
 def extract_reference_with_deepseek(
     transcript_text: str,
 ) -> Optional[Dict[str, Any]]:
@@ -280,14 +334,8 @@ def extract_reference_with_deepseek(
             LOGGER.debug("DeepSeek found no reference in %r", text)
             return None
 
-        book = _canonical_book(data.get("book"))
-        phonetic_book = _phonetic_book_from_transcript(text)
-        if phonetic_book:
-            book = phonetic_book
-        chapter = _as_positive_int(data.get("chapter"))
-        verse = _as_positive_int(data.get("verse"))
-
-        if book is None or chapter is None:
+        fields = _fields_from_payload(data, text)
+        if fields is None:
             if not is_last:
                 LOGGER.debug(
                     "DeepSeek (%s) returned unusable data %r; retrying with %s",
@@ -299,6 +347,6 @@ def extract_reference_with_deepseek(
             LOGGER.warning("DeepSeek returned an unusable reference: %r", data)
             return None
 
-        return {"book": book, "chapter": chapter, "verse": verse}
+        return fields
 
     return None

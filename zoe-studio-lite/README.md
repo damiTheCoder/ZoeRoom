@@ -423,6 +423,59 @@ Verification performed:
 4. All engine tests pass, including new audio-diagnostics and phonetic-retry
    tests.
 
+## Phase 8 / 8.5 — Paraphrase detection and transcript highlighting
+
+Quoted scripture is now detected even when the pastor does not say a
+reference.
+
+Engine:
+
+- `paraphrase_matcher.py` opens the studio's `bible.db` read-only and builds an
+  in-memory **SQLite FTS5** index for the selected translation (about 31k verses,
+  roughly 0.3 s for the KJV).
+- A `RollingBuffer` keeps the last 15 words from partial and settled
+  transcripts.
+- A scanner waits for **500 ms of stability**, then checks the longest 5-7 word
+  windows. An exact phrase match emits:
+  `{"type":"DETECTION","reference":"Psalms 23:1","confidence":0.89,"kind":"paraphrase","source":"paraphrase","matched_text":"the lord is my shepherd","passed":true}`.
+- Direct references always win. If the rolling buffer contains an explicit
+  reference, the paraphrase scanner skips that sentence.
+- Paraphrase matches are deduplicated for 10 seconds with a 2-second minimum
+  gap, so pausing to think cannot queue a burst of near-duplicates.
+- The studio sends `SET_BIBLE_CONFIG` whenever the selected translation
+  changes; the engine rebuilds the index for that translation.
+- If the local index misses, a stable buffer with scripture vocabulary can be
+  checked by DeepSeek as a paraphrase fallback (throttled).
+
+DeepSeek prompt:
+
+- The prompt now looks for explicit references first, then famous quotes, and
+  returns `{"reference": "...", "kind": "direct" | "paraphrase"}`.
+- The engine normalises that payload back to book/chapter/verse and applies the
+  `5 Corinthians` → `1 Corinthians` repair before emitting the detection.
+
+UI:
+
+- Direct detections highlight the spoken reference in **orange**; paraphrase
+  matches highlight the quoted phrase in **yellow**. Both fade out after six
+  seconds and use a subtle pulse.
+- Recent detections use a green dot + **DIRECT REFERENCE** for direct hits, and
+  a yellow dot + **PARAPHRASE MATCH** for quotes. The confidence percentage sits
+  next to the badge.
+- Both the live pane and the expanded transcript dialog render highlights.
+
+Verification performed:
+
+1. A spoken “The Lord is my shepherd, I shall not want” WAV produced a
+   `Psalms 23:1` paraphrase match with `matched_text` from the transcript.
+2. A spoken “Turn to Psalm 23, the Lord is my shepherd” detected the
+   chapter-only direct reference and suppressed the paraphrase for that
+   sentence.
+3. The FTS5 matcher returned John 3:16 for “For God so loved the world” and
+   nothing for unrelated speech.
+4. All engine tests pass, including paraphrase, dedup, direct-priority, and
+   DeepSeek kind tests.
+
 ## Run
 
 ```bash

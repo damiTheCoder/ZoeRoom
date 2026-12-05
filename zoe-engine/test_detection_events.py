@@ -87,7 +87,7 @@ class DetectionEventTests(unittest.TestCase):
         )
         raw, reference, confidence, passed, kind, key = self.last_detection()
         self.assertEqual(reference, "Psalms 23")
-        self.assertEqual(kind, "paraphrase")
+        self.assertEqual(kind, "reference")
         self.assertFalse(passed)
         self.assertGreaterEqual(confidence, 0.60)
         self.assertEqual(key, "ref:Psalms 23")

@@ -14,6 +14,7 @@ import {
   formatReference,
   parseReference,
   type Detection,
+  type TranscriptHighlight,
   type Translation,
   type Verse,
 } from "@/data/bible";
@@ -105,6 +106,7 @@ function App() {
   const [detections, setDetections] = useState<Detection[]>([]);
   const [deepseek, setDeepseek] = useState<DeepseekSettings>(loadDeepseekSettings);
   const [deepseekClearKey, setDeepseekClearKey] = useState(false);
+  const [highlights, setHighlights] = useState<TranscriptHighlight[]>([]);
 
   const [search, setSearch] = useState("");
   const [searchResults, setSearchResults] = useState<Verse[] | null>(null);
@@ -153,6 +155,19 @@ function App() {
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  // Transcript highlights expire after six seconds (the CSS also fades them
+  // out during the last quarter of that window).
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setHighlights((current) => {
+        const next = current.filter((item) => item.expiresAt > now);
+        return next.length === current.length ? current : next;
+      });
+    }, 500);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -234,11 +249,35 @@ function App() {
     autoQueue.arm(verse.id);
   };
 
+  const pushHighlight = (text: string, kind: "direct" | "paraphrase") => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    const now = Date.now();
+    setHighlights((current) => {
+      const next = current.filter(
+        (item) =>
+          item.text.toLowerCase() !== trimmed.toLowerCase() ||
+          item.kind !== kind,
+      );
+      return [
+        ...next,
+        {
+          id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+          text: trimmed,
+          kind,
+          expiresAt: now + 6000,
+        },
+      ].slice(-8);
+    });
+  };
+
   const registerDetection = (
     verse: Verse,
     rawConfidence: number,
     isLatest: boolean,
     source?: string,
+    kind?: string,
+    matchedText?: string,
   ) => {
     const confidence = Math.round(
       Math.max(0, Math.min(1, rawConfidence)) * 100,
@@ -248,7 +287,12 @@ function App() {
       ...verse,
       confidence,
       detectedAt: "now",
-      source: source === "deepseek" ? "deepseek" : "sensevoice",
+      source:
+        source === "deepseek" || source === "paraphrase"
+          ? source
+          : "sensevoice",
+      kind: kind || "direct",
+      matchedText,
     };
 
     setDetections((current) =>
@@ -288,6 +332,12 @@ function App() {
     const rawConfidence =
       typeof message.confidence === "number" ? message.confidence : 0;
 
+    if (message.passed !== false) {
+      const highlightKind =
+        message.kind === "paraphrase" ? "paraphrase" : "direct";
+      pushHighlight(message.matched_text ?? reference, highlightKind);
+    }
+
     // Only confident detections compete for the auto-queue slot, so a noisy
     // low-confidence hit cannot invalidate a good one that is still loading.
     const queueCandidate = rawConfidence > 0.85;
@@ -307,6 +357,8 @@ function App() {
         rawConfidence,
         queueCandidate && sequence === detectionSequenceRef.current,
         message.source,
+        message.kind,
+        message.matched_text,
       );
     });
   };
@@ -322,6 +374,7 @@ function App() {
     deepseekApiKey: deepseek.apiKey,
     deepseekEnabled: deepseek.enabled,
     deepseekClearKey,
+    translationId: selectedTranslationId,
   });
 
   const handleToggleTranscribing = () => {
@@ -741,6 +794,7 @@ function App() {
           <LiveTranscriptPanel
             className="pane-transcript"
             chunks={transcriptChunks}
+            highlights={highlights}
             transcribing={listening}
             connected={engineConnected}
             onToggleTranscribing={handleToggleTranscribing}

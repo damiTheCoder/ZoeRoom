@@ -224,15 +224,27 @@ fn resolve_ai_models(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// command, so app startup stays fast.
 fn start_ai_engine(app: &tauri::AppHandle) -> Result<CommandChild, String> {
     let models = resolve_ai_models(app)?;
+    // The paraphrase matcher reads the same database the studio uses. If the
+    // copy is unavailable, still start the engine; paraphrase search will be
+    // disabled but explicit reference detection keeps working.
+    let bible_db = copy_bible_database(app).ok();
 
-    let (mut events, child) = app
+    let shell = app
         .shell()
         .sidecar(AI_SIDECAR)
-        .map_err(|error| format!("Could not resolve the AI sidecar: {error}"))?
+        .map_err(|error| format!("Could not resolve the AI sidecar: {error}"))?;
+
+    let mut command = shell
         .args(["--headless", "--quiet"])
         .env("ZOE_SENSEVOICE_MODEL_DIR", &models)
         .env("ZOE_HTTP_DISABLED", "1")
-        .env("ZOE_WS_PORT", AI_WS_PORT)
+        .env("ZOE_WS_PORT", AI_WS_PORT);
+
+    if let Some(path) = &bible_db {
+        command = command.env("ZOE_BIBLE_DB", path);
+    }
+
+    let (mut events, child) = command
         .spawn()
         .map_err(|error| format!("Could not start the AI sidecar: {error}"))?;
 

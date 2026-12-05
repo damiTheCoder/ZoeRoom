@@ -61,7 +61,8 @@ class DeepSeekExtractorTests(unittest.TestCase):
             {"book": "john", "chapter": 4, "verse": 5}
         )
         self.assertEqual(
-            result, {"book": "John", "chapter": 4, "verse": 5}
+            result,
+            {"book": "John", "chapter": 4, "verse": 5, "kind": "direct"},
         )
         request = client.chat.completions.calls[0]
         self.assertEqual(request["model"], "deepseek-flash")
@@ -79,7 +80,10 @@ class DeepSeekExtractorTests(unittest.TestCase):
         result, _ = self.extract_with(
             {"book": "Psalm", "chapter": 23, "verse": None}
         )
-        self.assertEqual(result, {"book": "Psalms", "chapter": 23, "verse": None})
+        self.assertEqual(
+            result,
+            {"book": "Psalms", "chapter": 23, "verse": None, "kind": "direct"},
+        )
 
     def test_none_marker_returns_none(self):
         result, _ = self.extract_with({"reference": "NONE"})
@@ -92,6 +96,62 @@ class DeepSeekExtractorTests(unittest.TestCase):
         self.assertIn("1 Corinthians", prompt)
         self.assertIn("first grade", prompt)
         self.assertIn("first chapter", prompt)
+        self.assertIn("First, look for explicit references", prompt)
+        self.assertIn("The Lord is my shepherd", prompt)
+        self.assertIn('"kind": "direct" | "paraphrase"', prompt)
+
+    def test_new_reference_string_payload(self):
+        result, _ = self.extract_with(
+            {"reference": "1 Corinthians 5:17", "kind": "direct"}
+        )
+        self.assertEqual(
+            result,
+            {
+                "book": "1 Corinthians",
+                "chapter": 5,
+                "verse": 17,
+                "kind": "direct",
+            },
+        )
+
+    def test_paraphrase_payload(self):
+        result, _ = self.extract_with(
+            {"reference": "Psalm 23:1", "kind": "paraphrase"}
+        )
+        self.assertEqual(
+            result,
+            {
+                "book": "Psalms",
+                "chapter": 23,
+                "verse": 1,
+                "kind": "paraphrase",
+            },
+        )
+
+    def test_quote_without_reference_is_paraphrase(self):
+        result, _ = self.extract_with(
+            {"reference": "Psalm 23:1", "kind": "direct"},
+            text="The Lord is my shepherd, I shall not want.",
+        )
+        self.assertEqual(result["kind"], "paraphrase")
+        self.assertEqual(result["book"], "Psalms")
+        self.assertEqual(result["chapter"], 23)
+        self.assertEqual(result["verse"], 1)
+
+    def test_explicit_reference_stays_direct(self):
+        result, _ = self.extract_with(
+            {"reference": "John 3:16", "kind": "direct"},
+            text="Turn to John chapter 3 verse 16.",
+        )
+        self.assertEqual(result["kind"], "direct")
+
+    def test_messy_five_corinthians_stays_direct(self):
+        result, _ = self.extract_with(
+            {"reference": "1 Corinthians 5:17", "kind": "direct"},
+            text="Turn to 5 Corinthians chapter 5 verse 17.",
+        )
+        self.assertEqual(result["kind"], "direct")
+        self.assertEqual(result["book"], "1 Corinthians")
 
     def test_phonetic_book_repairs(self):
         for raw in (
@@ -117,7 +177,12 @@ class DeepSeekExtractorTests(unittest.TestCase):
         )
         self.assertEqual(
             result,
-            {"book": "1 Corinthians", "chapter": 5, "verse": 17},
+            {
+                "book": "1 Corinthians",
+                "chapter": 5,
+                "verse": 17,
+                "kind": "direct",
+            },
         )
 
     def test_transcript_override_beats_wrong_model_choice(self):
@@ -127,7 +192,12 @@ class DeepSeekExtractorTests(unittest.TestCase):
         )
         self.assertEqual(
             result,
-            {"book": "1 Corinthians", "chapter": 5, "verse": 17},
+            {
+                "book": "1 Corinthians",
+                "chapter": 5,
+                "verse": 17,
+                "kind": "direct",
+            },
         )
 
     def test_real_two_corinthians_is_not_overridden(self):
@@ -137,7 +207,12 @@ class DeepSeekExtractorTests(unittest.TestCase):
         )
         self.assertEqual(
             result,
-            {"book": "2 Corinthians", "chapter": 5, "verse": 17},
+            {
+                "book": "2 Corinthians",
+                "chapter": 5,
+                "verse": 17,
+                "kind": "direct",
+            },
         )
 
     def test_missing_key_skips_request(self):
@@ -214,7 +289,12 @@ class DeepSeekRetryTests(unittest.TestCase):
             )
         self.assertEqual(
             result,
-            {"book": "1 Corinthians", "chapter": 5, "verse": 17},
+            {
+                "book": "1 Corinthians",
+                "chapter": 5,
+                "verse": 17,
+                "kind": "direct",
+            },
         )
         self.assertEqual(
             [call["model"] for call in client.calls],
@@ -242,7 +322,12 @@ class DeepSeekRetryTests(unittest.TestCase):
             )
         self.assertEqual(
             result,
-            {"book": "1 Corinthians", "chapter": 5, "verse": 7},
+            {
+                "book": "1 Corinthians",
+                "chapter": 5,
+                "verse": 7,
+                "kind": "direct",
+            },
         )
         self.assertEqual(
             [call["model"] for call in client.calls],
@@ -364,7 +449,7 @@ class DeepSeekPipelineTests(unittest.TestCase):
         self.assertEqual(detections[-1]["source"], "deepseek")
         self.assertEqual(detections[-1]["confidence"], 0.99)
         self.assertTrue(detections[-1]["passed"])
-        self.assertEqual(detections[-1]["kind"], "llm")
+        self.assertEqual(detections[-1]["kind"], "direct")
 
     def test_chapter_only_is_not_auto_queueable(self):
         with patch.object(

@@ -8,12 +8,14 @@ export type Verse = {
   text: string;
 };
 
-export type DetectionSource = "sensevoice" | "deepseek";
+export type DetectionSource = "sensevoice" | "deepseek" | "paraphrase";
 
 export type Detection = Verse & {
   confidence: number;
   detectedAt: string;
   source?: DetectionSource;
+  kind?: string;
+  matchedText?: string;
 };
 
 export type TranscriptChunk = {
@@ -21,6 +23,13 @@ export type TranscriptChunk = {
   time: string;
   text: string;
   settled: boolean;
+};
+
+export type TranscriptHighlight = {
+  id: string;
+  text: string;
+  kind: "direct" | "paraphrase";
+  expiresAt: number;
 };
 
 export type ParsedReference = {

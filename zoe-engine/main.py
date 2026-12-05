@@ -27,7 +27,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 import sherpa_onnx
@@ -41,6 +41,7 @@ from config import (
     DEDUP_WINDOW_SECONDS,
     HTTP_DISABLED,
     MIN_REFERENCE_CONFIDENCE,
+    PARAPHRASE_MIN_WORDS,
     SAMPLE_RATE,
     SENSEVOICE_MODEL_DIR,
     SENSEVOICE_LANGUAGE,
@@ -59,11 +60,15 @@ from scripture_parser import (
     format_reference,
 )
 import deepseek_extractor
+import paraphrase_matcher
 from auto_trigger import AutoTrigger
 from ws_bridge import bridge
 from zoe_client import send_detection_event, send_reference, send_transcript_update
 
 LOGGER = logging.getLogger("zoe.engine")
+
+# Built once per process and rebuilt when the studio changes translation.
+PARAPHRASE_MATCHER = paraphrase_matcher.ParaphraseMatcher()
 
 Word = Tuple[str, float]
 
@@ -324,6 +329,10 @@ class EngineState:
     # request, and the same messy segment is never sent twice.
     llm_sequence: int = 0
     llm_last_text: str = ""
+    last_direct_time: float = 0.0
+    llm_paraphrase_last: float = 0.0
+    llm_paraphrase_text: str = ""
+    paraphrase_scanner: Optional[Any] = None
 
 
 def _print_update(update, state: EngineState) -> None:
@@ -369,6 +378,7 @@ def _emit_detection(
     kind: str,
     now: float,
     source: str = "sensevoice",
+    matched_text: Optional[str] = None,
 ) -> bool:
     """Send one throttled detection event and return whether it was emitted."""
     raw = (raw or "").strip()
@@ -390,6 +400,7 @@ def _emit_detection(
                 "kind": kind,
                 "source": source,
                 "raw": raw,
+                "matched_text": (matched_text or raw).strip(),
             }
         )
     send_detection_event(
@@ -450,6 +461,7 @@ def _apply_llm_detection(
 
     now = time.monotonic()
     verse = reference.get("verse")
+    kind = str(reference.get("kind") or "direct").lower()
 
     # Match the deterministic parser: chapter-only matches are surfaced for
     # context but never auto-queued.
@@ -460,9 +472,10 @@ def _apply_llm_detection(
             formatted,
             0.99,
             False,
-            "llm-chapter",
+            "reference",
             now,
             source="deepseek",
+            matched_text=raw,
         )
         return
 
@@ -472,18 +485,27 @@ def _apply_llm_detection(
 
     state.dedup.mark_sent(formatted, raw, raw, now)
     state.detected += 1
+
+    if kind == "paraphrase":
+        confidence = 0.86
+        emit_kind = "paraphrase"
+    else:
+        confidence = 0.99
+        emit_kind = "direct"
+
     emitted = _emit_detection(
         state,
         raw,
         formatted,
-        0.99,
+        confidence,
         True,
-        "llm",
+        emit_kind,
         now,
         source="deepseek",
+        matched_text=raw,
     )
     if emitted:
-        LOGGER.info("DeepSeek extracted %r from %r", formatted, raw)
+        LOGGER.info("DeepSeek %s %r from %r", emit_kind, formatted, raw)
 
 
 def _apply_deepseek_message(message: dict) -> dict:
@@ -546,6 +568,108 @@ def _maybe_run_llm_fallback(state: EngineState, raw: str) -> None:
     ).start()
 
 
+# Broad scripture vocabulary used to decide whether an unmatched buffer is
+# worth a paid paraphrase check. The local FTS index handles verbatim quotes;
+# this is only the fallback for paraphrases it cannot find.
+_PARAPHRASE_HINTS: Tuple[str, ...] = (
+    "lord",
+    "jesus",
+    "christ",
+    "shepherd",
+    "salvation",
+    "righteous",
+    "gospel",
+    "psalm",
+    "scripture",
+    "bible",
+    "heaven",
+    "kingdom",
+    "faith",
+    "grace",
+    "mercy",
+)
+
+
+def _apply_paraphrase_match(state: EngineState, match: dict) -> None:
+    """Broadcast a local FTS5 paraphrase hit."""
+    now = time.monotonic()
+    # A direct reference in the same sentence always wins.
+    if now - state.last_direct_time < 3.0:
+        LOGGER.debug(
+            "Paraphrase %r suppressed by a recent direct reference",
+            match.get("reference"),
+        )
+        return
+
+    reference = str(match.get("reference") or "")
+    matched = str(match.get("matched_text") or "").strip()
+    if not reference or not matched:
+        return
+    confidence = float(match.get("confidence", 0.86))
+
+    emitted = _emit_detection(
+        state,
+        matched,
+        reference,
+        confidence,
+        True,
+        "paraphrase",
+        now,
+        source="paraphrase",
+        matched_text=matched,
+    )
+    if emitted:
+        state.detected += 1
+        LOGGER.info(
+            "Paraphrase match: %r -> %r (%.2f)", matched, reference, confidence
+        )
+
+
+def _maybe_run_llm_paraphrase(state: EngineState, text: str) -> None:
+    """Ask DeepSeek about a quote the local index could not match."""
+    if not deepseek_extractor.is_available():
+        return
+    words = text.split()
+    if len(words) < PARAPHRASE_MIN_WORDS:
+        return
+
+    lower = text.lower()
+    if not any(hint in lower for hint in _PARAPHRASE_HINTS):
+        return
+
+    now = time.monotonic()
+    if now - state.llm_paraphrase_last < 6.0:
+        return
+
+    normalized = _normalize(text)
+    if not normalized:
+        return
+    if normalized in {state.llm_paraphrase_text, state.llm_last_text}:
+        return
+
+    state.llm_paraphrase_last = now
+    state.llm_paraphrase_text = normalized
+    state.llm_sequence += 1
+    sequence = state.llm_sequence
+
+    def run() -> None:
+        try:
+            reference = deepseek_extractor.extract_reference_with_deepseek(text)
+        except Exception:  # pragma: no cover - defensive
+            LOGGER.exception("DeepSeek paraphrase check crashed")
+            return
+        if not reference:
+            return
+        if sequence != state.llm_sequence:
+            LOGGER.debug("Dropping stale DeepSeek paraphrase for %r", text)
+            return
+        _apply_llm_detection(state, text, reference)
+
+    threading.Thread(
+        target=run, name="zoe-deepseek-paraphrase", daemon=True
+    ).start()
+
+
 def process_update(update, state: EngineState) -> None:
     """Handle one finalized SenseVoice segment.
 
@@ -567,6 +691,10 @@ def process_update(update, state: EngineState) -> None:
 
     now = time.monotonic()
     metadata = extract_reference_with_metadata(tail_text)
+    if metadata is not None:
+        # Direct references are authoritative for this sentence; the
+        # paraphrase scanner uses this timestamp to stay out of the way.
+        state.last_direct_time = now
     if metadata is None:
         raw = tail_text.strip()
         if raw and _looks_like_reference(raw):
@@ -598,21 +726,21 @@ def process_update(update, state: EngineState) -> None:
     passed = minimum >= MIN_REFERENCE_CONFIDENCE and not chapter_only
 
     if chapter_only:
-        kind = "paraphrase"
+        kind = "reference"
     elif passed:
         kind = "direct"
     else:
         kind = "rejected"
 
     emitted = _emit_detection(
-        state, raw, reference, minimum, passed, kind, now
+        state, raw, reference, minimum, passed, kind, now, matched_text=raw
     )
 
     if chapter_only:
         if emitted:
             LOGGER.info(
                 "Detected chapter-only %r (min %.2f); not queueing "
-                "(paraphrase match)",
+                "(chapter-only reference)",
                 reference,
                 minimum,
             )
@@ -953,7 +1081,38 @@ def _final_update(text: str) -> ASRUpdate:
     return ASRUpdate(time=time.monotonic(), text=text, words=words, guess=[])
 
 
+def _log_paraphrase_status() -> None:
+    status = PARAPHRASE_MATCHER.status()
+    if status["ready"]:
+        LOGGER.info(
+            "Paraphrase matching ready: translation=%s verses=%d",
+            status["translation"],
+            status["verses"],
+        )
+    else:
+        LOGGER.info(
+            "Paraphrase matching disabled (translation=%s, no accessible "
+            "Bible database).",
+            status["translation"],
+        )
+
+
 def _make_callbacks(state: EngineState):
+    if state.paraphrase_scanner is None:
+        # The LLM paraphrase check is only useful when the local FTS index is
+        # available; this also keeps unit tests fully offline.
+        on_no_match = (
+            (lambda text: _maybe_run_llm_paraphrase(state, text))
+            if PARAPHRASE_MATCHER.is_ready()
+            else None
+        )
+        state.paraphrase_scanner = paraphrase_matcher.ParaphraseScanner(
+            PARAPHRASE_MATCHER,
+            on_match=lambda match: _apply_paraphrase_match(state, match),
+            on_no_match=on_no_match,
+        )
+    scanner = state.paraphrase_scanner
+
     def useful(text: str) -> bool:
         # This is an English scripture parser.  SenseVoice occasionally emits
         # an all-Japanese/CJK fragment for noise or silence; do not send those
@@ -968,6 +1127,7 @@ def _make_callbacks(state: EngineState):
             print(f"[ASR] partial text={text!r}", file=sys.stderr, flush=True)
         send_transcript_update(text, "")
         bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": text})
+        scanner.feed_partial(text)
 
     def on_final(text: str) -> None:
         text = text.strip()
@@ -980,6 +1140,7 @@ def _make_callbacks(state: EngineState):
             print(f"[ASR] update.words={update.words!r}", file=sys.stderr, flush=True)
             print(f"[ASR] update.guess={update.guess!r}", file=sys.stderr, flush=True)
         process_update(update, state)
+        scanner.feed_final(text)
 
     return on_partial, on_final
 
@@ -991,6 +1152,7 @@ def run_microphone(
     quiet: bool = False,
 ) -> EngineState:
     """Capture the microphone for ``duration`` seconds (None = until Ctrl+C)."""
+    _log_paraphrase_status()
     try:
         import sounddevice as sd
     except ImportError as exc:  # pragma: no cover
@@ -1039,6 +1201,9 @@ def run_microphone(
     finally:
         _flush_chunker(engine, chunker, on_partial, on_final)
         engine.flush(on_final)
+        if state.paraphrase_scanner is not None:
+            state.paraphrase_scanner.wait_for_pending(2.0)
+            state.paraphrase_scanner.stop()
 
     # Let a reference queued by the final segment auto-display before returning.
     state.trigger.wait()
@@ -1059,6 +1224,7 @@ def run_audio_samples(
     quiet: bool = False,
 ) -> EngineState:
     """Stream a pre-recorded 16 kHz mono float array (used by tests/--wav)."""
+    _log_paraphrase_status()
     engine = SenseVoiceEngine(model_dir)
     state = EngineState(quiet=quiet)
     on_partial, on_final = _make_callbacks(state)
@@ -1069,6 +1235,10 @@ def run_audio_samples(
         _accept_audio(engine, chunk, on_partial, on_final)
     _flush_chunker(engine, chunker, on_partial, on_final)
     engine.flush(on_final)
+
+    if state.paraphrase_scanner is not None:
+        state.paraphrase_scanner.wait_for_pending(2.0)
+        state.paraphrase_scanner.stop()
 
     # Honor the same quiet-period delay as the live microphone so the --wav
     # harness exercises the real queue -> trigger flow.
@@ -1266,6 +1436,8 @@ class MicrophoneListener:
                     engine.flush(on_final)
                 except Exception:
                     LOGGER.debug("Could not finalize SenseVoice stream", exc_info=True)
+            if state.paraphrase_scanner is not None:
+                state.paraphrase_scanner.stop()
             # The operator did not ask to display anything; leave the verse
             # queued for a manual push.
             state.trigger.cancel()
@@ -1278,6 +1450,10 @@ class MicrophoneListener:
             engine.flush(on_final)
         except Exception:
             LOGGER.debug("Could not finalize SenseVoice stream", exc_info=True)
+
+        if state.paraphrase_scanner is not None:
+            state.paraphrase_scanner.wait_for_pending(2.0)
+            state.paraphrase_scanner.stop()
 
         # Stopping the listener cancels the auto-display; the queued verse is
         # still available in the UI for a manual push.
@@ -1336,6 +1512,7 @@ def run_headless(
     ``ws://127.0.0.1:17893``.
     """
     LOGGER.info("Zoe Engine starting in headless mode (stdin + WebSocket control).")
+    _log_paraphrase_status()
     print(
         "Zoe Engine started in headless mode. "
         "Waiting for START_LISTENING/STOP_LISTENING...",
@@ -1354,7 +1531,12 @@ def run_headless(
             _emit_event("PONG")
         else:
             # Config commands are handled below, which receives the payload.
-            if command not in {"SET_DEEPSEEK_CONFIG", "GET_DEEPSEEK_CONFIG"}:
+            if command not in {
+                "SET_DEEPSEEK_CONFIG",
+                "GET_DEEPSEEK_CONFIG",
+                "SET_BIBLE_CONFIG",
+                "GET_BIBLE_CONFIG",
+            }:
                 LOGGER.warning("Unknown command: %r", command)
 
     def handle_config(message: dict) -> None:
@@ -1373,6 +1555,24 @@ def run_headless(
         elif command == "GET_DEEPSEEK_CONFIG":
             bridge.broadcast(
                 {"type": "DEEPSEEK_CONFIG", **deepseek_extractor.status()}
+            )
+        elif command == "SET_BIBLE_CONFIG":
+            translation = message.get("translationId") or message.get(
+                "translation"
+            )
+            if isinstance(translation, str) and translation.strip():
+                PARAPHRASE_MATCHER.configure(translation=translation.strip())
+            status = PARAPHRASE_MATCHER.status()
+            LOGGER.info(
+                "Paraphrase translation updated: %s (ready=%s, verses=%s)",
+                status["translation"],
+                status["ready"],
+                status["verses"],
+            )
+            bridge.broadcast({"type": "BIBLE_CONFIG", **status})
+        elif command == "GET_BIBLE_CONFIG":
+            bridge.broadcast(
+                {"type": "BIBLE_CONFIG", **PARAPHRASE_MATCHER.status()}
             )
 
     bridge.start(handle_command, handle_config)

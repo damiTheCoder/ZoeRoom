@@ -337,3 +337,51 @@
 [data-slot="scroll-area-thumb"]:hover {
   background: #45454c;
 }
+
+/* Phase 8 transcript highlights: orange for direct references, yellow for
+   paraphrase matches. The element stays in the DOM for 6s while the fade
+   animation runs, then App removes it. */
+@keyframes zoe-highlight-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px rgb(var(--zoe-highlight-rgb) / 0.25);
+  }
+  50% {
+    box-shadow:
+      0 0 0 2px rgb(var(--zoe-highlight-rgb) / 0.35),
+      0 0 10px 2px rgb(var(--zoe-highlight-rgb) / 0.12);
+  }
+}
+
+@keyframes zoe-highlight-fade {
+  0%,
+  72% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.zoe-highlight {
+  --zoe-highlight-rgb: 249 115 22;
+  border-radius: 3px;
+  padding: 0 2px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  animation:
+    zoe-highlight-pulse 1.6s ease-in-out infinite,
+    zoe-highlight-fade 6s ease-out forwards;
+}
+
+.zoe-highlight-direct {
+  --zoe-highlight-rgb: 249 115 22;
+  background-color: rgb(var(--zoe-highlight-rgb) / 0.22);
+  color: #fed7aa;
+}
+
+.zoe-highlight-paraphrase {
+  --zoe-highlight-rgb: 234 179 8;
+  background-color: rgb(var(--zoe-highlight-rgb) / 0.22);
+  color: #fef08a;
+}

@@ -68,6 +68,24 @@ AUTO_TRIGGER_DELAY_SECONDS = float(
     os.environ.get("ZOE_AUTO_TRIGGER_DELAY", "2.0")
 )
 
+# --- Paraphrase detection ------------------------------------------------
+# The engine opens the same Bible database the studio uses and builds a small
+# in-memory FTS5 index for the selected translation. This detects quoted
+# scripture ("The Lord is my shepherd") without touching the explicit parser.
+BIBLE_DB_PATH = os.environ.get("ZOE_BIBLE_DB", "").strip()
+BIBLE_TRANSLATION = os.environ.get("ZOE_BIBLE_TRANSLATION", "eng-kjv2006")
+PARAPHRASE_MIN_WORDS = int(os.environ.get("ZOE_PARAPHRASE_MIN_WORDS", "5"))
+PARAPHRASE_MAX_WORDS = int(os.environ.get("ZOE_PARAPHRASE_MAX_WORDS", "7"))
+PARAPHRASE_STABILITY_SECONDS = float(
+    os.environ.get("ZOE_PARAPHRASE_STABILITY", "0.5")
+)
+PARAPHRASE_DEDUP_SECONDS = float(
+    os.environ.get("ZOE_PARAPHRASE_DEDUP", "10.0")
+)
+PARAPHRASE_MIN_INTERVAL_SECONDS = float(
+    os.environ.get("ZOE_PARAPHRASE_INTERVAL", "2.0")
+)
+
 # --- DeepSeek LLM correction ---------------------------------------------
 # SenseVoice frequently mangles spoken references ("John Cha four verse
 # five").  When the deterministic parser cannot resolve a transcript, the

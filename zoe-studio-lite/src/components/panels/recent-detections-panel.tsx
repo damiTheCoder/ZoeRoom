@@ -73,8 +73,33 @@ export function RecentDetectionsPanel({
                   className="group rounded-lg border border-[#27272a] bg-[#101012] p-3 transition-colors hover:border-[#34343a] hover:bg-[#161619]"
                 >
                   <div className="flex items-center gap-1.5">
-                    <StatusDot className="text-emerald-400" />
-                    <span className="text-[11px] font-bold tracking-[0.1em] text-emerald-400">
+                    <span
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        detection.kind === "paraphrase"
+                          ? "bg-yellow-500"
+                          : detection.kind === "direct"
+                            ? "bg-emerald-500"
+                            : "bg-zinc-500",
+                      )}
+                    />
+                    <span
+                      className={cn(
+                        "rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em]",
+                        detection.kind === "paraphrase"
+                          ? "border-yellow-500/20 bg-yellow-500/10 text-yellow-300"
+                          : detection.kind === "direct"
+                            ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-300"
+                            : "border-zinc-700 bg-zinc-800/40 text-zinc-400",
+                      )}
+                    >
+                      {detection.kind === "paraphrase"
+                        ? "PARAPHRASE MATCH"
+                        : detection.kind === "direct"
+                          ? "DIRECT REFERENCE"
+                          : "REFERENCE"}
+                    </span>
+                    <span className="text-[11px] font-bold tracking-[0.1em] text-zinc-300">
                       {detection.confidence}%
                     </span>
                     <span className="text-[11px] font-semibold tracking-[0.11em] text-zinc-400">
