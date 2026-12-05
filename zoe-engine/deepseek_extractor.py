@@ -25,12 +25,25 @@ LOGGER = logging.getLogger("zoe.deepseek")
 
 SYSTEM_PROMPT = (
     "You are a Bible reference extractor for a church presentation app. "
-    "Analyze the user's transcript. If they mention a Bible book, chapter, "
-    "and verse, return ONLY a JSON object with keys: book, chapter, verse. "
-    "If they mention a chapter without a verse, return the chapter and set "
-    'verse to null. If there is no Bible reference, return {"reference": '
-    '"NONE"}. Do not include any other text.'
+    "The input is a raw speech-to-text transcript, which may contain phonetic "
+    "errors (e.g., '5 Corinthians' instead of '1 Corinthians', or 'first "
+    "grade' instead of 'first chapter'). Analyze the user's transcript, fix "
+    "obvious phonetic errors to the closest valid Bible book, and return ONLY "
+    "a JSON object with keys: book, chapter, verse. If there is no valid "
+    'Bible reference, return {"reference": "NONE"}.'
 )
+
+# Explicit repairs for common ASR/phonetic mistakes. The LLM normally returns
+# the corrected book, but these keep the fallback useful if it echoes the raw
+# ordinal back to us.
+_PHONETIC_BOOK_FIXES: Dict[str, str] = {
+    "5 corinthians": "1 Corinthians",
+    "5th corinthians": "1 Corinthians",
+    "fifth corinthians": "1 Corinthians",
+    "five corinthians": "1 Corinthians",
+    "i corinthians": "1 Corinthians",
+    "ii corinthians": "2 Corinthians",
+}
 
 # Canonical names plus the variants the model is most likely to produce.
 _BOOK_LOOKUP: Dict[str, str] = {
@@ -170,6 +183,10 @@ def _canonical_book(value: Any) -> Optional[str]:
     if not key:
         return None
 
+    fixed = _PHONETIC_BOOK_FIXES.get(key)
+    if fixed:
+        return fixed
+
     for prefix, replacement in _ORDINAL_PREFIXES:
         if key.startswith(prefix):
             key = replacement + key[len(prefix):]
@@ -184,6 +201,35 @@ def _canonical_book(value: Any) -> Optional[str]:
             return canonical
 
     return None
+
+
+def _phonetic_book_from_transcript(text: str) -> Optional[str]:
+    """Repair ordinals that ASR reliably mishears.
+
+    The model can still choose the wrong numbered book even when the prompt
+    shows the expected repair, so keep the canonical example deterministic.
+    """
+    lower = (text or "").lower()
+    if re.search(r"\b(?:5|five|fifth|5th)\s+corinthians\b", lower):
+        return "1 Corinthians"
+    return None
+
+
+def _request_content(client, model: str, text: str) -> str:
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f'Transcript: "{text}"'},
+        ],
+        response_format={"type": "json_object"},
+        temperature=0,
+        # deepseek-flash is a reasoning model: it spends part of the budget on
+        # hidden reasoning before emitting the tiny JSON payload. 200 tokens
+        # was not enough for longer transcripts, so leave room for both.
+        max_tokens=1024,
+    )
+    return response.choices[0].message.content or ""
 
 
 def extract_reference_with_deepseek(
@@ -203,42 +249,56 @@ def extract_reference_with_deepseek(
     if client is None:
         return None
 
-    try:
-        response = client.chat.completions.create(
-            model=config.DEEPSEEK_MODEL,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": f'Transcript: "{text}"'},
-            ],
-            response_format={"type": "json_object"},
-            temperature=0,
-            # The JSON payload is tiny, but reasoning models can consume part
-            # of the budget before emitting it. Leave headroom so the closing
-            # brace is never truncated.
-            max_tokens=200,
-        )
-        content = response.choices[0].message.content or ""
-    except Exception as exc:  # network, auth, rate limits, model errors
-        LOGGER.warning("DeepSeek extraction failed: %s", exc)
-        return None
+    # deepseek-flash is the requested fast model, but it is a reasoning model
+    # and occasionally returns an empty payload or a false NONE. Retry with
+    # deepseek-chat (non-reasoning, reliable JSON) before giving up.
+    models = [config.DEEPSEEK_MODEL]
+    if config.DEEPSEEK_MODEL != "deepseek-chat":
+        models.append("deepseek-chat")
 
-    data = _load_json(content)
-    if data is None:
-        return None
+    for index, model in enumerate(models):
+        is_last = index == len(models) - 1
+        try:
+            content = _request_content(client, model, text)
+        except Exception as exc:  # network, auth, rate limits, model errors
+            LOGGER.warning("DeepSeek extraction failed (%s): %s", model, exc)
+            continue
 
-    marker = data.get("reference")
-    if isinstance(marker, str) and marker.strip().upper() == "NONE":
-        LOGGER.debug("DeepSeek found no reference in %r", text)
-        return None
+        data = _load_json(content)
+        if data is None:
+            continue
 
-    book = _canonical_book(data.get("book"))
-    chapter = _as_positive_int(data.get("chapter"))
-    verse = _as_positive_int(data.get("verse"))
+        marker = data.get("reference")
+        if isinstance(marker, str) and marker.strip().upper() == "NONE":
+            if not is_last:
+                LOGGER.debug(
+                    "DeepSeek (%s) found no reference; retrying with %s",
+                    model,
+                    models[index + 1],
+                )
+                continue
+            LOGGER.debug("DeepSeek found no reference in %r", text)
+            return None
 
-    if book is None or chapter is None:
-        LOGGER.warning(
-            "DeepSeek returned an unusable reference: %r", data
-        )
-        return None
+        book = _canonical_book(data.get("book"))
+        phonetic_book = _phonetic_book_from_transcript(text)
+        if phonetic_book:
+            book = phonetic_book
+        chapter = _as_positive_int(data.get("chapter"))
+        verse = _as_positive_int(data.get("verse"))
 
-    return {"book": book, "chapter": chapter, "verse": verse}
+        if book is None or chapter is None:
+            if not is_last:
+                LOGGER.debug(
+                    "DeepSeek (%s) returned unusable data %r; retrying with %s",
+                    model,
+                    data,
+                    models[index + 1],
+                )
+                continue
+            LOGGER.warning("DeepSeek returned an unusable reference: %r", data)
+            return None
+
+        return {"book": book, "chapter": chapter, "verse": verse}
+
+    return None

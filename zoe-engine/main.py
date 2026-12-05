@@ -33,6 +33,9 @@ import numpy as np
 import sherpa_onnx
 
 from config import (
+    AUDIO_DIAGNOSTIC_HIGH_THRESHOLD,
+    AUDIO_DIAGNOSTIC_LOW_SECONDS,
+    AUDIO_DIAGNOSTIC_LOW_THRESHOLD,
     CHUNK_SAMPLES,
     CONFIDENCE_THRESHOLD,
     DEDUP_WINDOW_SECONDS,
@@ -701,6 +704,88 @@ def _strip_sensevoice_tags(text: str) -> str:
     return " ".join(cleaned.split()).strip()
 
 
+def _audio_rms(samples) -> float:
+    """Root-mean-square level of an audio buffer."""
+    audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if audio.size == 0:
+        return 0.0
+    return float(np.sqrt(np.mean(np.square(audio))))
+
+
+class AudioDiagnostics:
+    """Print the microphone level once per second and flag input problems.
+
+    A full second of audio is accumulated so the log is stable regardless of
+    the PortAudio block size. Three consecutive low windows usually mean the
+    operating system is muting/attenuating the input or the microphone is too
+    far away; a high window means gain is fine and any remaining nonsense is
+    more likely background noise or an accent.
+    """
+
+    def __init__(self) -> None:
+        self.window_max = 0.0
+        self.window_square_sum = 0.0
+        self.window_samples = 0
+        self.low_windows = 0
+        self.low_warning_printed = False
+        self.high_hint_printed = False
+
+    def observe(self, samples) -> None:
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if audio.size == 0:
+            return
+
+        self.window_max = max(self.window_max, float(np.max(np.abs(audio))))
+        self.window_square_sum += float(np.sum(np.square(audio)))
+        self.window_samples += audio.size
+        if self.window_samples < SAMPLE_RATE:
+            return
+
+        rms = float(
+            np.sqrt(self.window_square_sum / max(1, self.window_samples))
+        )
+        print(
+            f"[AUDIO] Max amplitude: {self.window_max:.3f} (RMS {rms:.4f})",
+            file=sys.stderr,
+            flush=True,
+        )
+
+        if self.window_max < AUDIO_DIAGNOSTIC_LOW_THRESHOLD:
+            self.low_windows += 1
+            required = max(1, int(round(AUDIO_DIAGNOSTIC_LOW_SECONDS)))
+            if not self.low_warning_printed and self.low_windows >= required:
+                print(
+                    "[AUDIO] WARNING: microphone input stayed below "
+                    f"{AUDIO_DIAGNOSTIC_LOW_THRESHOLD:.2f} for "
+                    f"{AUDIO_DIAGNOSTIC_LOW_SECONDS:.0f}s. Check System "
+                    "Settings > Sound > Input, raise the input volume, or move "
+                    "closer to the microphone.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self.low_warning_printed = True
+        else:
+            self.low_windows = 0
+            self.low_warning_printed = False
+
+        if (
+            self.window_max >= AUDIO_DIAGNOSTIC_HIGH_THRESHOLD
+            and not self.high_hint_printed
+        ):
+            print(
+                "[AUDIO] Strong input detected. If transcripts are still "
+                "nonsense, background noise or an accent may be challenging "
+                "SenseVoice; try a closer microphone or noise reduction.",
+                file=sys.stderr,
+                flush=True,
+            )
+            self.high_hint_printed = True
+
+        self.window_max = 0.0
+        self.window_square_sum = 0.0
+        self.window_samples = 0
+
+
 class SenseVoiceEngine:
     """VAD-segmented SenseVoiceSmall recognizer with optional partials."""
 
@@ -747,11 +832,14 @@ class SenseVoiceEngine:
         self.total_samples = 0
         self.last_partial_time = 0.0
         self.last_partial_text = ""
-        self.audio_level_samples = 0
-        self.audio_level_max = 0.0
+        self.audio_diagnostics = AudioDiagnostics()
         self.last_speech_state = False
         LOGGER.info(
-            "SenseVoice ready (VAD threshold=%.2f).", SENSEVOICE_VAD_THRESHOLD
+            "SenseVoice ready (VAD threshold=%.2f, min_silence=%.2fs, "
+            "rms_gate=%.4f).",
+            SENSEVOICE_VAD_THRESHOLD,
+            SENSEVOICE_VAD_MIN_SILENCE_SECONDS,
+            SENSEVOICE_RMS_THRESHOLD,
         )
 
     def transcribe(self, samples: np.ndarray) -> str:
@@ -770,17 +858,7 @@ class SenseVoiceEngine:
         if audio.size == 0:
             return
 
-        peak = float(np.max(np.abs(audio)))
-        self.audio_level_max = max(self.audio_level_max, peak)
-        self.audio_level_samples += audio.size
-        if self.audio_level_samples >= SAMPLE_RATE:
-            print(
-                f"[AUDIO] Max amplitude: {self.audio_level_max:.6f}",
-                file=sys.stderr,
-                flush=True,
-            )
-            self.audio_level_samples = 0
-            self.audio_level_max = 0.0
+        self.audio_diagnostics.observe(audio)
 
         self.total_samples += audio.size
         now = self.total_samples / SAMPLE_RATE
@@ -813,6 +891,17 @@ class SenseVoiceEngine:
         if partial_audio.size < int(0.4 * SAMPLE_RATE):
             return
 
+        partial_rms = _audio_rms(partial_audio)
+        if partial_rms < SENSEVOICE_RMS_THRESHOLD:
+            if _debug_asr_enabled():
+                print(
+                    f"[ASR] Skipped low-level partial "
+                    f"(rms={partial_rms:.4f} < {SENSEVOICE_RMS_THRESHOLD:.4f})",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            return
+
         text = self.transcribe(partial_audio)
         if text and text != self.last_partial_text:
             self.last_partial_text = text
@@ -826,6 +915,20 @@ class SenseVoiceEngine:
             # before advancing the VAD queue.
             samples = np.asarray(segment.samples, dtype=np.float32).copy()
             self.vad.pop()
+            rms = _audio_rms(samples)
+            if rms < SENSEVOICE_RMS_THRESHOLD:
+                # Silero occasionally emits a short noise burst as "speech".
+                # Feeding that to SenseVoice is what produces wild
+                # hallucinations, so drop low-energy segments entirely.
+                if _debug_asr_enabled():
+                    print(
+                        f"[ASR] Skipped low-level segment "
+                        f"(rms={rms:.4f} < {SENSEVOICE_RMS_THRESHOLD:.4f})",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                self.last_partial_text = ""
+                continue
             text = self.transcribe(samples)
             if text:
                 on_final(text)

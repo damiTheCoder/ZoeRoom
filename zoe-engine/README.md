@@ -168,9 +168,13 @@ short noisy segments. If no updates appear, check the microphone device,
 | `ZOE_ASR_LANGUAGE` | `en` | SenseVoice language (`en`, `zh`, `yue`, `ja`, `ko`, `auto`) |
 | `ZOE_ASR_THREADS` | `4` | sherpa-onnx compute threads |
 | `ZOE_PARTIAL_INTERVAL` | `0.6` | Seconds between partial VAD decodes |
-| `ZOE_VAD_THRESHOLD` | `0.3` | Silero VAD speech threshold |
-| `ZOE_VAD_MIN_SILENCE` | `0.35` | Seconds of silence before endpointing |
-| `ZOE_VAD_MIN_SPEECH` | `0.2` | Minimum speech segment |
+| `ZOE_RMS_THRESHOLD` | `0.010` | Minimum segment RMS sent to SenseVoice (noise gate) |
+| `ZOE_VAD_THRESHOLD` | `0.5` | Silero VAD speech threshold (`0.3` for a quiet speaker) |
+| `ZOE_VAD_MIN_SILENCE` | `0.5` | Seconds of silence before endpointing |
+| `ZOE_VAD_MIN_SPEECH` | `0.25` | Minimum speech segment |
+| `ZOE_AUDIO_LOW_THRESHOLD` | `0.05` | Peak amplitude that counts as low input |
+| `ZOE_AUDIO_HIGH_THRESHOLD` | `0.3` | Peak amplitude that counts as strong input |
+| `ZOE_AUDIO_LOW_SECONDS` | `3.0` | Consecutive low seconds before the microphone warning |
 | `ZOE_HTTP_TIMEOUT` | `15` | Seconds to wait for queue/trigger HTTP calls |
 | `ZOE_VAD_MAX_SPEECH` | `15.0` | Maximum single VAD segment |
 | `AUTO_TRIGGER_DELAY_SECONDS` | `2.0` | Quiet period before auto-display |
@@ -190,9 +194,33 @@ short noisy segments. If no updates appear, check the microphone device,
 Environment overrides include `ZOE_QUEUE_ENDPOINT`, `ZOE_TRIGGER_ENDPOINT`,
 `ZOE_DETECTION_ENDPOINT`, `ZOE_TRANSCRIPT_ENDPOINT`, `ZOE_SENSEVOICE_MODEL_DIR`,
 `ZOE_ASR_LANGUAGE`, `ZOE_ASR_THREADS`, `ZOE_PARTIAL_INTERVAL`, `ZOE_VAD_*`,
-`ZOE_HTTP_TIMEOUT`, `ZOE_DEBUG_ASR`, `ZOE_AUTO_TRIGGER_DELAY`,
-`DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL`,
-`USE_LLM_FALLBACK` and `DEEPSEEK_TIMEOUT`.
+`ZOE_RMS_THRESHOLD`, `ZOE_AUDIO_*`, `ZOE_HTTP_TIMEOUT`, `ZOE_DEBUG_ASR`,
+`ZOE_AUTO_TRIGGER_DELAY`, `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`,
+`DEEPSEEK_MODEL`, `USE_LLM_FALLBACK` and `DEEPSEEK_TIMEOUT`.
+
+### Audio diagnostics and VAD
+
+The engine prints one line per second of microphone audio:
+
+```text
+[AUDIO] Max amplitude: 0.041 (RMS 0.0062)
+```
+
+- If the peak stays below `0.05` for three consecutive seconds, it prints a
+  warning to check **System Settings → Sound → Input**, raise the input
+  volume, or move closer to the microphone.
+- If the peak reaches `0.3` or more, it prints a one-time hint that strong
+  input plus nonsense text points to background noise or an accent rather than
+  low gain.
+- The same diagnostics run for `--wav` files, so a recording can be checked
+  without opening the microphone.
+
+Silero VAD now requires a `0.5` speech threshold and waits `0.5 s` of silence
+before endpointing. Segments whose RMS is below `ZOE_RMS_THRESHOLD` (`0.010`)
+are dropped before SenseVoice, including partial preview decodes. This prevents
+short noise bursts from being transcribed as scripture-like hallucinations.
+For a genuinely quiet speaker, lower the VAD threshold to `0.3` and/or the RMS
+gate with environment variables.
 
 ### DeepSeek correction layer
 
@@ -203,6 +231,15 @@ engine asks DeepSeek for `{book, chapter, verse}` using
 `response_format={"type":"json_object"}`. The request runs on a daemon thread,
 so it never blocks audio processing, and a sequence guard drops results that a
 newer transcript has superseded.
+
+The system prompt tells the model that the input is raw speech-to-text and may
+contain phonetic errors, with the expected repairs (`5 Corinthians` →
+`1 Corinthians`, `first grade` → `first chapter`). A deterministic transcript
+pre-check also forces the `5 Corinthians` repair even if the model chooses the
+wrong numbered book. `deepseek-flash` is tried first; because it is a reasoning
+model, it gets a 1024-token completion budget, and the extractor retries with
+`deepseek-chat` when the flash response is empty, `NONE`, or unusable. Both
+models use the same JSON-object response format.
 
 The Studio can push runtime settings over the WebSocket, so the key never has
 to be baked into the binary:
@@ -308,6 +345,9 @@ python -m unittest -v test_detection_events
 # DeepSeek fallback parsing and DETECTION wiring (no network)
 python -m unittest -v test_deepseek_fallback
 
+# audio diagnostics and VAD defaults
+python -m unittest -v test_audio_diagnostics
+
 # fixed 1280-sample chunking + live preview deduplication
 python -m unittest -v test_streaming
 ```
@@ -340,6 +380,7 @@ zoe-engine/
 ├── test_scripture_parser.py
 ├── test_detection_events.py
 ├── test_deepseek_fallback.py
+├── test_audio_diagnostics.py
 ├── test_streaming.py
 ├── test_e2e.py
 ├── NOTICE.md
@@ -354,6 +395,13 @@ zoe-engine/
 **No live transcript, but the engine is listening** — check macOS microphone
 permission for the packaged app (`System Settings → Privacy & Security →
 Microphone`) and confirm `audio input status` is not reporting an error.
+
+**Transcripts look like hallucinations** — watch the `[AUDIO]` lines. A peak
+below `0.05` means the microphone is muted, attenuated, or too far away; raise
+the input gain or move closer. A peak above `0.3` means gain is fine, so reduce
+background noise or speak closer to the mic. If quiet speech is being missed,
+lower `ZOE_VAD_THRESHOLD` to `0.3`; if room noise is still transcribed, raise
+`ZOE_RMS_THRESHOLD` and/or `ZOE_VAD_THRESHOLD`.
 
 **`Missing SenseVoice model file`** — run `npm run prepare:sensevoice` from
 `zoe-ui`, or set `ZOE_SENSEVOICE_MODEL_DIR` to a directory containing

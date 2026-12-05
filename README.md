@@ -64,6 +64,7 @@ cd zoe-engine
   test_scripture_parser.py \
   test_detection_events.py \
   test_deepseek_fallback.py \
+  test_audio_diagnostics.py \
   test_streaming.py
 ```
 

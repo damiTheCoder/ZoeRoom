@@ -85,6 +85,61 @@ class DeepSeekExtractorTests(unittest.TestCase):
         result, _ = self.extract_with({"reference": "NONE"})
         self.assertIsNone(result)
 
+    def test_prompt_targets_phonetic_errors(self):
+        prompt = deepseek_extractor.SYSTEM_PROMPT
+        self.assertIn("phonetic errors", prompt)
+        self.assertIn("5 Corinthians", prompt)
+        self.assertIn("1 Corinthians", prompt)
+        self.assertIn("first grade", prompt)
+        self.assertIn("first chapter", prompt)
+
+    def test_phonetic_book_repairs(self):
+        for raw in (
+            "5 Corinthians",
+            "5th Corinthians",
+            "fifth Corinthians",
+            "five Corinthians",
+            "I Corinthians",
+        ):
+            self.assertEqual(
+                deepseek_extractor._canonical_book(raw),
+                "1 Corinthians",
+                raw,
+            )
+        self.assertEqual(
+            deepseek_extractor._canonical_book("II Corinthians"),
+            "2 Corinthians",
+        )
+
+    def test_extraction_repairs_five_corinthians(self):
+        result, _ = self.extract_with(
+            {"book": "5 Corinthians", "chapter": 5, "verse": 17}
+        )
+        self.assertEqual(
+            result,
+            {"book": "1 Corinthians", "chapter": 5, "verse": 17},
+        )
+
+    def test_transcript_override_beats_wrong_model_choice(self):
+        result, _ = self.extract_with(
+            {"book": "2 Corinthians", "chapter": 5, "verse": 17},
+            text="Turn to 5 Corinthians chapter 5 verse 17.",
+        )
+        self.assertEqual(
+            result,
+            {"book": "1 Corinthians", "chapter": 5, "verse": 17},
+        )
+
+    def test_real_two_corinthians_is_not_overridden(self):
+        result, _ = self.extract_with(
+            {"book": "2 Corinthians", "chapter": 5, "verse": 17},
+            text="Turn to 2 Corinthians chapter 5 verse 17.",
+        )
+        self.assertEqual(
+            result,
+            {"book": "2 Corinthians", "chapter": 5, "verse": 17},
+        )
+
     def test_missing_key_skips_request(self):
         deepseek_extractor.configure(api_key="")
         with patch.object(deepseek_extractor, "_make_client") as make:
@@ -108,6 +163,91 @@ class DeepSeekExtractorTests(unittest.TestCase):
         with patch.object(deepseek_extractor, "_make_client", return_value=client):
             result = deepseek_extractor.extract_reference_with_deepseek(MESSY)
         self.assertEqual(result["book"], "John")
+
+
+class ModelAwareClient:
+    """Fake client that returns a different payload per model."""
+
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+        self.chat = SimpleNamespace(completions=self)
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        payload = self.responses[kwargs["model"]]
+        content = "" if payload is None else json.dumps(payload)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+        )
+
+
+class DeepSeekRetryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.previous_key = deepseek_extractor._api_key
+        self.previous_enabled = deepseek_extractor._enabled
+        deepseek_extractor.configure(api_key="sk-test", enabled=True)
+
+    def tearDown(self) -> None:
+        deepseek_extractor.configure(
+            api_key=self.previous_key, enabled=self.previous_enabled
+        )
+
+    def test_retries_with_chat_when_flash_returns_none(self):
+        client = ModelAwareClient(
+            {
+                "deepseek-flash": {"reference": "NONE"},
+                "deepseek-chat": {
+                    "book": "1 Corinthians",
+                    "chapter": 5,
+                    "verse": 17,
+                },
+            }
+        )
+        with patch.object(
+            deepseek_extractor.config, "DEEPSEEK_MODEL", "deepseek-flash"
+        ), patch.object(
+            deepseek_extractor, "_make_client", return_value=client
+        ):
+            result = deepseek_extractor.extract_reference_with_deepseek(
+                "Turn to First Corinthians chapter 5 verse 17."
+            )
+        self.assertEqual(
+            result,
+            {"book": "1 Corinthians", "chapter": 5, "verse": 17},
+        )
+        self.assertEqual(
+            [call["model"] for call in client.calls],
+            ["deepseek-flash", "deepseek-chat"],
+        )
+
+    def test_retries_with_chat_when_flash_is_empty(self):
+        client = ModelAwareClient(
+            {
+                "deepseek-flash": None,
+                "deepseek-chat": {
+                    "book": "1 Corinthians",
+                    "chapter": 5,
+                    "verse": 7,
+                },
+            }
+        )
+        with patch.object(
+            deepseek_extractor.config, "DEEPSEEK_MODEL", "deepseek-flash"
+        ), patch.object(
+            deepseek_extractor, "_make_client", return_value=client
+        ):
+            result = deepseek_extractor.extract_reference_with_deepseek(
+                "Turn to first grade 5 F 7."
+            )
+        self.assertEqual(
+            result,
+            {"book": "1 Corinthians", "chapter": 5, "verse": 7},
+        )
+        self.assertEqual(
+            [call["model"] for call in client.calls],
+            ["deepseek-flash", "deepseek-chat"],
+        )
 
 
 class DeepSeekConfigMessageTests(unittest.TestCase):

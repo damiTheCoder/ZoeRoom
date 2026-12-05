@@ -102,16 +102,39 @@ SENSEVOICE_NUM_THREADS = int(os.environ.get("ZOE_ASR_THREADS", "4"))
 SENSEVOICE_PARTIAL_INTERVAL_SECONDS = float(
     os.environ.get("ZOE_PARTIAL_INTERVAL", "0.6")
 )
-SENSEVOICE_RMS_THRESHOLD = float(os.environ.get("ZOE_RMS_THRESHOLD", "0.008"))
-SENSEVOICE_VAD_THRESHOLD = float(os.environ.get("ZOE_VAD_THRESHOLD", "0.3"))
+# Segments quieter than this RMS are treated as room noise and never sent to
+# SenseVoice. Raise it if the microphone picks up a lot of hiss; lower it for a
+# very quiet speaker.
+SENSEVOICE_RMS_THRESHOLD = float(os.environ.get("ZOE_RMS_THRESHOLD", "0.010"))
+# Silero VAD tuning. The 0.5 threshold rejects more room noise; set
+# ZOE_VAD_THRESHOLD=0.3 if the pastor speaks softly and speech is being missed.
+SENSEVOICE_VAD_THRESHOLD = float(os.environ.get("ZOE_VAD_THRESHOLD", "0.5"))
+# Wait 500 ms of silence before declaring the utterance finished. This keeps
+# trailing words inside one segment and avoids chopping speech into noise-like
+# fragments.
 SENSEVOICE_VAD_MIN_SILENCE_SECONDS = float(
-    os.environ.get("ZOE_VAD_MIN_SILENCE", "0.35")
+    os.environ.get("ZOE_VAD_MIN_SILENCE", "0.5")
 )
 SENSEVOICE_VAD_MIN_SPEECH_SECONDS = float(
-    os.environ.get("ZOE_VAD_MIN_SPEECH", "0.2")
+    os.environ.get("ZOE_VAD_MIN_SPEECH", "0.25")
 )
 SENSEVOICE_VAD_MAX_SPEECH_SECONDS = float(
     os.environ.get("ZOE_VAD_MAX_SPEECH", "15.0")
+)
+
+# --- Audio diagnostics ----------------------------------------------------
+# Every second the engine prints the peak amplitude of the microphone input.
+# Three consecutive windows below the low threshold trigger a microphone
+# warning; a window above the high threshold suggests strong input, so any
+# remaining nonsense is likely accent/background noise rather than gain.
+AUDIO_DIAGNOSTIC_LOW_THRESHOLD = float(
+    os.environ.get("ZOE_AUDIO_LOW_THRESHOLD", "0.05")
+)
+AUDIO_DIAGNOSTIC_HIGH_THRESHOLD = float(
+    os.environ.get("ZOE_AUDIO_HIGH_THRESHOLD", "0.3")
+)
+AUDIO_DIAGNOSTIC_LOW_SECONDS = float(
+    os.environ.get("ZOE_AUDIO_LOW_SECONDS", "3.0")
 )
 
 # --- Confidence -----------------------------------------------------------

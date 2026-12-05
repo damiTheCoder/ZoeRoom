@@ -374,6 +374,55 @@ OpenAI-compatible server, because no live API key is checked into the repo):
    with a DeepSeek badge, and auto-queues it after two seconds.
 5. The projector displays John 4:5.
 
+## Phase 7.5 — Transcription diagnostics and VAD fix
+
+Wild transcripts such as “There is our Bible to the book of 5 Corinthians” or
+“first grade 5 F 7” come from SenseVoice being handed noise segments, not from
+the scripture parser. Phase 7.5 adds input diagnostics, a stricter VAD, and a
+noise gate before transcription.
+
+Audio diagnostics:
+
+- The engine prints one line per second of input:
+  `[AUDIO] Max amplitude: 0.041 (RMS 0.0062)`.
+- If the peak stays below `0.05` for three seconds, it warns to check the
+  system microphone input, raise the gain, or move closer to the mic.
+- If the peak reaches `0.3`, it prints a one-time hint that strong input plus
+  nonsense text points to background noise or an accent instead of low gain.
+- The same diagnostics run for `--wav` recordings.
+
+VAD and noise gate:
+
+- Silero VAD threshold is now `0.5` (was `0.3`) and the silence endpoint is
+  `0.5 s` (was `0.35 s`), with a `0.25 s` minimum speech segment.
+- A segment is only transcribed when its RMS is at least `0.010`. The same gate
+  applies to partial preview decodes, so short noise bursts never become text.
+- For a genuinely quiet pastor, set `ZOE_VAD_THRESHOLD=0.3` and optionally
+  lower `ZOE_RMS_THRESHOLD`.
+
+DeepSeek prompt:
+
+- The system prompt now states that the input is raw speech-to-text with
+  phonetic errors, and gives the expected repairs (`5 Corinthians` →
+  `1 Corinthians`, `first grade` → `first chapter`).
+- A deterministic transcript check also forces `5 Corinthians` to
+  `1 Corinthians`, even if the model picks the wrong numbered book.
+- `deepseek-flash` is tried first with a 1024-token budget (it is a reasoning
+  model). If it returns empty, `NONE`, or unusable JSON, the extractor retries
+  with `deepseek-chat`.
+
+Verification performed:
+
+1. A 3.5 s low-noise WAV printed `[AUDIO] Max amplitude: 0.016`, warned about
+   low input, and produced **no** transcript or detection.
+2. A spoken “Turn to First Corinthians chapter 5 verse 17” WAV peaked at
+   `0.699`, printed the strong-input hint, and detected **1 Corinthians 5:17**.
+3. A real `process_update` with “Turn to 5 Corinthians chapter 5 verse 17”
+   failed the deterministic parser, called DeepSeek, and emitted
+   `{"reference":"1 Corinthians 5:17","source":"deepseek","confidence":0.99}`.
+4. All engine tests pass, including new audio-diagnostics and phonetic-retry
+   tests.
+
 ## Run
 
 ```bash
