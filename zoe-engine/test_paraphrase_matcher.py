@@ -144,6 +144,23 @@ class ParaphraseScannerTests(unittest.TestCase):
         finally:
             scanner.stop()
 
+    def test_no_match_invokes_llm_hook(self):
+        calls = []
+        scanner = ParaphraseScanner(
+            FakeMatcher(None),
+            on_match=lambda match: None,
+            on_no_match=calls.append,
+            stability_seconds=0.05,
+            dedup_seconds=10.0,
+            min_interval_seconds=0.0,
+        )
+        try:
+            scanner.feed_final("Grace and peace to you")
+            time.sleep(0.25)
+            self.assertEqual(calls, ["grace and peace to you"])
+        finally:
+            scanner.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

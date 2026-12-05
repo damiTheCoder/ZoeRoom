@@ -478,6 +478,41 @@ class DeepSeekPipelineTests(unittest.TestCase):
             [event for event in self.events if event.get("type") == "DETECTION"]
         )
 
+    def test_llm_paraphrase_emits_detection(self):
+        with patch.object(
+            deepseek_extractor, "is_available", return_value=True
+        ), patch.object(
+            deepseek_extractor,
+            "extract_reference_with_deepseek",
+            return_value={
+                "book": "Psalms",
+                "chapter": 23,
+                "verse": 1,
+                "kind": "paraphrase",
+            },
+        ):
+            state = main.EngineState(quiet=True)
+            main._maybe_run_llm_paraphrase(state, "The Lord is my shepherd")
+
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                if any(
+                    event.get("type") == "DETECTION"
+                    for event in self.events
+                ):
+                    break
+                time.sleep(0.01)
+
+        detections = [
+            event for event in self.events if event.get("type") == "DETECTION"
+        ]
+        self.assertTrue(detections, "no paraphrase DETECTION event")
+        detection = detections[-1]
+        self.assertEqual(detection["reference"], "Psalms 23:1")
+        self.assertEqual(detection["kind"], "paraphrase")
+        self.assertEqual(detection["source"], "deepseek")
+        self.assertEqual(detection["confidence"], 0.86)
+
 
 if __name__ == "__main__":
     unittest.main()
