@@ -476,6 +476,51 @@ Verification performed:
 4. All engine tests pass, including paraphrase, dedup, direct-priority, and
    DeepSeek kind tests.
 
+## Phase 9 — Latency optimization
+
+Changes:
+
+- **Direct references on partials.** Every ASR partial is checked by a cheap
+  book/Psalm prefilter and then by `extract_reference_with_metadata()`. A valid
+  verse emits a `DETECTION` immediately; the final segment sees the reference in
+  `state.partial_references` and does not queue it again.
+- **Async ASR worker.** Partial and final decoding run on one dedicated
+  `PartialASRWorker`. Partials coalesce to the newest snapshot and a final drops
+  any pending partial, so the audio/VAD thread no longer waits for SenseVoice.
+  The partial window is capped at 2.5 s.
+- **Tighter timing.** `ZOE_PARTIAL_INTERVAL` 0.6 s → **0.35 s**,
+  `ZOE_VAD_MIN_SILENCE` 0.5 s → **0.25 s**, and
+  `ZOE_PARAPHRASE_STABILITY` 0.5 s → **0.2 s**.
+- **Paraphrase dedup by reference.** The same verse is suppressed for 10 s even
+  if a longer phrase matches later.
+- **Optimistic UI.** A `DETECTION` immediately renders the Recent Detections
+  card and queue entry with the reference and “Loading verse…”. The SQLite text
+  fills in asynchronously; the card no longer waits ~150–167 ms.
+- **DeepSeek checking state.** The engine sends `DETECTION_PENDING` before the
+  API call and `DETECTION_CANCELLED` when it resolves/fails. The pane shows a
+  low-confidence “CHECKING…” card instead of staying blank for ~3.9 s.
+
+Measured on the 4-core/8 GB host:
+
+| Measurement | Phase 8 | Phase 9 |
+| --- | ---: | ---: |
+| Audio-thread backlog during a sentence | 1.0–1.9 s | **~0.1 s** |
+| Paraphrase: full-quote partial → detection | ~505 ms | **~212 ms** |
+| Paraphrase: detection relative to last word | −460 ms (mid-speech) | −460 ms |
+| Direct: full-reference partial → detection | only after final | **as soon as the partial decodes** |
+| Direct: last word → detection | 1.7–2.6 s | **~1.6 s on this host** |
+| Direct: remaining bottleneck | VAD final + blocking decode | **SenseVoice partial decode (~1.3 s for 2.5 s audio)** |
+
+The audio backlog and the artificial stability delay are gone. The paraphrase
+path meets the ~200 ms target. The direct path is now limited by the offline
+SenseVoice decode on this hardware; a streaming/faster ASR or a model that can
+decode a 2.5 s window in <0.5 s is required to hit <0.5 s consistently on this
+4-core machine.
+
+Regression tests: **73 passed, 91 subtests**, including partial-reference
+dedup, async worker tests, paraphrase dedup by reference, and the new timing
+defaults.
+
 ## Run
 
 ```bash

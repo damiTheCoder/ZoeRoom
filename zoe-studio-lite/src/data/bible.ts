@@ -6,6 +6,8 @@ export type Verse = {
   chapter: number;
   verse: number;
   text: string;
+  /** True while the verse text is still loading from SQLite. */
+  loading?: boolean;
 };
 
 export type DetectionSource = "sensevoice" | "deepseek" | "paraphrase";
@@ -16,6 +18,9 @@ export type Detection = Verse & {
   source?: DetectionSource;
   kind?: string;
   matchedText?: string;
+  /** A DeepSeek "checking..." placeholder card. */
+  pending?: boolean;
+  raw?: string;
 };
 
 export type TranscriptChunk = {

@@ -66,6 +66,7 @@ cd zoe-engine
   test_deepseek_fallback.py \
   test_audio_diagnostics.py \
   test_paraphrase_matcher.py \
+  test_partial_reference.py \
   test_streaming.py
 ```
 

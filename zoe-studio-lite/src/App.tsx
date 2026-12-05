@@ -24,7 +24,9 @@ import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useVersions } from "@/hooks/use-versions";
 import {
   useZoeSocket,
+  type ZoeDetectionCancelledMessage,
   type ZoeDetectionMessage,
+  type ZoeDetectionPendingMessage,
 } from "@/hooks/useZoeSocket";
 import {
   blackProjector,
@@ -278,6 +280,7 @@ function App() {
     source?: string,
     kind?: string,
     matchedText?: string,
+    loading = false,
   ) => {
     const confidence = Math.round(
       Math.max(0, Math.min(1, rawConfidence)) * 100,
@@ -293,6 +296,7 @@ function App() {
           : "sensevoice",
       kind: kind || "direct",
       matchedText,
+      loading,
     };
 
     setDetections((current) =>
@@ -320,9 +324,46 @@ function App() {
     enqueueAutoVerse(verse);
   };
 
+  const updateDetectionVerse = (id: string, verse: Verse) => {
+    setDetections((current) =>
+      current.map((item) =>
+        item.id === id ? { ...item, ...verse, id, loading: false } : item,
+      ),
+    );
+  };
+
+  const markDetectionUnavailable = (id: string, message: string) => {
+    setDetections((current) =>
+      current.map((item) =>
+        item.id === id ? { ...item, text: message, loading: false } : item,
+      ),
+    );
+  };
+
+  const updateQueueVerse = (id: string, verse: Verse) => {
+    setQueue((current) =>
+      current.map((item) =>
+        item.id === id ? { ...verse, id, loading: false } : item,
+      ),
+    );
+  };
+
+  const removeQueueItem = (id: string) => {
+    setQueue((current) => current.filter((item) => item.id !== id));
+  };
+
   const handleDetection = (message: ZoeDetectionMessage) => {
     const reference = message.reference?.trim();
     if (!reference) return;
+
+    // Remove the DeepSeek "Checking..." placeholder for this transcript.
+    if (message.raw) {
+      setDetections((current) =>
+        current.filter(
+          (item) => !(item.pending && item.raw === message.raw),
+        ),
+      );
+    }
 
     // The engine can report a range ("John 3:16-17"); resolve its first verse.
     const single = reference.replace(/(\d+)\s*[-–]\s*\d+/, "$1");
@@ -344,23 +385,91 @@ function App() {
     const sequence = queueCandidate
       ? ++detectionSequenceRef.current
       : detectionSequenceRef.current;
+    const isLatest =
+      queueCandidate && sequence === detectionSequenceRef.current;
+
+    // Optimistic card + queue: paint the reference immediately, then fill in
+    // the verse text when SQLite resolves. The pending id stays stable so the
+    // card, queue entry, and auto-queue timer all keep the same identity.
+    const pendingId = `det-${parsed.book}-${parsed.chapter}-${parsed.verse}`;
+    const pendingVerse: Verse = {
+      id: pendingId,
+      book: parsed.book,
+      chapter: parsed.chapter,
+      verse: parsed.verse,
+      text: "Loading verse…",
+      loading: true,
+    };
+
+    registerDetection(
+      pendingVerse,
+      rawConfidence,
+      isLatest,
+      message.source,
+      message.kind,
+      message.matched_text,
+      true,
+    );
 
     void findVerseForTranslation(
       selectedTranslationId,
       parsed.book,
       parsed.chapter,
       parsed.verse,
-    ).then((verse) => {
-      if (!verse) return;
-      registerDetection(
-        verse,
-        rawConfidence,
-        queueCandidate && sequence === detectionSequenceRef.current,
-        message.source,
-        message.kind,
-        message.matched_text,
-      );
-    });
+    )
+      .then((verse) => {
+        if (!verse) {
+          markDetectionUnavailable(
+            pendingId,
+            "Verse not found in this translation",
+          );
+          removeQueueItem(pendingId);
+          return;
+        }
+        updateDetectionVerse(pendingId, verse);
+        updateQueueVerse(pendingId, verse);
+      })
+      .catch(() => {
+        markDetectionUnavailable(
+          pendingId,
+          "Could not load the verse text",
+        );
+        removeQueueItem(pendingId);
+      });
+  };
+
+  const handleDetectionPending = (
+    message: ZoeDetectionPendingMessage,
+  ) => {
+    const raw = message.raw?.trim();
+    if (!raw) return;
+    const id = `checking-${raw.toLowerCase()}`;
+    const pending: Detection = {
+      id,
+      book: "",
+      chapter: 0,
+      verse: 0,
+      text: "",
+      confidence: 0,
+      detectedAt: "now",
+      source: "deepseek",
+      kind: "checking",
+      pending: true,
+      raw,
+    };
+    setDetections((current) =>
+      [pending, ...current.filter((item) => item.id !== id)].slice(0, 8),
+    );
+  };
+
+  const handleDetectionCancelled = (
+    message: ZoeDetectionCancelledMessage,
+  ) => {
+    const raw = message.raw?.trim();
+    if (!raw) return;
+    setDetections((current) =>
+      current.filter((item) => !(item.pending && item.raw === raw)),
+    );
   };
 
   const {
@@ -371,6 +480,8 @@ function App() {
     sendCommand,
   } = useZoeSocket({
     onDetection: handleDetection,
+    onDetectionPending: handleDetectionPending,
+    onDetectionCancelled: handleDetectionCancelled,
     deepseekApiKey: deepseek.apiKey,
     deepseekEnabled: deepseek.enabled,
     deepseekClearKey,

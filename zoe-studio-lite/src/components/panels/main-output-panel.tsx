@@ -1,5 +1,6 @@
 import {
   ListMusic,
+  Loader2,
   Monitor,
   Play,
   Presentation,
@@ -208,8 +209,9 @@ export function MainOutputPanel({
                       <button
                         type="button"
                         onClick={() => onPresentQueue(verse)}
+                        disabled={verse.loading}
                         title={`Present ${formatReference(verse, translation)} (Space)`}
-                        className="flex size-7 shrink-0 items-center justify-center rounded-md border border-[#2e2e33] bg-[#18181b] text-zinc-500 transition-colors hover:border-orange-500/40 hover:bg-orange-500/10 hover:text-orange-400"
+                        className="flex size-7 shrink-0 items-center justify-center rounded-md border border-[#2e2e33] bg-[#18181b] text-zinc-500 transition-colors hover:border-orange-500/40 hover:bg-orange-500/10 hover:text-orange-400 disabled:opacity-40"
                       >
                         <Play className="size-3 fill-current" />
                       </button>
@@ -235,9 +237,16 @@ export function MainOutputPanel({
                             </span>
                           ) : null}
                         </div>
-                        <p className="mt-0.5 truncate text-[12px] leading-relaxed text-zinc-600">
-                          {verse.text}
-                        </p>
+                        {verse.loading ? (
+                          <p className="mt-0.5 flex items-center gap-1 text-[12px] leading-relaxed text-zinc-600">
+                            <Loader2 className="size-3 animate-spin text-orange-400" />
+                            Loading verse…
+                          </p>
+                        ) : (
+                          <p className="mt-0.5 truncate text-[12px] leading-relaxed text-zinc-600">
+                            {verse.text}
+                          </p>
+                        )}
 
                         {isAuto ? (
                           <div className="mt-1.5">

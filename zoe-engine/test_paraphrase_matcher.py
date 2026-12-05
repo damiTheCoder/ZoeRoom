@@ -161,6 +161,25 @@ class ParaphraseScannerTests(unittest.TestCase):
         finally:
             scanner.stop()
 
+    def test_same_reference_with_different_phrases_is_deduplicated(self):
+        class PhraseMatcher:
+            def search(self, text):
+                return {
+                    "reference": "Psalms 23:1",
+                    "matched_text": text.strip().lower(),
+                    "confidence": 0.86,
+                }
+
+        scanner, matches = self.make_scanner(PhraseMatcher())
+        try:
+            scanner.feed_final("The Lord is my shepherd")
+            time.sleep(0.2)
+            scanner.feed_final("The Lord is my shepherd I shall")
+            time.sleep(0.2)
+            self.assertEqual(len(matches), 1)
+        finally:
+            scanner.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

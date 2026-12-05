@@ -335,7 +335,10 @@ class ParaphraseScanner:
                 continue
 
             now = time.monotonic()
-            key = f"{match['reference']}|{match['matched_text']}"
+            # Deduplicate by reference, not the exact phrase: the same verse
+            # often matches a longer phrase a moment later and must not be
+            # queued twice.
+            key = str(match["reference"])
             with self._lock:
                 if now - self._last_sent.get(key, 0.0) < self.dedup_seconds:
                     continue

@@ -451,6 +451,27 @@ class DeepSeekPipelineTests(unittest.TestCase):
         self.assertTrue(detections[-1]["passed"])
         self.assertEqual(detections[-1]["kind"], "direct")
 
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline and not any(
+            event.get("type") == "DETECTION_CANCELLED"
+            for event in self.events
+        ):
+            time.sleep(0.01)
+        self.assertTrue(
+            any(
+                event.get("type") == "DETECTION_PENDING"
+                for event in self.events
+            ),
+            "DeepSeek did not announce a pending check",
+        )
+        self.assertTrue(
+            any(
+                event.get("type") == "DETECTION_CANCELLED"
+                for event in self.events
+            ),
+            "DeepSeek pending card was never cleared",
+        )
+
     def test_chapter_only_is_not_auto_queueable(self):
         with patch.object(
             deepseek_extractor,

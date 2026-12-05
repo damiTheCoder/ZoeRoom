@@ -167,10 +167,11 @@ short noisy segments. If no updates appear, check the microphone device,
 | `ZOE_SENSEVOICE_MODEL_DIR` | bundled models | Override the model directory |
 | `ZOE_ASR_LANGUAGE` | `en` | SenseVoice language (`en`, `zh`, `yue`, `ja`, `ko`, `auto`) |
 | `ZOE_ASR_THREADS` | `4` | sherpa-onnx compute threads |
-| `ZOE_PARTIAL_INTERVAL` | `0.6` | Seconds between partial VAD decodes |
+| `ZOE_PARTIAL_INTERVAL` | `0.35` | Seconds between partial VAD decodes |
+| `ZOE_PARTIAL_WINDOW` | `2.5` | Maximum seconds of audio per partial decode |
 | `ZOE_RMS_THRESHOLD` | `0.010` | Minimum segment RMS sent to SenseVoice (noise gate) |
 | `ZOE_VAD_THRESHOLD` | `0.5` | Silero VAD speech threshold (`0.3` for a quiet speaker) |
-| `ZOE_VAD_MIN_SILENCE` | `0.5` | Seconds of silence before endpointing |
+| `ZOE_VAD_MIN_SILENCE` | `0.25` | Seconds of silence before endpointing |
 | `ZOE_VAD_MIN_SPEECH` | `0.25` | Minimum speech segment |
 | `ZOE_AUDIO_LOW_THRESHOLD` | `0.05` | Peak amplitude that counts as low input |
 | `ZOE_AUDIO_HIGH_THRESHOLD` | `0.3` | Peak amplitude that counts as strong input |
@@ -194,7 +195,7 @@ short noisy segments. If no updates appear, check the microphone device,
 | `ZOE_BIBLE_TRANSLATION` | `eng-kjv2006` | Initial paraphrase translation |
 | `ZOE_PARAPHRASE_MIN_WORDS` | `5` | Shortest quote phrase checked |
 | `ZOE_PARAPHRASE_MAX_WORDS` | `7` | Longest quote phrase checked |
-| `ZOE_PARAPHRASE_STABILITY` | `0.5` | Seconds the buffer must stay unchanged |
+| `ZOE_PARAPHRASE_STABILITY` | `0.2` | Seconds the buffer must stay unchanged |
 | `ZOE_PARAPHRASE_DEDUP` | `10.0` | Suppress the same quote for N seconds |
 | `ZOE_PARAPHRASE_INTERVAL` | `2.0` | Minimum time between paraphrase detections |
 
@@ -229,6 +230,35 @@ are dropped before SenseVoice, including partial preview decodes. This prevents
 short noise bursts from being transcribed as scripture-like hallucinations.
 For a genuinely quiet speaker, lower the VAD threshold to `0.3` and/or the RMS
 gate with environment variables.
+
+### Partial direct references and async ASR
+
+Direct references no longer wait for the VAD final segment:
+
+- Every partial is checked by a cheap book/Psalm prefilter, then by
+  `extract_reference_with_metadata()`. A valid verse emits a `DETECTION`
+  immediately and records the reference in `state.partial_references`.
+- The final segment skips a reference that a partial already emitted, so the
+  UI is not queued twice.
+- Partial and final decoding run on one dedicated ASR worker. New partials
+  coalesce to the newest snapshot; a final drops any pending partial. The
+  audio/VAD thread never waits for SenseVoice.
+- The partial snapshot is capped at `ZOE_PARTIAL_WINDOW` (2.5 s), the partial
+  interval is 0.35 s, and VAD endpointing is 0.25 s.
+- The paraphrase scanner waits 0.2 s for stability and deduplicates by
+  **reference** for 10 s, so a longer phrase for the same verse cannot queue it
+  twice.
+
+DeepSeek now announces a slow check with `DETECTION_PENDING`, then emits the
+real `DETECTION` or a `DETECTION_CANCELLED`. The studio renders a low-confidence
+"Checking…" card while the API call runs.
+
+**Measured limit:** on this 4-core/8 GB host, decoding a 2.5 s SenseVoice
+partial still takes about 1.3 s under load. The audio-thread backlog is gone
+(about 0.1 s), and the direct detection fires as soon as that partial is
+decoded; the remaining direct-reference latency is the offline ASR decode, not
+the parser, FTS5, or WebSocket. The paraphrase path reaches ~200 ms after the
+partial because FTS5 is only 1–6 ms.
 
 ### Paraphrase detection
 
@@ -325,6 +355,8 @@ Zoe Studio exposes the React bridge at `ws://127.0.0.1:17891`:
 | `QUEUE_UPDATE` | `{"type":"QUEUE_UPDATE","title":"John 3:16","has_pending":true}` |
 | `DETECTION` | `{"type":"DETECTION","raw":"John three sixteen","reference":"John 3:16","confidence":0.95,"passed":true,"kind":"direct","source":"sensevoice","matched_text":"John three sixteen"}` |
 | `DETECTION` (paraphrase) | `{"type":"DETECTION","reference":"Psalms 23:1","confidence":0.89,"passed":true,"kind":"paraphrase","source":"paraphrase","matched_text":"the lord is my shepherd"}` |
+| `DETECTION_PENDING` | `{"type":"DETECTION_PENDING","raw":"Turn to 5 Corinthians…","source":"deepseek"}` |
+| `DETECTION_CANCELLED` | `{"type":"DETECTION_CANCELLED","raw":"Turn to 5 Corinthians…"}` |
 | `DEEPSEEK_CONFIG` | `{"type":"DEEPSEEK_CONFIG","enabled":true,"hasKey":true,"model":"deepseek-flash"}` |
 | `BIBLE_CONFIG` | `{"type":"BIBLE_CONFIG","translation":"eng-kjv2006","ready":true,"verses":31102}` |
 | `ERROR` | `{"type":"ERROR","error":"Unknown command"}` |
@@ -396,6 +428,9 @@ python -m unittest -v test_audio_diagnostics
 # FTS5 paraphrase matcher, rolling buffer, and direct-priority scanner
 python -m unittest -v test_paraphrase_matcher
 
+# immediate partial direct-reference parsing
+python -m unittest -v test_partial_reference
+
 # fixed 1280-sample chunking + live preview deduplication
 python -m unittest -v test_streaming
 ```
@@ -431,6 +466,7 @@ zoe-engine/
 ├── test_deepseek_fallback.py
 ├── test_audio_diagnostics.py
 ├── test_paraphrase_matcher.py
+├── test_partial_reference.py
 ├── test_streaming.py
 ├── test_e2e.py
 ├── NOTICE.md

@@ -32,10 +32,23 @@ export type DeepseekConfigMessage = {
   model?: string;
 };
 
+export type ZoeDetectionPendingMessage = {
+  type: "DETECTION_PENDING";
+  raw?: string;
+  source?: string;
+};
+
+export type ZoeDetectionCancelledMessage = {
+  type: "DETECTION_CANCELLED";
+  raw?: string;
+};
+
 type ZoeSocketMessage =
   | { type: "TRANSCRIPT_LIVE"; text?: string }
   | { type: "TRANSCRIPT_SETTLED"; text?: string }
   | ZoeDetectionMessage
+  | ZoeDetectionPendingMessage
+  | ZoeDetectionCancelledMessage
   | DeepseekConfigMessage
   | BibleConfigMessage
   | { type: "AI_STATE"; listening?: boolean };
@@ -43,6 +56,8 @@ type ZoeSocketMessage =
 type UseZoeSocketOptions = {
   url?: string;
   onDetection?: (message: ZoeDetectionMessage) => void;
+  onDetectionPending?: (message: ZoeDetectionPendingMessage) => void;
+  onDetectionCancelled?: (message: ZoeDetectionCancelledMessage) => void;
   deepseekApiKey?: string;
   deepseekEnabled?: boolean;
   deepseekClearKey?: boolean;
@@ -79,6 +94,8 @@ const clockTime = () =>
 export function useZoeSocket({
   url = ZOE_SOCKET_URL,
   onDetection,
+  onDetectionPending,
+  onDetectionCancelled,
   deepseekApiKey = "",
   deepseekEnabled = true,
   deepseekClearKey = false,
@@ -100,10 +117,14 @@ export function useZoeSocket({
   const mountedRef = useRef(true);
   const sequenceRef = useRef(0);
   const onDetectionRef = useRef(onDetection);
+  const onDetectionPendingRef = useRef(onDetectionPending);
+  const onDetectionCancelledRef = useRef(onDetectionCancelled);
 
   useEffect(() => {
     onDetectionRef.current = onDetection;
-  }, [onDetection]);
+    onDetectionPendingRef.current = onDetectionPending;
+    onDetectionCancelledRef.current = onDetectionCancelled;
+  }, [onDetection, onDetectionCancelled, onDetectionPending]);
 
   const handleMessage = useCallback((raw: string) => {
     let message: ZoeSocketMessage | null = null;
@@ -139,6 +160,14 @@ export function useZoeSocket({
       }
       case "DETECTION": {
         onDetectionRef.current?.(message);
+        return;
+      }
+      case "DETECTION_PENDING": {
+        onDetectionPendingRef.current?.(message);
+        return;
+      }
+      case "DETECTION_CANCELLED": {
+        onDetectionCancelledRef.current?.(message);
         return;
       }
       case "AI_STATE": {

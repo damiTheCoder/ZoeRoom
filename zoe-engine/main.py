@@ -47,6 +47,7 @@ from config import (
     SENSEVOICE_LANGUAGE,
     SENSEVOICE_NUM_THREADS,
     SENSEVOICE_PARTIAL_INTERVAL_SECONDS,
+    SENSEVOICE_PARTIAL_WINDOW_SECONDS,
     SENSEVOICE_RMS_THRESHOLD,
     SENSEVOICE_VAD_MAX_SPEECH_SECONDS,
     SENSEVOICE_VAD_MIN_SILENCE_SECONDS,
@@ -288,7 +289,9 @@ class FixedChunker:
         return chunk
 
 
-def _accept_audio(engine, chunk, on_partial, on_final) -> None:
+def _accept_audio(
+    engine, chunk, on_partial, on_final, partial_worker=None
+) -> None:
     """Feed one exact audio chunk to the SenseVoice/VAD engine."""
     data = np.asarray(chunk, dtype=np.float32).reshape(-1)
     if data.size == 0:
@@ -299,13 +302,17 @@ def _accept_audio(engine, chunk, on_partial, on_final) -> None:
             file=sys.stderr,
             flush=True,
         )
-    engine.accept_audio(data, on_partial, on_final)
+    engine.accept_audio(data, on_partial, on_final, partial_worker)
 
 
-def _flush_chunker(engine, chunker: FixedChunker, on_partial, on_final) -> None:
+def _flush_chunker(
+    engine, chunker: FixedChunker, on_partial, on_final, partial_worker=None
+) -> None:
     partial = chunker.flush()
     if partial is not None:
-        _accept_audio(engine, partial, on_partial, on_final)
+        _accept_audio(
+            engine, partial, on_partial, on_final, partial_worker
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -333,6 +340,9 @@ class EngineState:
     llm_paraphrase_last: float = 0.0
     llm_paraphrase_text: str = ""
     paraphrase_scanner: Optional[Any] = None
+    # References already emitted from a partial, so the final segment does not
+    # broadcast/queue them a second time.
+    partial_references: dict = field(default_factory=dict)
 
 
 def _print_update(update, state: EngineState) -> None:
@@ -532,6 +542,81 @@ def _apply_deepseek_message(message: dict) -> dict:
     return deepseek_extractor.status()
 
 
+def _partial_reference_candidate(text: str) -> bool:
+    """Cheap prefilter before running the parser on every partial."""
+    lower = text.lower()
+    if any(book.lower() in lower for book in CANONICAL_BOOKS):
+        return True
+    return any(hint in lower for hint in _BOOK_HINTS)
+
+
+def _maybe_emit_partial_reference(
+    state: EngineState, text: str, now: float
+) -> None:
+    """Parse a partial immediately and broadcast a direct detection."""
+    if not _partial_reference_candidate(text):
+        return
+
+    metadata = extract_reference_with_metadata(text)
+    if metadata is None:
+        return
+
+    # Chapter-only partials do not produce a queued verse; wait for the verse.
+    if int(metadata.get("verse_end", 0)) >= 999:
+        return
+
+    words: List[Word] = [(word, 0.95) for word in text.split() if word]
+    matched_words, confidences = _reference_words(
+        words,
+        int(metadata["_start"]),
+        int(metadata["_end"]),
+        metadata.get("_ranges"),
+    )
+    if not confidences:
+        return
+
+    reference = format_reference(metadata)
+    seen_at = state.partial_references.get(reference)
+    if seen_at is not None and now - seen_at < 5.0:
+        return
+
+    minimum = min(confidences)
+    if minimum < MIN_REFERENCE_CONFIDENCE:
+        return
+
+    raw = str(metadata.get("raw") or reference).strip()
+    state.last_direct_time = now
+    emitted = _emit_detection(
+        state,
+        raw,
+        reference,
+        minimum,
+        True,
+        "direct",
+        now,
+        source="sensevoice",
+        matched_text=raw,
+    )
+    if not emitted:
+        return
+
+    state.detected += 1
+    state.partial_references[reference] = now
+    state.dedup.mark_sent(reference, raw, text, now)
+
+    if send_reference(
+        str(metadata["book"]),
+        int(metadata["chapter"]),
+        int(metadata["verse_start"]),
+        int(metadata["verse_end"]),
+    ):
+        state.sent += 1
+        if not HTTP_DISABLED:
+            state.trigger.arm()
+
+    LOGGER.info("Partial reference: %r (min %.2f)", reference, minimum)
+
+
 def _maybe_run_llm_fallback(state: EngineState, raw: str) -> None:
     """Extract a reference off the audio thread when the parser fails."""
     if not _llm_candidate(raw):
@@ -548,20 +633,38 @@ def _maybe_run_llm_fallback(state: EngineState, raw: str) -> None:
     state.llm_sequence += 1
     sequence = state.llm_sequence
 
+    # Tell the studio a slow AI check is in progress instead of leaving the
+    # pane blank for the duration of the API call.
+    bridge.broadcast(
+        {"type": "DETECTION_PENDING", "raw": raw, "source": "deepseek"}
+    )
+
     def run() -> None:
         try:
             reference = deepseek_extractor.extract_reference_with_deepseek(raw)
         except Exception:  # pragma: no cover - defensive
             LOGGER.exception("DeepSeek fallback crashed")
+            bridge.broadcast(
+                {"type": "DETECTION_CANCELLED", "raw": raw}
+            )
             return
 
         if not reference:
+            bridge.broadcast(
+                {"type": "DETECTION_CANCELLED", "raw": raw}
+            )
             return
         if sequence != state.llm_sequence:
             LOGGER.debug("Dropping stale DeepSeek result for %r", raw)
+            bridge.broadcast(
+                {"type": "DETECTION_CANCELLED", "raw": raw}
+            )
             return
 
         _apply_llm_detection(state, raw, reference)
+        # The real DETECTION (if any) is already in flight; remove the
+        # "Checking..." card either way.
+        bridge.broadcast({"type": "DETECTION_CANCELLED", "raw": raw})
 
     threading.Thread(
         target=run, name="zoe-deepseek", daemon=True
@@ -652,18 +755,32 @@ def _maybe_run_llm_paraphrase(state: EngineState, text: str) -> None:
     state.llm_sequence += 1
     sequence = state.llm_sequence
 
+    bridge.broadcast(
+        {"type": "DETECTION_PENDING", "raw": text, "source": "deepseek"}
+    )
+
     def run() -> None:
         try:
             reference = deepseek_extractor.extract_reference_with_deepseek(text)
         except Exception:  # pragma: no cover - defensive
             LOGGER.exception("DeepSeek paraphrase check crashed")
+            bridge.broadcast(
+                {"type": "DETECTION_CANCELLED", "raw": text}
+            )
             return
         if not reference:
+            bridge.broadcast(
+                {"type": "DETECTION_CANCELLED", "raw": text}
+            )
             return
         if sequence != state.llm_sequence:
             LOGGER.debug("Dropping stale DeepSeek paraphrase for %r", text)
+            bridge.broadcast(
+                {"type": "DETECTION_CANCELLED", "raw": text}
+            )
             return
         _apply_llm_detection(state, text, reference)
+        bridge.broadcast({"type": "DETECTION_CANCELLED", "raw": text})
 
     threading.Thread(
         target=run, name="zoe-deepseek-paraphrase", daemon=True
@@ -720,6 +837,10 @@ def process_update(update, state: EngineState) -> None:
         return
 
     reference = format_reference(metadata)
+    partial_at = state.partial_references.get(reference)
+    if partial_at is not None and now - partial_at < 5.0:
+        LOGGER.info("Final duplicate of partial reference %r suppressed", reference)
+        return
     minimum = min(confidences)
     raw = str(metadata.get("raw") or reference).strip()
     chapter_only = int(metadata.get("verse_end", 0)) >= 999
@@ -914,6 +1035,133 @@ class AudioDiagnostics:
         self.window_samples = 0
 
 
+class PartialASRWorker:
+    """Dedicated ASR thread for partial and final decodes.
+
+    Partials are coalesced: the worker always decodes the newest snapshot and
+    drops stale ones. Finals are queued and prioritized; a pending partial is
+    discarded when a final arrives. This keeps the audio/VAD thread free.
+    """
+
+    def __init__(
+        self,
+        transcribe,
+        on_partial,
+        on_final,
+        max_partial_seconds: Optional[float] = None,
+    ) -> None:
+        self.transcribe = transcribe
+        self.on_partial = on_partial
+        self.on_final = on_final
+        self.max_samples = int(
+            (max_partial_seconds or SENSEVOICE_PARTIAL_WINDOW_SECONDS)
+            * SAMPLE_RATE
+        )
+        self._condition = threading.Condition()
+        self._partial: Optional[np.ndarray] = None
+        self._finals: "queue.Queue[np.ndarray]" = queue.Queue()
+        self._stop = False
+        self._active = False
+        self._last_partial_text = ""
+        self._thread = threading.Thread(
+            target=self._run, name="zoe-asr-worker", daemon=True
+        )
+        self._thread.start()
+
+    def submit_partial(self, audio) -> None:
+        data = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if data.size == 0:
+            return
+        if data.size > self.max_samples:
+            data = data[-self.max_samples :].copy()
+        else:
+            data = data.copy()
+        with self._condition:
+            self._partial = data
+            self._condition.notify()
+
+    def submit_final(self, audio) -> None:
+        data = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if data.size == 0:
+            return
+        with self._condition:
+            # The final supersedes any pending partial for this segment.
+            self._partial = None
+            self._finals.put(data.copy())
+            self._condition.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._condition:
+                while (
+                    not self._stop
+                    and self._partial is None
+                    and self._finals.empty()
+                ):
+                    self._condition.wait(timeout=0.25)
+                if self._stop:
+                    return
+
+                final = None
+                try:
+                    final = self._finals.get_nowait()
+                except queue.Empty:
+                    pass
+                partial = None if final is not None else self._partial
+                if partial is not None:
+                    self._partial = None
+                if final is None and partial is None:
+                    continue
+                self._active = True
+
+            try:
+                if final is not None:
+                    text = self.transcribe(final)
+                    with self._condition:
+                        self._last_partial_text = ""
+                        stopped = self._stop
+                    if text and not stopped:
+                        self.on_final(text)
+                elif partial is not None:
+                    text = self.transcribe(partial)
+                    with self._condition:
+                        stopped = self._stop
+                    if (
+                        text
+                        and text != self._last_partial_text
+                        and not stopped
+                    ):
+                        self._last_partial_text = text
+                        self.on_partial(text)
+            except Exception:
+                LOGGER.exception("ASR worker decode failed")
+            finally:
+                with self._condition:
+                    self._active = False
+                    self._condition.notify_all()
+
+    def wait_idle(self, timeout: float = 3.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._condition:
+                busy = (
+                    self._active
+                    or self._partial is not None
+                    or not self._finals.empty()
+                )
+            if not busy:
+                return
+            time.sleep(0.02)
+
+    def stop(self) -> None:
+        with self._condition:
+            self._stop = True
+            self._partial = None
+            self._condition.notify_all()
+        if self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+
+
 class SenseVoiceEngine:
     """VAD-segmented SenseVoiceSmall recognizer with optional partials."""
 
@@ -981,7 +1229,9 @@ class SenseVoiceEngine:
         print(f"[ASR] Raw text: {raw_text!r}", file=sys.stderr, flush=True)
         return _strip_sensevoice_tags(raw_text)
 
-    def accept_audio(self, samples, on_partial, on_final) -> None:
+    def accept_audio(
+        self, samples, on_partial, on_final, worker=None
+    ) -> None:
         audio = np.asarray(samples, dtype=np.float32).reshape(-1)
         if audio.size == 0:
             return
@@ -1000,7 +1250,7 @@ class SenseVoiceEngine:
                     file=sys.stderr,
                     flush=True,
                 )
-        self._drain_finals(on_final)
+        self._drain_finals(on_final, worker)
 
         if not speech:
             self.last_partial_text = ""
@@ -1030,13 +1280,16 @@ class SenseVoiceEngine:
                 )
             return
 
-        text = self.transcribe(partial_audio)
-        if text and text != self.last_partial_text:
-            self.last_partial_text = text
-            on_partial(text)
+        if worker is not None:
+            worker.submit_partial(partial_audio)
+        else:
+            text = self.transcribe(partial_audio)
+            if text and text != self.last_partial_text:
+                self.last_partial_text = text
+                on_partial(text)
         self.last_partial_time = now
 
-    def _drain_finals(self, on_final) -> None:
+    def _drain_finals(self, on_final, worker=None) -> None:
         while not self.vad.empty():
             segment = self.vad.front
             # The front reference is invalidated by pop(); copy the samples
@@ -1057,19 +1310,22 @@ class SenseVoiceEngine:
                     )
                 self.last_partial_text = ""
                 continue
-            text = self.transcribe(samples)
-            if text:
-                on_final(text)
+            if worker is not None:
+                worker.submit_final(samples)
+            else:
+                text = self.transcribe(samples)
+                if text:
+                    on_final(text)
             self.last_partial_text = ""
 
-    def flush(self, on_final) -> None:
+    def flush(self, on_final, worker=None) -> None:
         # End the in-progress utterance so the VAD emits its final segment.
         silence_seconds = max(0.5, SENSEVOICE_VAD_MIN_SILENCE_SECONDS + 0.2)
         silence = np.zeros(int(SAMPLE_RATE * silence_seconds), dtype=np.float32)
         self.vad.accept_waveform(silence)
-        self._drain_finals(on_final)
+        self._drain_finals(on_final, worker)
         self.vad.flush()
-        self._drain_finals(on_final)
+        self._drain_finals(on_final, worker)
         self.last_partial_text = ""
 
 
@@ -1127,6 +1383,8 @@ def _make_callbacks(state: EngineState):
             print(f"[ASR] partial text={text!r}", file=sys.stderr, flush=True)
         send_transcript_update(text, "")
         bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": text})
+        # Direct references must not wait for the VAD final segment.
+        _maybe_emit_partial_reference(state, text, time.monotonic())
         scanner.feed_partial(text)
 
     def on_final(text: str) -> None:
@@ -1163,6 +1421,9 @@ def run_microphone(
     engine = SenseVoiceEngine(model_dir)
     state = EngineState(quiet=quiet)
     on_partial, on_final = _make_callbacks(state)
+    partial_worker = PartialASRWorker(
+        engine.transcribe, on_partial, on_final
+    )
     chunker = FixedChunker()
 
     audio_queue: "queue.Queue[np.ndarray]" = queue.Queue()
@@ -1195,12 +1456,18 @@ def run_microphone(
                     chunk = audio_queue.get(timeout=1.0)
                 except queue.Empty:
                     continue
-                _accept_audio(engine, chunk, on_partial, on_final)
+                _accept_audio(
+                    engine, chunk, on_partial, on_final, partial_worker
+                )
     except KeyboardInterrupt:
         LOGGER.info("Stopping microphone capture ...")
     finally:
-        _flush_chunker(engine, chunker, on_partial, on_final)
-        engine.flush(on_final)
+        _flush_chunker(
+            engine, chunker, on_partial, on_final, partial_worker
+        )
+        engine.flush(on_final, partial_worker)
+        partial_worker.wait_idle(3.0)
+        partial_worker.stop()
         if state.paraphrase_scanner is not None:
             state.paraphrase_scanner.wait_for_pending(2.0)
             state.paraphrase_scanner.stop()
@@ -1228,13 +1495,22 @@ def run_audio_samples(
     engine = SenseVoiceEngine(model_dir)
     state = EngineState(quiet=quiet)
     on_partial, on_final = _make_callbacks(state)
+    partial_worker = PartialASRWorker(
+        engine.transcribe, on_partial, on_final
+    )
     chunker = FixedChunker()
 
     audio = np.asarray(list(samples), dtype=np.float32).reshape(-1)
     for chunk in chunker.push(audio):
-        _accept_audio(engine, chunk, on_partial, on_final)
-    _flush_chunker(engine, chunker, on_partial, on_final)
-    engine.flush(on_final)
+        _accept_audio(
+            engine, chunk, on_partial, on_final, partial_worker
+        )
+    _flush_chunker(
+        engine, chunker, on_partial, on_final, partial_worker
+    )
+    engine.flush(on_final, partial_worker)
+    partial_worker.wait_idle(3.0)
+    partial_worker.stop()
 
     if state.paraphrase_scanner is not None:
         state.paraphrase_scanner.wait_for_pending(2.0)
@@ -1391,6 +1667,9 @@ class MicrophoneListener:
 
         state = EngineState(quiet=self.quiet)
         on_partial, on_final = _make_callbacks(state)
+        partial_worker = PartialASRWorker(
+            engine.transcribe, on_partial, on_final
+        )
         chunker = FixedChunker()
         audio_queue: "queue.Queue[np.ndarray]" = queue.Queue()
         listening = False
@@ -1427,15 +1706,29 @@ class MicrophoneListener:
                         chunk = audio_queue.get(timeout=0.25)
                     except queue.Empty:
                         continue
-                    _accept_audio(engine, chunk, on_partial, on_final)
+                    _accept_audio(
+                        engine,
+                        chunk,
+                        on_partial,
+                        on_final,
+                        partial_worker,
+                    )
         except Exception as exc:  # pragma: no cover - environment dependent
             LOGGER.error("Microphone session failed: %s", exc)
             if listening:
                 try:
-                    _flush_chunker(engine, chunker, on_partial, on_final)
-                    engine.flush(on_final)
+                    _flush_chunker(
+                        engine,
+                        chunker,
+                        on_partial,
+                        on_final,
+                        partial_worker,
+                    )
+                    engine.flush(on_final, partial_worker)
                 except Exception:
                     LOGGER.debug("Could not finalize SenseVoice stream", exc_info=True)
+            partial_worker.wait_idle(3.0)
+            partial_worker.stop()
             if state.paraphrase_scanner is not None:
                 state.paraphrase_scanner.stop()
             # The operator did not ask to display anything; leave the verse
@@ -1446,10 +1739,15 @@ class MicrophoneListener:
 
         # Normal stop.
         try:
-            _flush_chunker(engine, chunker, on_partial, on_final)
-            engine.flush(on_final)
+            _flush_chunker(
+                engine, chunker, on_partial, on_final, partial_worker
+            )
+            engine.flush(on_final, partial_worker)
         except Exception:
             LOGGER.debug("Could not finalize SenseVoice stream", exc_info=True)
+
+        partial_worker.wait_idle(3.0)
+        partial_worker.stop()
 
         if state.paraphrase_scanner is not None:
             state.paraphrase_scanner.wait_for_pending(2.0)

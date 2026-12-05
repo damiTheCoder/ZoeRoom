@@ -15,9 +15,15 @@ import main
 class AudioDiagnosticsTests(unittest.TestCase):
     def test_default_vad_is_noise_resistant(self):
         self.assertGreaterEqual(config.SENSEVOICE_VAD_THRESHOLD, 0.5)
-        self.assertGreaterEqual(config.SENSEVOICE_VAD_MIN_SILENCE_SECONDS, 0.5)
+        self.assertGreaterEqual(config.SENSEVOICE_VAD_MIN_SILENCE_SECONDS, 0.25)
+        self.assertLessEqual(config.SENSEVOICE_VAD_MIN_SILENCE_SECONDS, 0.5)
         self.assertGreaterEqual(config.SENSEVOICE_VAD_MIN_SPEECH_SECONDS, 0.25)
         self.assertGreater(config.SENSEVOICE_RMS_THRESHOLD, 0.0)
+
+    def test_latency_tuning_defaults(self):
+        self.assertLessEqual(config.SENSEVOICE_PARTIAL_INTERVAL_SECONDS, 0.4)
+        self.assertLessEqual(config.PARAPHRASE_STABILITY_SECONDS, 0.25)
+        self.assertGreater(config.SENSEVOICE_PARTIAL_WINDOW_SECONDS, 0.0)
 
     def test_low_input_prints_level_and_warning(self):
         diagnostics = main.AudioDiagnostics()

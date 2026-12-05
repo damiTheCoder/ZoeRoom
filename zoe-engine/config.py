@@ -77,7 +77,7 @@ BIBLE_TRANSLATION = os.environ.get("ZOE_BIBLE_TRANSLATION", "eng-kjv2006")
 PARAPHRASE_MIN_WORDS = int(os.environ.get("ZOE_PARAPHRASE_MIN_WORDS", "5"))
 PARAPHRASE_MAX_WORDS = int(os.environ.get("ZOE_PARAPHRASE_MAX_WORDS", "7"))
 PARAPHRASE_STABILITY_SECONDS = float(
-    os.environ.get("ZOE_PARAPHRASE_STABILITY", "0.5")
+    os.environ.get("ZOE_PARAPHRASE_STABILITY", "0.2")
 )
 PARAPHRASE_DEDUP_SECONDS = float(
     os.environ.get("ZOE_PARAPHRASE_DEDUP", "10.0")
@@ -118,7 +118,12 @@ SENSEVOICE_MODEL_DIR = os.environ.get("ZOE_SENSEVOICE_MODEL_DIR", "")
 SENSEVOICE_LANGUAGE = os.environ.get("ZOE_ASR_LANGUAGE", "en")
 SENSEVOICE_NUM_THREADS = int(os.environ.get("ZOE_ASR_THREADS", "4"))
 SENSEVOICE_PARTIAL_INTERVAL_SECONDS = float(
-    os.environ.get("ZOE_PARTIAL_INTERVAL", "0.6")
+    os.environ.get("ZOE_PARTIAL_INTERVAL", "0.35")
+)
+# Cap the partial decode to the most recent audio. SenseVoice decode time grows
+# superlinearly with segment length, so a 2.5 s window keeps partials bounded.
+SENSEVOICE_PARTIAL_WINDOW_SECONDS = float(
+    os.environ.get("ZOE_PARTIAL_WINDOW", "2.5")
 )
 # Segments quieter than this RMS are treated as room noise and never sent to
 # SenseVoice. Raise it if the microphone picks up a lot of hiss; lower it for a
@@ -127,11 +132,11 @@ SENSEVOICE_RMS_THRESHOLD = float(os.environ.get("ZOE_RMS_THRESHOLD", "0.010"))
 # Silero VAD tuning. The 0.5 threshold rejects more room noise; set
 # ZOE_VAD_THRESHOLD=0.3 if the pastor speaks softly and speech is being missed.
 SENSEVOICE_VAD_THRESHOLD = float(os.environ.get("ZOE_VAD_THRESHOLD", "0.5"))
-# Wait 500 ms of silence before declaring the utterance finished. This keeps
-# trailing words inside one segment and avoids chopping speech into noise-like
-# fragments.
+# Wait 250 ms of silence before declaring the utterance finished. The direct
+# parser now also runs on partials, so this endpoint is mostly for the final
+# confirmation and the legacy HTTP path.
 SENSEVOICE_VAD_MIN_SILENCE_SECONDS = float(
-    os.environ.get("ZOE_VAD_MIN_SILENCE", "0.5")
+    os.environ.get("ZOE_VAD_MIN_SILENCE", "0.25")
 )
 SENSEVOICE_VAD_MIN_SPEECH_SECONDS = float(
     os.environ.get("ZOE_VAD_MIN_SPEECH", "0.25")
