@@ -1,0 +1,479 @@
+[
+  {
+    "translationId": "engaoi",
+    "name": "Anindilyakwa English Bible",
+    "shortName": "AOI",
+    "language": "English",
+    "copyright": "Copyright © 2021 Bible Society Australia",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engaoi_usfx.zip"
+  },
+  {
+    "translationId": "eng-asv",
+    "name": "American Standard Version (1901)",
+    "shortName": "ASV",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-asv_usfx.zip"
+  },
+  {
+    "translationId": "engasvbt",
+    "name": "American Standard Version Byzantine Text",
+    "shortName": "ASVBT",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engasvbt_usfx.zip"
+  },
+  {
+    "translationId": "engbarkly",
+    "name": "Barkly Bible Portions",
+    "shortName": "BARKLY",
+    "language": "English",
+    "copyright": "Copyright © 2024 Bible Society of Australia",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engbarkly_usfx.zip"
+  },
+  {
+    "translationId": "engBBE",
+    "name": "Bible in Basic English",
+    "shortName": "BBE",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engBBE_usfx.zip"
+  },
+  {
+    "translationId": "eng-Brenton",
+    "name": "Brenton Septuagint Translation",
+    "shortName": "BRENTON",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-Brenton_usfx.zip"
+  },
+  {
+    "translationId": "engbsb",
+    "name": "Berean Standard Bible",
+    "shortName": "BSB",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engbsb_usfx.zip"
+  },
+  {
+    "translationId": "engDBY",
+    "name": "Darby Translation",
+    "shortName": "DBY",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engDBY_usfx.zip"
+  },
+  {
+    "translationId": "engDRA",
+    "name": "Douay-Rheims 1899",
+    "shortName": "DRA",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engDRA_usfx.zip"
+  },
+  {
+    "translationId": "enge2t",
+    "name": "Easy to Translate English Jonah",
+    "shortName": "E2T",
+    "language": "English",
+    "copyright": "Copyright © 2025 Tyndale Bible Translators",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/enge2t_usfx.zip"
+  },
+  {
+    "translationId": "engemtv",
+    "name": "English Majority Text Version",
+    "shortName": "EMTV",
+    "language": "English",
+    "copyright": "Copyright © 2014 Dr. Paul W. Esposito",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engemtv_usfx.zip"
+  },
+  {
+    "translationId": "engf35",
+    "name": "The New Testament with Commentary",
+    "shortName": "F35",
+    "language": "English",
+    "copyright": "Copyright © 2016 Wilbur N. Pickering, ThM, PhD",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engf35_usfx.zip"
+  },
+  {
+    "translationId": "engfbv",
+    "name": "Free Bible Version",
+    "shortName": "FBV",
+    "language": "English",
+    "copyright": "Copyright © 2018 Dr. Jonathan Gallagher",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engfbv_usfx.zip"
+  },
+  {
+    "translationId": "eng-glw",
+    "name": "God's Living Word",
+    "shortName": "GLW",
+    "language": "English",
+    "copyright": "Copyright © 1996 Michael Paul Johnson",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-glw_usfx.zip"
+  },
+  {
+    "translationId": "enggnv",
+    "name": "Geneva Bible 1599",
+    "shortName": "GNV",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/enggnv_usfx.zip"
+  },
+  {
+    "translationId": "engjps",
+    "name": "JPS TaNaKH 1917",
+    "shortName": "JPS",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engjps_usfx.zip"
+  },
+  {
+    "translationId": "eng-kjv2006",
+    "name": "King James (Authorized) Version",
+    "shortName": "KJV",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-kjv2006_usfx.zip"
+  },
+  {
+    "translationId": "eng-kjv",
+    "name": "King James Version + Apocrypha",
+    "shortName": "KJVA",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-kjv_usfx.zip"
+  },
+  {
+    "translationId": "engkjvcpb",
+    "name": "KJV Cambridge Paragraph Bible",
+    "shortName": "KJVCPB",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engkjvcpb_usfx.zip"
+  },
+  {
+    "translationId": "englee",
+    "name": "Isaac Leeser Tanakh",
+    "shortName": "LEESER",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/englee_usfx.zip"
+  },
+  {
+    "translationId": "englsv",
+    "name": "Literal Standard Version",
+    "shortName": "LSV",
+    "language": "English",
+    "copyright": "Copyright © 2020 Covenant Press",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/englsv_usfx.zip"
+  },
+  {
+    "translationId": "eng-lxx2012",
+    "name": "LXX2012: Septuagint in American English 2012",
+    "shortName": "LXX",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-lxx2012_usfx.zip"
+  },
+  {
+    "translationId": "eng-uk-lxx2012",
+    "name": "LXX2012: Septuagint in British/International English 2012",
+    "shortName": "LXX-UK",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-uk-lxx2012_usfx.zip"
+  },
+  {
+    "translationId": "englxxup",
+    "name": "Updated Brenton English Septuagint",
+    "shortName": "LXXUP",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/englxxup_usfx.zip"
+  },
+  {
+    "translationId": "engmet",
+    "name": "Masoretic English Tanakh",
+    "shortName": "MET",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engmet_usfx.zip"
+  },
+  {
+    "translationId": "engmsb",
+    "name": "Majority Standard Bible",
+    "shortName": "MSB",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engmsb_usfx.zip"
+  },
+  {
+    "translationId": "engnet",
+    "name": "NET Bible",
+    "shortName": "NET",
+    "language": "English",
+    "copyright": "Copyright © 1996-2016 Biblical Studies Press, L. L. C.",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engnet_usfx.zip"
+  },
+  {
+    "translationId": "engnna",
+    "name": "Nyangumarta English Bible",
+    "shortName": "NNA",
+    "language": "English",
+    "copyright": "Copyright © 1980-2010 Wycliffe Bible Translators, Inc.",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engnna_usfx.zip"
+  },
+  {
+    "translationId": "engnoy",
+    "name": "George Noyes Bible",
+    "shortName": "NOYES",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engnoy_usfx.zip"
+  },
+  {
+    "translationId": "engoebus",
+    "name": "Open English Bible (U. S. spelling)",
+    "shortName": "OEB",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engoebus_usfx.zip"
+  },
+  {
+    "translationId": "engoebcw",
+    "name": "Open English Bible (Commonwealth Spelling)",
+    "shortName": "OEB-CW",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engoebcw_usfx.zip"
+  },
+  {
+    "translationId": "engojb",
+    "name": "The Orthodox Jewish Bible",
+    "shortName": "OJB",
+    "language": "English",
+    "copyright": "Copyright © 2002-2011, 2021, 2024 Artists for Israel International",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engojb_usfx.zip"
+  },
+  {
+    "translationId": "engoke",
+    "name": "Targum Onkelos Etheridge",
+    "shortName": "ONKELOS",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engoke_usfx.zip"
+  },
+  {
+    "translationId": "engourb",
+    "name": "One Unity Resource Bible",
+    "shortName": "OURB",
+    "language": "English",
+    "copyright": "Copyright © 2016,2019 Thomas Robinson",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engourb_usfx.zip"
+  },
+  {
+    "translationId": "engPEV",
+    "name": "Plain English Version",
+    "shortName": "PEV",
+    "language": "English",
+    "copyright": "Copyright © 2026 Wycliffe Bible Translators Australia",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engPEV_usfx.zip"
+  },
+  {
+    "translationId": "eng-rv",
+    "name": "Revised Version with Apocrypha (1895)",
+    "shortName": "RV",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-rv_usfx.zip"
+  },
+  {
+    "translationId": "eng-t4t",
+    "name": "Translation for Translators",
+    "shortName": "T4T",
+    "language": "English",
+    "copyright": "Copyright © 2008-2017 Ellis W. Deibler, Jr.",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-t4t_usfx.zip"
+  },
+  {
+    "translationId": "engtcent",
+    "name": "Text-Critical English New Testament",
+    "shortName": "TCENT",
+    "language": "English",
+    "copyright": "Copyright © 2022 Robert Adam Boyd",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engtcent_usfx.zip"
+  },
+  {
+    "translationId": "engtnt",
+    "name": "Tyndale New Testament",
+    "shortName": "TNT",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engtnt_usfx.zip"
+  },
+  {
+    "translationId": "engULB",
+    "name": "Unlocked Literal Bible",
+    "shortName": "ULB",
+    "language": "English",
+    "copyright": "Copyright © 2017 Door43 World Missions Community",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engULB_usfx.zip"
+  },
+  {
+    "translationId": "engwebp",
+    "name": "World English Bible",
+    "shortName": "WEB",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engwebp_usfx.zip"
+  },
+  {
+    "translationId": "eng-web",
+    "name": "World English Bible Classic",
+    "shortName": "WEB-CL",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-web_usfx.zip"
+  },
+  {
+    "translationId": "engwebpb",
+    "name": "World English Bible British Edition",
+    "shortName": "WEBBE",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engwebpb_usfx.zip"
+  },
+  {
+    "translationId": "eng-webbe",
+    "name": "World English Bible British Edition with Deuterocanon",
+    "shortName": "WEBBE",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-webbe_usfx.zip"
+  },
+  {
+    "translationId": "eng-web-c",
+    "name": "World English Bible (Catholic)",
+    "shortName": "WEBC",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/eng-web-c_usfx.zip"
+  },
+  {
+    "translationId": "engwebster",
+    "name": "Noah Webster Bible",
+    "shortName": "WEBSTER",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engwebster_usfx.zip"
+  },
+  {
+    "translationId": "engwebu",
+    "name": "World English Bible Updated",
+    "shortName": "WEBU",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engwebu_usfx.zip"
+  },
+  {
+    "translationId": "engwmb",
+    "name": "World Messianic Bible",
+    "shortName": "WMB",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engwmb_usfx.zip"
+  },
+  {
+    "translationId": "engwmbb",
+    "name": "World Messianic Bible British Edition",
+    "shortName": "WMBBE",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engwmbb_usfx.zip"
+  },
+  {
+    "translationId": "engWycliffe",
+    "name": "Wycliffe Bible",
+    "shortName": "WYC",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engWycliffe_usfx.zip"
+  },
+  {
+    "translationId": "engwyc2017",
+    "name": "Wycliffe's Bible with Modern Spelling",
+    "shortName": "WYC17",
+    "language": "English",
+    "copyright": "Copyright © 2001,2010,2011,2012,2013,2015 Terry Noble",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engwyc2017_usfx.zip"
+  },
+  {
+    "translationId": "engwyc2018",
+    "name": "Wycliffe's Bible with Modern Spelling (Enhanced)",
+    "shortName": "WYC18",
+    "language": "English",
+    "copyright": "Copyright © 2001,2010,2011,2012,2013,2015 Terry Noble",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engwyc2018_usfx.zip"
+  },
+  {
+    "translationId": "engylt",
+    "name": "Young's Literal Translation",
+    "shortName": "YLT",
+    "language": "English",
+    "copyright": "public domain",
+    "redistributable": true,
+    "usfxUrl": "https://ebible.org/Scriptures/engylt_usfx.zip"
+  }
+]

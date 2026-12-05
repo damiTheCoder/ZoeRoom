@@ -1,0 +1,68 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Zoe Room",
+  "version": "0.1.0",
+  "identifier": "com.daminathan.zoe-studio-lite",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Zoe Room",
+        "width": 1280,
+        "height": 760,
+        "minWidth": 1180,
+        "minHeight": 720,
+        "center": true,
+        "resizable": true,
+        "theme": "Dark",
+        "backgroundColor": "#0a0a0b"
+      },
+      {
+        "label": "projector",
+        "title": "Zoe Room Projector",
+        "url": "/?view=projector",
+        "width": 1280,
+        "height": 720,
+        "fullscreen": false,
+        "decorations": false,
+        "visible": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "theme": "Dark",
+        "backgroundColor": "#000000"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "externalBin": ["binaries/zoe-engine-bin"],
+    "resources": [
+      "resources/bible.db",
+      "resources/models/sensevoice/model.int8.onnx",
+      "resources/models/sensevoice/tokens.txt",
+      "resources/models/sensevoice/LICENSE",
+      "resources/models/vad/silero_vad.onnx"
+    ],
+    "macOS": {
+      "infoPlist": "Info.plist",
+      "entitlements": "entitlements.plist"
+    },
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}

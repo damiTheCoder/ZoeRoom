@@ -1,0 +1,24 @@
+# Dependencies and build output
+**/node_modules/
+**/dist/
+**/target/
+zoe-engine/.venv/
+zoe-engine/build/
+zoe-engine/dist/
+**/__pycache__/
+**/.pytest_cache/
+*.pyc
+
+# Large runtime assets are fetched or built separately.
+zoe-studio-lite/src-tauri/binaries/
+zoe-studio-lite/src-tauri/resources/bible.db
+zoe-studio-lite/src-tauri/resources/models/
+
+# Local secrets, logs, and OS files
+.env
+.env.*
+*.local
+*.log
+**/*.log
+**/deepseek.key
+.DS_Store

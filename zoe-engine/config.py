@@ -1,0 +1,138 @@
+"""Central configuration for Zoe Engine.
+
+Every tunable used by the perception layer lives here so it can be reviewed
+without hunting through the code.  Values may be overridden with environment
+variables of the same name where noted.
+"""
+
+import os
+from pathlib import Path
+
+
+def _local_deepseek_key() -> str:
+    """Read the provisioned key from ``~/.zoe/deepseek.key`` if present.
+
+    Keeping the key outside the repository lets a machine be provisioned once
+    without baking the secret into source or the packaged binary. The studio
+    can still override it at runtime from Settings → AI.
+    """
+    try:
+        return (Path.home() / ".zoe" / "deepseek.key").read_text().strip()
+    except OSError:
+        return ""
+
+
+# --- Zoe Studio -----------------------------------------------------------
+# Phase 5 splits display into two steps: queue the verse, then trigger it.
+# ZOE_ENDPOINT is kept as a backwards-compatible alias for the queue endpoint,
+# so older scripts that still set it keep working.
+ZOE_BASE_URL = os.environ.get("ZOE_BASE_URL", "http://127.0.0.1:17890")
+ZOE_QUEUE_ENDPOINT = os.environ.get(
+    "ZOE_QUEUE_ENDPOINT",
+    os.environ.get("ZOE_ENDPOINT", f"{ZOE_BASE_URL}/queue-verse"),
+)
+ZOE_TRIGGER_ENDPOINT = os.environ.get(
+    "ZOE_TRIGGER_ENDPOINT", f"{ZOE_BASE_URL}/trigger-display"
+)
+ZOE_DETECTION_ENDPOINT = os.environ.get(
+    "ZOE_DETECTION_ENDPOINT", f"{ZOE_BASE_URL}/detection-event"
+)
+ZOE_TRANSCRIPT_ENDPOINT = os.environ.get(
+    "ZOE_TRANSCRIPT_ENDPOINT", f"{ZOE_BASE_URL}/transcript-update"
+)
+ZOE_ENDPOINT = ZOE_QUEUE_ENDPOINT
+
+# Detection and transcript events are best-effort telemetry; keep their
+# timeouts shorter than the queue request so an unavailable backend cannot
+# stall audio processing.
+DETECTION_HTTP_TIMEOUT_SECONDS = float(
+    os.environ.get("ZOE_DETECTION_TIMEOUT", "1.0")
+)
+TRANSCRIPT_HTTP_TIMEOUT_SECONDS = float(
+    os.environ.get("ZOE_TRANSCRIPT_TIMEOUT", "1.0")
+)
+
+# When the React studio talks to the engine over WebSocket there is no Java
+# HTTP backend to call.  Disable the legacy HTTP telemetry so every update
+# does not pay a connection-refused penalty or log noise.
+HTTP_DISABLED = os.environ.get("ZOE_HTTP_DISABLED", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
+# How long to wait after the latest detected reference before asking Zoe
+# Studio to push the queued verse live.  A new reference restarts the wait.
+AUTO_TRIGGER_DELAY_SECONDS = float(
+    os.environ.get("ZOE_AUTO_TRIGGER_DELAY", "2.0")
+)
+
+# --- DeepSeek LLM correction ---------------------------------------------
+# SenseVoice frequently mangles spoken references ("John Cha four verse
+# five").  When the deterministic parser cannot resolve a transcript, the
+# engine can ask DeepSeek to clean it up and extract the reference.  The
+# fallback is optional and can be disabled for fully offline operation.
+DEEPSEEK_API_KEY = (
+    os.environ.get("DEEPSEEK_API_KEY", "").strip() or _local_deepseek_key()
+)
+DEEPSEEK_BASE_URL = os.environ.get(
+    "DEEPSEEK_BASE_URL", "https://api.deepseek.com"
+).rstrip("/")
+DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
+USE_LLM_FALLBACK = os.environ.get(
+    "USE_LLM_FALLBACK", "true"
+).strip().lower() in {"1", "true", "yes", "on"}
+# DeepSeek's first call can take several seconds while the connection is
+# established. The request runs off the audio thread and a newer transcript
+# supersedes stale results, so a generous timeout is safe.
+DEEPSEEK_TIMEOUT_SECONDS = float(os.environ.get("DEEPSEEK_TIMEOUT", "10.0"))
+
+# --- Audio ----------------------------------------------------------------
+SAMPLE_RATE = 16000          # sherpa-onnx expects 16 kHz mono float32
+CHUNK_MS = 80                # audio tick per VAD/partial update
+CHUNK_SAMPLES = SAMPLE_RATE * CHUNK_MS // 1000  # 1280 samples
+
+# --- SenseVoice / sherpa-onnx --------------------------------------------
+# Empty means "resolve the models bundled next to main.py or in the
+# PyInstaller _MEIPASS directory".
+SENSEVOICE_MODEL_DIR = os.environ.get("ZOE_SENSEVOICE_MODEL_DIR", "")
+SENSEVOICE_LANGUAGE = os.environ.get("ZOE_ASR_LANGUAGE", "en")
+SENSEVOICE_NUM_THREADS = int(os.environ.get("ZOE_ASR_THREADS", "4"))
+SENSEVOICE_PARTIAL_INTERVAL_SECONDS = float(
+    os.environ.get("ZOE_PARTIAL_INTERVAL", "0.6")
+)
+SENSEVOICE_RMS_THRESHOLD = float(os.environ.get("ZOE_RMS_THRESHOLD", "0.008"))
+SENSEVOICE_VAD_THRESHOLD = float(os.environ.get("ZOE_VAD_THRESHOLD", "0.3"))
+SENSEVOICE_VAD_MIN_SILENCE_SECONDS = float(
+    os.environ.get("ZOE_VAD_MIN_SILENCE", "0.35")
+)
+SENSEVOICE_VAD_MIN_SPEECH_SECONDS = float(
+    os.environ.get("ZOE_VAD_MIN_SPEECH", "0.2")
+)
+SENSEVOICE_VAD_MAX_SPEECH_SECONDS = float(
+    os.environ.get("ZOE_VAD_MAX_SPEECH", "15.0")
+)
+
+# --- Confidence -----------------------------------------------------------
+# Target confidence for a "clean" word.  Words between
+# MIN_REFERENCE_CONFIDENCE and this value are accepted but logged as moderate.
+CONFIDENCE_THRESHOLD = 0.9
+# Hard gate: every word that makes up a reference must be at least this
+# confident before we send anything to Zoe Studio.
+MIN_REFERENCE_CONFIDENCE = 0.85
+
+# --- Deduplication --------------------------------------------------------
+DEDUP_WINDOW_SECONDS = 30.0
+
+# --- Parsing / display ----------------------------------------------------
+# Only look at the most recent N committed words when deciding whether the
+# pastor just said a reference.  This prevents re-sending an old reference
+# that is still present earlier in the transcript.
+TAIL_WORDS = 24
+
+# --- HTTP -----------------------------------------------------------------
+# Queue/trigger calls run on the JavaFX thread. A short timeout would drop a
+# reference whenever the backend is busy decoding or rendering, so allow a
+# generous local timeout (and let operators override it if needed).
+HTTP_TIMEOUT_SECONDS = float(os.environ.get("ZOE_HTTP_TIMEOUT", "15.0"))

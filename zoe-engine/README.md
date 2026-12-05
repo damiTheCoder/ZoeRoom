@@ -1,0 +1,368 @@
+# Zoe Engine
+
+Zoe Engine is the **local speech perception layer** for Zoe Studio. It captures
+microphone audio, segments speech with **Silero VAD**, transcribes it with
+**SenseVoiceSmall via sherpa-onnx**, parses scripture references with
+**deterministic rules only**, and sends the results to Zoe Studio over HTTP.
+
+The Python engine is compiled with **PyInstaller** into a standalone
+`zoe-engine-bin` sidecar. End users do **not** need Python, a terminal, or a
+cloud service.
+
+```
+microphone ──80 ms chunks──▶ Silero VAD ──speech segments──▶ SenseVoiceSmall
+                                  │                              │
+                                  └── partial VAD segment ───────┤
+                                                                 ▼
+                                              deterministic scripture parser
+                                                                 │
+                       HTTP /transcript-update  +  /detection-event  +  /queue-verse
+                                                                 │
+                                                                 ▼
+                                              Java presentation backend + React UI
+```
+
+## Current scope
+
+- English scripture references (the parser is English-first).
+- SenseVoiceSmall ONNX (`model.int8.onnx`) with the FSMN/Silero VAD ONNX model.
+- VAD commits are authoritative: only finalized segments are parsed, queued and
+  used for detection telemetry.
+- In-progress VAD segments are decoded periodically for the gray live transcript
+  preview (`TRANSCRIPT_LIVE`).
+- Chapter-only references (`Psalm 23`) are shown as **Paraphrase Match** but are
+  not auto-queued.
+- Comma lists (`John 3:16,17`) are rejected because multi-reference selection is
+  not implemented.
+- The engine starts idle. The Java/React UI sends `START_LISTENING` /
+  `STOP_LISTENING` over stdin.
+- The engine binary never needs Python at runtime; Python is only needed to
+  build the binary.
+
+## Requirements (development/build)
+
+- Python **3.12**
+- The `zoe-engine/.venv` virtualenv
+- A microphone and macOS microphone permission for live testing
+- Node/Rust stack from `zoe-ui` for the Tauri app
+
+## Install
+
+```bash
+cd zoe-engine
+
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+The runtime uses:
+
+- `sherpa-onnx`
+- `numpy`
+- `sounddevice`
+- `requests`
+- `websockets` (reserved for future direct streaming)
+- `soundfile` (WAV test harness only)
+- `pyinstaller` (build only)
+- `pytest` (tests only)
+
+## Models
+
+The engine expects:
+
+```
+zoe-engine/models/
+├── sensevoice/
+│   ├── model.int8.onnx   # ~228 MB
+│   ├── tokens.txt
+│   └── LICENSE
+└── vad/
+    └── silero_vad.onnx   # ~629 KB
+```
+
+Download them with:
+
+```bash
+cd zoe-ui
+npm run prepare:sensevoice
+```
+
+The preparation script downloads the official sherpa-onnx SenseVoice archive and
+Silero VAD model when they are missing, extracts only the int8 model/tokens, and
+copies the result into the Tauri resource tree.
+
+Official assets:
+
+- `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2`
+  from `github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models`
+- `silero_vad.onnx` from the same release
+
+## Run
+
+### Headless (what Zoe Studio uses)
+
+```bash
+python main.py --headless
+```
+
+The process prints `ZOE_EVENT: READY` and then waits for stdin commands:
+
+```text
+START_LISTENING
+STOP_LISTENING
+PING
+```
+
+### Microphone
+
+```bash
+python main.py --duration 20
+```
+
+### WAV verification
+
+```bash
+python main.py --wav /path/to/16k-mono.wav
+```
+
+The WAV must be 16 kHz mono PCM16. The `--wav` path exercises the exact VAD,
+SenseVoice, parser, detection and queue pipeline used by the microphone.
+
+### ASR diagnostics
+
+```bash
+ZOE_DEBUG_ASR=1 python main.py --duration 20
+# or
+python main.py --debug-asr --duration 20
+```
+
+Each feed prints the chunk size, VAD state, partial text, and finalized
+`update.text` / `update.words` / `update.guess`. The engine also always prints:
+
+```text
+[AUDIO] Max amplitude: 0.081234
+[ASR] Raw text: 'John chapter 3 verse 16.'
+```
+
+`Max amplitude` is computed once per second. `0.0` means the microphone is
+blocked or silent; a positive value proves audio is reaching the engine. If the
+amplitude is positive but no English text appears, check the macOS input volume
+and make sure the microphone is not muted in System Settings.
+
+For this English-first scripture app the SenseVoice language is pinned to
+`en` (`ZOE_ASR_LANGUAGE`); auto-detection can otherwise emit CJK fragments on
+short noisy segments. If no updates appear, check the microphone device,
+16 kHz mono float32 input, and macOS permission before changing the model.
+
+## Configuration (`config.py`)
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `ZOE_BASE_URL` | `http://127.0.0.1:17890` | Zoe Studio base URL |
+| `ZOE_QUEUE_ENDPOINT` | `<base>/queue-verse` | Queue a resolved reference |
+| `ZOE_TRIGGER_ENDPOINT` | `<base>/trigger-display` | Push the queued reference live |
+| `ZOE_DETECTION_ENDPOINT` | `<base>/detection-event` | Report every detection candidate |
+| `ZOE_TRANSCRIPT_ENDPOINT` | `<base>/transcript-update` | Stream live ASR preview text |
+| `ZOE_SENSEVOICE_MODEL_DIR` | bundled models | Override the model directory |
+| `ZOE_ASR_LANGUAGE` | `en` | SenseVoice language (`en`, `zh`, `yue`, `ja`, `ko`, `auto`) |
+| `ZOE_ASR_THREADS` | `4` | sherpa-onnx compute threads |
+| `ZOE_PARTIAL_INTERVAL` | `0.6` | Seconds between partial VAD decodes |
+| `ZOE_VAD_THRESHOLD` | `0.3` | Silero VAD speech threshold |
+| `ZOE_VAD_MIN_SILENCE` | `0.35` | Seconds of silence before endpointing |
+| `ZOE_VAD_MIN_SPEECH` | `0.2` | Minimum speech segment |
+| `ZOE_HTTP_TIMEOUT` | `15` | Seconds to wait for queue/trigger HTTP calls |
+| `ZOE_VAD_MAX_SPEECH` | `15.0` | Maximum single VAD segment |
+| `AUTO_TRIGGER_DELAY_SECONDS` | `2.0` | Quiet period before auto-display |
+| `SAMPLE_RATE` | `16000` | Input sample rate |
+| `CHUNK_MS` | `80` | Audio chunk / VAD tick |
+| `CONFIDENCE_THRESHOLD` | `0.9` | Clean-word log target |
+| `MIN_REFERENCE_CONFIDENCE` | `0.85` | Hard parser gate |
+| `DEDUP_WINDOW_SECONDS` | `30` | Duplicate suppression window |
+| `TAIL_WORDS` | `24` | Recent words considered for a reference |
+| `HTTP_TIMEOUT_SECONDS` | `3.0` | Queue POST timeout |
+| `DEEPSEEK_API_KEY` | `""` | DeepSeek key (optional; can be pushed at runtime) |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI-compatible endpoint |
+| `DEEPSEEK_MODEL` | `deepseek-flash` | Model used for the fallback |
+| `USE_LLM_FALLBACK` | `true` | Enable the DeepSeek correction layer |
+| `DEEPSEEK_TIMEOUT` | `10.0` | Per-request timeout in seconds |
+
+Environment overrides include `ZOE_QUEUE_ENDPOINT`, `ZOE_TRIGGER_ENDPOINT`,
+`ZOE_DETECTION_ENDPOINT`, `ZOE_TRANSCRIPT_ENDPOINT`, `ZOE_SENSEVOICE_MODEL_DIR`,
+`ZOE_ASR_LANGUAGE`, `ZOE_ASR_THREADS`, `ZOE_PARTIAL_INTERVAL`, `ZOE_VAD_*`,
+`ZOE_HTTP_TIMEOUT`, `ZOE_DEBUG_ASR`, `ZOE_AUTO_TRIGGER_DELAY`,
+`DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL`,
+`USE_LLM_FALLBACK` and `DEEPSEEK_TIMEOUT`.
+
+### DeepSeek correction layer
+
+`deepseek_extractor.py` uses the official OpenAI Python SDK with
+`base_url=https://api.deepseek.com`. When a settled transcript cannot be parsed
+deterministically, and a cheap scripture-vocabulary pre-filter passes, the
+engine asks DeepSeek for `{book, chapter, verse}` using
+`response_format={"type":"json_object"}`. The request runs on a daemon thread,
+so it never blocks audio processing, and a sequence guard drops results that a
+newer transcript has superseded.
+
+The Studio can push runtime settings over the WebSocket, so the key never has
+to be baked into the binary:
+
+```json
+{"command":"SET_DEEPSEEK_CONFIG","apiKey":"sk-…","useLlmFallback":true}
+{"command":"GET_DEEPSEEK_CONFIG"}
+```
+
+The engine replies with
+`{"type":"DEEPSEEK_CONFIG","enabled":true,"hasKey":true,"model":"deepseek-flash"}`.
+
+An empty `apiKey` leaves the current key unchanged (so an environment key is
+not wiped on every connect); send `"clearApiKey": true` to remove it.
+
+For a provisioned machine, the key may instead live in
+`~/.zoe/deepseek.key` (mode `600`). `config.py` reads that file when
+`DEEPSEEK_API_KEY` is not set, and the Tauri shell exposes it to the studio so
+Settings → AI is pre-filled on first launch.
+
+
+SenseVoice is CTC-only and does not expose per-word confidence. Final segments
+are given a synthetic confidence of `0.95` so the existing deterministic parser
+and confidence gate keep working.
+
+## HTTP and WebSocket contract
+
+The engine sends:
+
+- **`POST /queue-verse`** → queue a resolved reference (the 2 s auto-trigger is armed).
+- **`POST /trigger-display`** → push the queued verse live.
+- **`POST /detection-event`** → every candidate, accepted or rejected.
+- **`POST /transcript-update`** → live `guess` and committed `settled` text.
+
+Zoe Studio exposes the React bridge at `ws://127.0.0.1:17891`:
+
+| `type` | Example |
+| --- | --- |
+| `TRANSCRIPT` | `{"type":"TRANSCRIPT","text":"John three sixteen"}` |
+| `TRANSCRIPT_LIVE` | `{"type":"TRANSCRIPT_LIVE","text":"sixteen","settled":"John three"}` |
+| `AI_STATE` | `{"type":"AI_STATE","listening":true}` |
+| `QUEUE_UPDATE` | `{"type":"QUEUE_UPDATE","title":"John 3:16","has_pending":true}` |
+| `DETECTION` | `{"type":"DETECTION","raw":"John three sixteen","reference":"John 3:16","confidence":0.95,"passed_gate":true,"kind":"direct","source":"sensevoice","key":"ref:John 3:16"}` |
+| `DEEPSEEK_CONFIG` | `{"type":"DEEPSEEK_CONFIG","enabled":true,"hasKey":true,"model":"deepseek-flash"}` |
+| `ERROR` | `{"type":"ERROR","error":"Unknown command"}` |
+
+Commands from React:
+
+```json
+{ "command": "TRIGGER_DISPLAY" }
+{ "command": "CLEAR_QUEUE" }
+{ "command": "TOGGLE_LISTEN", "state": true }
+{ "command": "SEARCH_VERSE", "reference": "John 3:16" }
+```
+
+## Standalone binary / Tauri sidecar
+
+Build the engine binary:
+
+```bash
+cd zoe-engine
+.venv/bin/python -m PyInstaller --noconfirm zoe-engine-bin.spec
+```
+
+The spec bundles sherpa-onnx, sounddevice and the OpenAI SDK (used by the
+DeepSeek fallback). The output is `zoe-engine/dist/zoe-engine-bin` (about
+55 MB). Models stay as separate resources so the onefile does not have to
+extract a 228 MB model on every launch.
+
+`zoe-ui/scripts/prepare-sensevoice.mjs` performs this build and stages:
+
+```
+zoe-ui/src-tauri/binaries/zoe-engine-<target-triple>
+zoe-ui/src-tauri/sensevoice-runtime/models/sensevoice/...
+zoe-ui/src-tauri/sensevoice-runtime/models/vad/silero_vad.onnx
+```
+
+At Tauri build time the models are copied to `Contents/Resources/models`. The
+Rust backend sets `ZOE_ENGINE_BIN` and `ZOE_SENSEVOICE_MODEL_DIR` for the Java
+backend, which launches the engine as a child process because it owns the
+`START_LISTENING` / `STOP_LISTENING` stdin protocol. The Java manager stops the
+engine on app exit.
+
+### Cross-platform
+
+`prepare-sensevoice.mjs` detects the host triple and builds with the local
+virtualenv. It works on macOS x64/arm64, Windows x64 and Linux x64, subject to
+PyInstaller/sherpa-onnx wheels for that platform. On Windows the sidecar name
+gets `.exe`. The model files are platform-independent.
+
+macOS requires `NSMicrophoneUsageDescription`; it is declared in
+`zoe-ui/src-tauri/Info.plist`.
+
+## Tests
+
+```bash
+# deterministic parser
+python -m unittest -v test_scripture_parser
+
+# detection telemetry / gate classification
+python -m unittest -v test_detection_events
+
+# DeepSeek fallback parsing and DETECTION wiring (no network)
+python -m unittest -v test_deepseek_fallback
+
+# fixed 1280-sample chunking + live preview deduplication
+python -m unittest -v test_streaming
+```
+
+End-to-end harness:
+
+```bash
+python test_e2e.py --text        # parser + HTTP queue/trigger, no model
+python test_e2e.py --wav file.wav
+python test_e2e.py --duration 60
+```
+
+`--text` sends directly to `/queue-verse`; the live engine treats chapter-only
+references as paraphrase telemetry and does not auto-queue them.
+
+## File layout
+
+```
+zoe-engine/
+├── config.py                 # tunables and endpoints
+├── main.py                   # VAD + SenseVoice loop, headless stdin control
+├── scripture_parser.py       # deterministic parser (unchanged)
+├── deepseek_extractor.py     # optional DeepSeek fallback (OpenAI SDK)
+├── ws_bridge.py              # WebSocket bridge for the React studio
+├── zoe_client.py             # queue, trigger, detection, transcript clients
+├── auto_trigger.py           # restartable 2 s quiet-period timer
+├── requirements.txt
+├── models/                   # downloaded ONNX models (gitignored)
+├── dist/zoe-engine-bin       # PyInstaller output
+├── test_scripture_parser.py
+├── test_detection_events.py
+├── test_deepseek_fallback.py
+├── test_streaming.py
+├── test_e2e.py
+├── NOTICE.md
+├── PHASE2_REPORT.md          # historical
+├── PHASE3_REPORT.md          # historical
+├── PHASE4_REPORT.md          # historical
+└── README.md
+```
+
+## Troubleshooting
+
+**No live transcript, but the engine is listening** — check macOS microphone
+permission for the packaged app (`System Settings → Privacy & Security →
+Microphone`) and confirm `audio input status` is not reporting an error.
+
+**`Missing SenseVoice model file`** — run `npm run prepare:sensevoice` from
+`zoe-ui`, or set `ZOE_SENSEVOICE_MODEL_DIR` to a directory containing
+`sensevoice/model.int8.onnx`, `sensevoice/tokens.txt`, and
+`vad/silero_vad.onnx`.
+
+**`Zoe Studio is not reachable`** — start the Java backend; GET on
+`http://127.0.0.1:17890/queue-verse` should return 405.
+
+**Engine crashes repeatedly** — check the Java `ZoeProcessManager` log; the
+watchdog restarts up to 5 times. Launch the binary manually with `--debug-asr`
+and inspect the sherpa-onnx error.

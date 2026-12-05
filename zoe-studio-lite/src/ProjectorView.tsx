@@ -1,0 +1,83 @@
+import { useEffect, useState } from "react";
+import logo from "@/assets/zoe-room-logo.png";
+import {
+  notifyProjectorReady,
+  readProjectorState,
+  subscribeToProjector,
+  type ProjectorState,
+} from "@/lib/projector";
+
+export function ProjectorView() {
+  const [state, setState] = useState<ProjectorState | null>(() =>
+    readProjectorState(),
+  );
+
+  useEffect(() => {
+    document.documentElement.classList.add("dark");
+    document.body.style.background = "#000000";
+
+    const unsubscribe = subscribeToProjector(setState);
+
+    // The projector is hidden at launch and shown only on Present. When the
+    // OS brings it back on screen, re-read the last state and tell the studio
+    // to re-send the current slide.
+    const sync = () => {
+      setState(readProjectorState());
+      notifyProjectorReady();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") sync();
+    };
+
+    window.addEventListener("pageshow", sync);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    // Catch the case where the webview was ready before Present was pressed.
+    sync();
+
+    return () => {
+      unsubscribe();
+      window.removeEventListener("pageshow", sync);
+      document.removeEventListener("visibilitychange", onVisibility);
+      document.body.style.background = "";
+    };
+  }, []);
+
+  const verse = state?.kind === "verse" ? state.verse : null;
+
+  return (
+    <div className="relative flex h-screen w-screen select-none items-center justify-center overflow-hidden bg-black text-white">
+      {verse ? (
+        <>
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_120%,rgba(77,153,255,0.2),transparent_58%)]" />
+          <div className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-sky-400/50 to-transparent" />
+
+          <div className="relative mx-auto flex max-w-[82vw] flex-col items-center px-[6vw] text-center">
+            <div className="text-[clamp(0.9rem,1.9vw,1.8rem)] font-bold uppercase tracking-[0.38em] text-sky-300">
+              {verse.reference}
+              <span className="ml-2 text-sky-300/60">
+                ({verse.translation})
+              </span>
+            </div>
+
+            <p className="mt-[clamp(1.5rem,4vh,3.5rem)] text-[clamp(2rem,4.8vw,5.6rem)] font-medium leading-[1.22] tracking-[-0.02em] text-white [text-wrap:balance]">
+              {verse.text}
+            </p>
+          </div>
+
+          <div className="pointer-events-none absolute bottom-[3.2vh] left-1/2 flex -translate-x-1/2 items-center gap-2.5 text-[clamp(0.55rem,0.8vw,0.85rem)] font-semibold uppercase tracking-[0.3em] text-white/25">
+            <img
+              src={logo}
+              alt=""
+              className="size-6 opacity-60"
+              draggable={false}
+            />
+            Zoe Room
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+export default ProjectorView;

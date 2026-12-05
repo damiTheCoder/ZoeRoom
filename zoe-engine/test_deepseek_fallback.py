@@ -1,0 +1,258 @@
+"""Tests for the optional DeepSeek correction fallback.
+
+No network is used: a fake OpenAI-compatible client returns canned JSON so the
+parsing, canonicalisation, and DETECTION wiring can be tested deterministically.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import deepseek_extractor
+import main
+
+MESSY = "John Cha 4 verse 5 media, Can you open me this please."
+
+
+class FakeCompletions:
+    def __init__(self, payload):
+        self.payload = payload
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=json.dumps(self.payload))
+                )
+            ]
+        )
+
+
+class FakeClient:
+    def __init__(self, payload):
+        self.chat = SimpleNamespace(completions=FakeCompletions(payload))
+
+
+class DeepSeekExtractorTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.previous_key = deepseek_extractor._api_key
+        self.previous_enabled = deepseek_extractor._enabled
+        deepseek_extractor.configure(api_key="sk-test", enabled=True)
+
+    def tearDown(self) -> None:
+        deepseek_extractor.configure(
+            api_key=self.previous_key, enabled=self.previous_enabled
+        )
+
+    def extract_with(self, payload, text=MESSY):
+        client = FakeClient(payload)
+        with patch.object(deepseek_extractor, "_make_client", return_value=client):
+            result = deepseek_extractor.extract_reference_with_deepseek(text)
+        return result, client
+
+    def test_extracts_verse_and_normalises_book(self):
+        result, client = self.extract_with(
+            {"book": "john", "chapter": 4, "verse": 5}
+        )
+        self.assertEqual(
+            result, {"book": "John", "chapter": 4, "verse": 5}
+        )
+        request = client.chat.completions.calls[0]
+        self.assertEqual(request["model"], "deepseek-flash")
+        self.assertEqual(request["response_format"], {"type": "json_object"})
+        self.assertEqual(
+            request["messages"][1]["content"], f'Transcript: "{MESSY}"'
+        )
+        self.assertIn("Bible reference extractor", request["messages"][0]["content"])
+
+    def test_ordinal_and_psalm_aliases(self):
+        result, _ = self.extract_with(
+            {"book": "1st Corinthians", "chapter": 13, "verse": 4}
+        )
+        self.assertEqual(result["book"], "1 Corinthians")
+        result, _ = self.extract_with(
+            {"book": "Psalm", "chapter": 23, "verse": None}
+        )
+        self.assertEqual(result, {"book": "Psalms", "chapter": 23, "verse": None})
+
+    def test_none_marker_returns_none(self):
+        result, _ = self.extract_with({"reference": "NONE"})
+        self.assertIsNone(result)
+
+    def test_missing_key_skips_request(self):
+        deepseek_extractor.configure(api_key="")
+        with patch.object(deepseek_extractor, "_make_client") as make:
+            self.assertIsNone(
+                deepseek_extractor.extract_reference_with_deepseek("John 4:5")
+            )
+            make.assert_not_called()
+
+    def test_markdown_fence_is_tolerated(self):
+        client = FakeClient({"book": "John", "chapter": 4, "verse": 5})
+        fenced = SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content='```json\n{"book":"John","chapter":4,"verse":5}\n```'
+                    )
+                )
+            ]
+        )
+        client.chat.completions.create = lambda **kwargs: fenced
+        with patch.object(deepseek_extractor, "_make_client", return_value=client):
+            result = deepseek_extractor.extract_reference_with_deepseek(MESSY)
+        self.assertEqual(result["book"], "John")
+
+
+class DeepSeekConfigMessageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.previous_key = deepseek_extractor._api_key
+        self.previous_enabled = deepseek_extractor._enabled
+        deepseek_extractor.configure(api_key="sk-env", enabled=True)
+
+    def tearDown(self) -> None:
+        deepseek_extractor.configure(
+            api_key=self.previous_key, enabled=self.previous_enabled
+        )
+
+    def test_empty_key_preserves_environment_key(self):
+        status = main._apply_deepseek_message(
+            {
+                "command": "SET_DEEPSEEK_CONFIG",
+                "useLlmFallback": True,
+            }
+        )
+        self.assertTrue(status["hasKey"])
+        self.assertEqual(deepseek_extractor._api_key, "sk-env")
+
+    def test_new_key_replaces_current_key(self):
+        status = main._apply_deepseek_message(
+            {
+                "command": "SET_DEEPSEEK_CONFIG",
+                "apiKey": "sk-new",
+                "useLlmFallback": True,
+            }
+        )
+        self.assertTrue(status["hasKey"])
+        self.assertEqual(deepseek_extractor._api_key, "sk-new")
+
+    def test_explicit_clear_removes_key(self):
+        status = main._apply_deepseek_message(
+            {
+                "command": "SET_DEEPSEEK_CONFIG",
+                "clearApiKey": True,
+                "useLlmFallback": True,
+            }
+        )
+        self.assertFalse(status["hasKey"])
+
+    def test_toggle_is_applied(self):
+        status = main._apply_deepseek_message(
+            {
+                "command": "SET_DEEPSEEK_CONFIG",
+                "useLlmFallback": False,
+            }
+        )
+        self.assertFalse(status["enabled"])
+        # The key is retained while the fallback is off.
+        self.assertTrue(status["hasKey"])
+
+
+class DeepSeekPipelineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.previous_key = deepseek_extractor._api_key
+        self.previous_enabled = deepseek_extractor._enabled
+        deepseek_extractor.configure(api_key="sk-test", enabled=True)
+        self.events = []
+        self.patches = [
+            patch.object(
+                main.bridge, "broadcast", side_effect=self.events.append
+            ),
+            patch.object(main, "send_detection_event", return_value=True),
+            patch.object(main, "send_reference", return_value=True),
+        ]
+        for patcher in self.patches:
+            patcher.start()
+
+    def tearDown(self) -> None:
+        for patcher in self.patches:
+            patcher.stop()
+        deepseek_extractor.configure(
+            api_key=self.previous_key, enabled=self.previous_enabled
+        )
+
+    def run_update(self, text):
+        state = main.EngineState(quiet=True)
+        update = main.ASRUpdate(
+            time=time.monotonic(),
+            text=text,
+            words=[(word, 0.95) for word in text.split()],
+        )
+        main.process_update(update, state)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if any(
+                event.get("type") == "DETECTION"
+                and event.get("source") == "deepseek"
+                for event in self.events
+            ):
+                break
+            time.sleep(0.01)
+        return state
+
+    def test_messy_transcript_emits_deepseek_detection(self):
+        with patch.object(
+            deepseek_extractor,
+            "_make_client",
+            return_value=FakeClient(
+                {"book": "John", "chapter": 4, "verse": 5}
+            ),
+        ):
+            self.run_update(MESSY)
+
+        detections = [
+            event for event in self.events if event.get("type") == "DETECTION"
+        ]
+        self.assertTrue(detections, "no DETECTION event")
+        self.assertEqual(detections[-1]["reference"], "John 4:5")
+        self.assertEqual(detections[-1]["source"], "deepseek")
+        self.assertEqual(detections[-1]["confidence"], 0.99)
+        self.assertTrue(detections[-1]["passed"])
+        self.assertEqual(detections[-1]["kind"], "llm")
+
+    def test_chapter_only_is_not_auto_queueable(self):
+        with patch.object(
+            deepseek_extractor,
+            "_make_client",
+            return_value=FakeClient(
+                {"book": "Psalms", "chapter": 23, "verse": None}
+            ),
+        ):
+            self.run_update("open the chapter twenty three please")
+
+        detections = [
+            event for event in self.events if event.get("type") == "DETECTION"
+        ]
+        self.assertTrue(detections)
+        self.assertEqual(detections[-1]["reference"], "Psalms 23")
+        self.assertEqual(detections[-1]["source"], "deepseek")
+        self.assertFalse(detections[-1]["passed"])
+
+    def test_disabled_fallback_never_calls_deepseek(self):
+        deepseek_extractor.configure(enabled=False)
+        with patch.object(deepseek_extractor, "_make_client") as make:
+            self.run_update(MESSY)
+            make.assert_not_called()
+        self.assertFalse(
+            [event for event in self.events if event.get("type") == "DETECTION"]
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

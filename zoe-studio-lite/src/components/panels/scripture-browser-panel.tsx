@@ -1,0 +1,321 @@
+import { useEffect, useRef } from "react";
+import type { RefObject } from "react";
+import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Database,
+  HardDrive,
+  Loader2,
+  Search,
+  Sparkles,
+  Tags,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Panel } from "@/components/studio-panel";
+import {
+  formatReference,
+  type Translation,
+  type Verse,
+} from "@/data/bible";
+
+type ScriptureBrowserPanelProps = {
+  verses: Verse[];
+  selectedVerse: Verse;
+  translation: Translation;
+  translationId: string;
+  installedTranslations: {
+    id: string;
+    shortName: string;
+    name: string;
+  }[];
+  onTranslationChange: (translationId: string) => void;
+  listTitle: string;
+  search: string;
+  onSearchChange: (value: string) => void;
+  onSearchSubmit: () => void;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
+  searchStatus: string | null;
+  searching: boolean;
+  source: "sqlite" | "local";
+  keywordSearch: boolean;
+  aiSearch: boolean;
+  onToggleKeyword: () => void;
+  onToggleAi: () => void;
+  onPrevious: () => void;
+  onNext: () => void;
+  onSelectVerse: (verse: Verse) => void;
+  onPresentVerse: (verse: Verse) => void;
+  className?: string;
+};
+
+export function ScriptureBrowserPanel({
+  verses,
+  selectedVerse,
+  translation,
+  translationId,
+  installedTranslations,
+  onTranslationChange,
+  listTitle,
+  search,
+  onSearchChange,
+  onSearchSubmit,
+  searchInputRef,
+  searchStatus,
+  searching,
+  source,
+  keywordSearch,
+  aiSearch,
+  onToggleKeyword,
+  onToggleAi,
+  onPrevious,
+  onNext,
+  onSelectVerse,
+  onPresentVerse,
+  className,
+}: ScriptureBrowserPanelProps) {
+  const activeRowRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const row = activeRowRef.current;
+    const viewport = row?.closest(
+      '[data-slot="scroll-area-viewport"]',
+    ) as HTMLElement | null;
+
+    if (!row || !viewport) return;
+
+    const rowRect = row.getBoundingClientRect();
+    const viewportRect = viewport.getBoundingClientRect();
+    const outside =
+      rowRect.top < viewportRect.top || rowRect.bottom > viewportRect.bottom;
+
+    if (outside) {
+      viewport.scrollTo({
+        top:
+          viewport.scrollTop +
+          rowRect.top -
+          viewportRect.top -
+          (viewportRect.height - rowRect.height) / 2,
+        behavior: "auto",
+      });
+    }
+  }, [selectedVerse.id]);
+
+  return (
+    <Panel className={cn("flex flex-col", className)}>
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[#27272a] bg-[#101012] px-2.5">
+        <Select
+          value={translationId}
+          onValueChange={(value) => onTranslationChange(value)}
+        >
+          <SelectTrigger
+            size="sm"
+            className="h-8 w-[92px] shrink-0 border-[#2e2e33] bg-[#18181b] px-2.5 text-[12px] font-bold uppercase tracking-[0.1em] text-zinc-300 hover:bg-[#1d1d21]"
+          >
+            <SelectValue>{translation}</SelectValue>
+          </SelectTrigger>
+          <SelectContent className="border-[#27272a] bg-[#141416] text-zinc-300">
+            {installedTranslations.map((option) => (
+              <SelectItem
+                key={option.id}
+                value={option.id}
+                className="text-[13px] focus:bg-white/[0.06] focus:text-white"
+              >
+                <span className="font-semibold">{option.shortName}</span>
+                <span className="ml-2 text-[12px] text-zinc-500">
+                  {option.name}
+                </span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <div className="flex shrink-0 items-center rounded-md border border-[#2e2e33] bg-[#18181b] p-0.5">
+          <button
+            type="button"
+            onClick={onToggleKeyword}
+            className={cn(
+              "flex h-7 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors",
+              keywordSearch
+                ? "bg-zinc-700/70 text-zinc-100 shadow-[0_1px_0_rgba(255,255,255,0.08)_inset]"
+                : "text-zinc-500 hover:text-zinc-300",
+            )}
+          >
+            <Tags className="size-3" />
+            Keyword
+          </button>
+          <button
+            type="button"
+            onClick={onToggleAi}
+            className={cn(
+              "flex h-7 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors",
+              aiSearch
+                ? "bg-orange-500/15 text-orange-300"
+                : "text-zinc-500 hover:text-zinc-300",
+            )}
+          >
+            <Sparkles className="size-3" />
+            AI search
+          </button>
+        </div>
+
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-zinc-600" />
+          <Input
+            ref={searchInputRef}
+            value={search}
+            onChange={(event) => onSearchChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                onSearchSubmit();
+              }
+            }}
+            placeholder="Genesis 1:9"
+            className="h-8 border-[#2e2e33] bg-[#18181b] pl-7 pr-12 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus-visible:border-orange-500/40 focus-visible:ring-orange-500/15"
+          />
+          {searching ? (
+            <Loader2 className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 animate-spin text-orange-400" />
+          ) : (
+            <span className="pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 rounded border border-[#333338] bg-[#141416] px-1 py-0.5 font-mono text-[10px] text-zinc-600">
+              ⌘K
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center rounded-md border border-[#2e2e33] bg-[#18181b]">
+          <button
+            type="button"
+            onClick={onPrevious}
+            title="Previous verse"
+            aria-label="Previous verse"
+            className="flex size-8 items-center justify-center rounded-l-md text-zinc-500 transition-colors hover:bg-white/[0.05] hover:text-zinc-200"
+          >
+            <ChevronLeft className="size-4" />
+          </button>
+          <span className="h-4 w-px bg-transparent" />
+          <button
+            type="button"
+            onClick={onNext}
+            title="Next verse"
+            aria-label="Next verse"
+            className="flex size-8 items-center justify-center rounded-r-md text-zinc-500 transition-colors hover:bg-white/[0.05] hover:text-zinc-200"
+          >
+            <ChevronRight className="size-4" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#27272a] px-4">
+        <BookOpen className="size-3 shrink-0 text-orange-400" strokeWidth={1.9} />
+        <h3 className="truncate text-[13px] font-semibold text-zinc-200">
+          {listTitle}
+        </h3>
+        <span className="shrink-0 rounded border border-[#2e2e33] bg-[#1a1a1d] px-1 py-0.5 text-[10px] font-medium uppercase tracking-[0.1em] text-zinc-600">
+          {verses.length} verses
+        </span>
+        <div className="ml-auto flex shrink-0 items-center gap-2 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-600">
+          <span
+            className={cn(
+              "flex items-center gap-1",
+              source === "sqlite" ? "text-emerald-400" : "text-amber-400/80",
+            )}
+            title={
+              source === "sqlite"
+                ? "Reading from the bundled SQLite Bible"
+                : "SQLite unavailable — using the bundled local dataset"
+            }
+          >
+            {source === "sqlite" ? (
+              <Database className="size-2.5" />
+            ) : (
+              <HardDrive className="size-2.5" />
+            )}
+            {source === "sqlite" ? "SQLite" : "Local"}
+          </span>
+          <span className="size-0.5 rounded-full bg-zinc-700" />
+          <span>{translation}</span>
+          <span className="size-0.5 rounded-full bg-zinc-700" />
+          <span>Chapter view</span>
+        </div>
+      </div>
+
+      {searchStatus ? (
+        <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-[#27272a] bg-[#0f0f11] px-4 text-[11px] text-zinc-500">
+          <Search className="size-2.5 shrink-0 text-orange-400" />
+          <span className="truncate">{searchStatus}</span>
+        </div>
+      ) : null}
+
+      <div className="relative min-h-0 flex-1">
+        <ScrollArea className="h-full">
+          <div className="space-y-0.5 p-1.5">
+            {verses.length === 0 ? (
+              <div className="flex min-h-40 flex-col items-center justify-center px-6 text-center">
+                <div className="flex size-9 items-center justify-center rounded-full border border-[#2b2b2f] bg-[#19191c]">
+                  <Search className="size-4 text-zinc-600" />
+                </div>
+                <p className="mt-3 text-[13px] font-medium text-zinc-400">
+                  No verses found
+                </p>
+                <p className="mt-1 text-[12px] leading-relaxed text-zinc-600">
+                  Try a reference like “Genesis 1:9” or a phrase from the
+                  passage.
+                </p>
+              </div>
+            ) : (
+              verses.map((verse) => {
+                const active = selectedVerse.id === verse.id;
+                return (
+                  <button
+                    key={verse.id}
+                    ref={active ? activeRowRef : undefined}
+                    type="button"
+                    onClick={() => onSelectVerse(verse)}
+                    onDoubleClick={() => onPresentVerse(verse)}
+                    title={`Preview ${formatReference(verse, translation)} · double-click to present`}
+                    className={cn(
+                      "group flex w-full items-start gap-3 rounded-md border px-3 py-2.5 text-left transition-colors",
+                      active
+                        ? "border-orange-500/35 bg-orange-500/[0.09]"
+                        : "border-transparent hover:border-[#2a2a2f] hover:bg-white/[0.025]",
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "mt-0.5 w-4 shrink-0 text-right font-mono text-[11px] font-semibold",
+                        active ? "text-orange-400" : "text-zinc-600",
+                      )}
+                    >
+                      {verse.verse}
+                    </span>
+                    <span
+                      className={cn(
+                        "text-[13px] leading-[1.65]",
+                        active
+                          ? "text-zinc-100"
+                          : "text-zinc-500 group-hover:text-zinc-300",
+                      )}
+                    >
+                      {verse.text}
+                    </span>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </ScrollArea>
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#141416] to-transparent" />
+      </div>
+    </Panel>
+  );
+}

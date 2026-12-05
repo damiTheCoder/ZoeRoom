@@ -1,0 +1,434 @@
+# Zoe Room
+
+A premium, desktop-first live scripture presentation studio built with Tauri 2,
+React, TypeScript, Vite, Tailwind CSS v4, shadcn/ui, Lucide, and SQLite.
+
+## Brand
+
+- Product name: **Zoe Room**.
+- Logo: `src/assets/zoe-room-logo.png` (white background removed; transparent
+  outside the circular mark), also used for the app icons and favicon.
+- Typeface: **Glacial Indifference** (SIL Open Font License) is bundled in
+  `src/assets/fonts/` and used for all UI text.
+- Accent gradient: `linear-gradient(180deg, #4d99ff 0%, #2b21a2 100%)`,
+  used for primary buttons, the active tab, and the slide/Present surfaces.
+- Surfaces are borderless: grey rules, dividers, and scrollbar lines are
+  removed; panels are separated by their dark surface tones.
+
+## Phase 1 — UI foundation
+
+- **Top navigation** — Scriptures / Slides / Songs tabs, live status, BLACK and
+  CLEAR controls, outputs, themes, alerts, help, and settings.
+- **Live transcript** — settled and in-progress speech, start/stop transcription
+  controls, and an expanded transcript dialog.
+- **Recent detections** — confidence-scored scripture matches with add-to-queue
+  and present actions.
+- **Live display** — the active verse, translation, and faded presentation
+  history. Mirrors the projector exactly.
+- **Main output** — a 16:9 blue-gradient projector preview with ON AIR state
+  and a queue with play/remove actions.
+- **Scripture browser** — translation picker, keyword/AI search toggles,
+  reference search, history navigation, and the chapter verse list.
+- **Preview** — a 16:9 preview of the selected verse before it goes live.
+
+The interface uses a compact studio type scale: body copy at 12–14px, secondary
+metadata at 11px, panel titles at 14px, and verse display text at 15–17px. All
+controls, panel headers, and grid gaps are sized against that scale so the
+dashboard stays legible on a 1280×760 window.
+
+## Phase 2 — SQLite Bible and projector window
+
+### Bible database
+
+- `scripts/fetch-ebible-list.js` downloads the eBible.org catalogue and keeps
+  English translations marked as redistributable/downloadable.
+- `scripts/download-and-convert.js` downloads each `_usfx.zip`, streams the
+  USFX XML with `sax`, extracts verses, and writes
+  `src-tauri/resources/bible.db` with `better-sqlite3`.
+- Schema: `verses (id, translation, book, chapter, verse, text)` plus a
+  `translations` metadata table. The reference and lookup indexes are created
+  after the bulk import.
+- The bundled database contains **53 English translations** (including KJV,
+  ASV, BSB, WEB, BBE, DBY, YLT, and OEB) and works offline.
+- The database is bundled as a Tauri resource. On startup the Rust command
+  `prepare_bible_database` copies a new/changed database into the app config
+  directory, where `tauri-plugin-sql` opens it as `sqlite:bible.db`.
+- `src/hooks/use-bible.ts` loads the selected translation’s chapter, resolves
+  exact references, and searches the text. The local fallback dataset was
+  removed; SQLite is the source of truth.
+
+### Search flow
+
+Type a reference such as `John 3:16` and press **Enter**. The app queries the
+database, loads the chapter into the verse list, updates the Preview panel, and
+enables Present. Plain text searches return up to 50 matching verses.
+
+### Projector window
+
+- The `projector` window is declared in `src-tauri/tauri.conf.json` with
+  `decorations: false`, `visible: false`, and a black background. It starts
+  windowed-hidden and is switched to fullscreen at runtime by Present; setting
+  `fullscreen: true` at launch forces the window on screen on macOS, so the
+  fullscreen step happens when the operator presents.
+- `src/ProjectorView.tsx` renders the borderless output and listens for
+  `push_verse`, `black_screen`, and `clear_screen` Tauri events.
+- **Present** shows the window with `WebviewWindow.getByLabel("projector")`,
+  enters fullscreen, focuses it so the webview paints, then emits the verse
+  reference and text.
+- The projector announces `projector_ready` whenever its webview mounts or
+  becomes visible. The studio answers with the current slide, so the output
+  stays in sync even if the window was hidden, reloaded, or moved to a
+  fullscreen space.
+- **BLACK** hides the verse on the projector. Toggling BLACK off restores the
+  current verse.
+- **CLEAR** removes the verse from the projector entirely.
+- The Live display pane is driven by the same state, so it always mirrors what
+  the congregation sees.
+- A `BroadcastChannel` + `localStorage` fallback mirrors the projector in a
+  second browser tab during frontend-only development.
+
+## Phase 3 — SenseVoice AI
+
+### Engine sidecar
+
+- The old `zoe-engine` source is extended with `ws_bridge.py`, a thread-safe
+  WebSocket bridge on `ws://127.0.0.1:17893`.
+- Rebuild the standalone engine with PyInstaller:
+
+  ```bash
+  cd ../zoe-engine
+  .venv/bin/python -m PyInstaller --noconfirm zoe-engine-bin.spec
+  cp dist/zoe-engine-bin \
+     ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-x86_64-apple-darwin
+  ```
+
+- The bundled models live in `src-tauri/resources/models/`:
+  `sensevoice/model.int8.onnx`, `sensevoice/tokens.txt`, and
+  `vad/silero_vad.onnx`. They are declared as Tauri resources.
+- `src-tauri/tauri.conf.json` declares the engine with
+  `bundle.externalBin = ["binaries/zoe-engine-bin"]`.
+- `src-tauri/src/lib.rs` spawns the sidecar on startup, passes
+  `ZOE_SENSEVOICE_MODEL_DIR` pointing at the bundled models, sets
+  `ZOE_HTTP_DISABLED=1` (the React studio uses WebSocket, not the old Java
+  backend), and streams engine logs to the terminal.
+- On app exit the sidecar receives `STOP_LISTENING`, then `SIGTERM`, so the
+  microphone is released and the engine shuts down cleanly.
+
+### WebSocket protocol
+
+The engine broadcasts JSON messages:
+
+```json
+{"type":"TRANSCRIPT_LIVE","text":"John chapter 3"}
+{"type":"TRANSCRIPT_SETTLED","text":"John chapter 3 verse 16."}
+{"type":"DETECTION","reference":"John 3:16","confidence":0.95,"passed":true,"kind":"direct"}
+{"type":"AI_STATE","listening":true}
+```
+
+The studio sends:
+
+```json
+{"command":"START_LISTENING"}
+{"command":"STOP_LISTENING"}
+```
+
+### Studio integration
+
+- `src/hooks/useZoeSocket.ts` connects to the bridge, reconnects every second,
+  and exposes the live/settled transcript, listening state, and a detection
+  callback.
+- The Live transcript pane renders partial text in gray and settled text in
+  white, labels the in-progress line **Listening**, and auto-scrolls to the
+  bottom.
+- Each `DETECTION` is resolved against SQLite through `useBible().findVerse`,
+  then inserted at the top of Recent detections with a percentage confidence.
+- The detection's **Present** button uses the same projector flow as the rest
+  of the studio.
+- The Start/Stop button sends the microphone command and follows `AI_STATE`, so
+  the UI stays in sync even if the engine fails or stops on its own.
+- macOS microphone access is declared in `src-tauri/Info.plist`
+  (`NSMicrophoneUsageDescription`) and `src-tauri/entitlements.plist`
+  (`com.apple.security.device.audio-input`).
+
+### AI verification
+
+1. `npm run tauri dev` — the logs should show `[zoe-engine] sidecar started`
+   and `WebSocket bridge listening on ws://127.0.0.1:17893`.
+2. Click **Start transcribing** and say “John chapter three verse sixteen.”
+3. The transcript shows gray live text followed by a white settled line.
+4. Recent detections shows **JOHN 3:16** with a confidence score.
+5. Click **Present** — Preview updates and the fullscreen projector shows the
+   verse.
+6. Click **Stop transcribing**; the button returns to the green microphone
+   state.
+
+## Phase 4 — eBible Bible library
+
+### Build the database
+
+```bash
+npm run bible:fetch     # refresh src/data/ebible-translations.json
+npm run bible:convert   # download USFX zips and build resources/bible.db
+# or both:
+npm run bible:build
+```
+
+- The list keeps `languageNameInEnglish === "English"` entries that are marked
+  `Redistributable` and `downloadable`. The current eBible catalogue yields
+  **53** translations.
+- The converter uses `unzipper` for the archive and `sax` to stream each
+  15–20 MB USFX XML file, skipping footnote/cross-reference content and
+  collecting only `verse` text.
+- Book names come from each archive’s `BookNames.xml` (with a canonical
+  fallback), so names such as `1 Samuel` and `Psalms` line up with the app’s
+  reference parser.
+- Duplicate apocryphal verse identifiers are collapsed, then the unique
+  reference index and lookup indexes are created.
+- The generated database is **~280 MB** with **1.3 million verses**. It is
+  bundled as a Tauri resource and copied to the app config directory on the
+  first launch or when the bundled file changes.
+
+### Version switching
+
+- `list_installed_translations` reads the SQLite `translations` table and
+  returns every translation with verses, KJV first.
+- `src/hooks/use-versions.ts` loads that list for the Settings → Versions tab
+  and the main dropdown.
+- The control-bar dropdown is populated only from installed translations. It
+  shows the short code (KJV, ASV, WEB, BSB…) and the full name.
+- Selecting a version updates `selectedTranslation`, reloads the current
+  chapter from SQLite, and keeps the same verse number in the Preview.
+- AI detections resolve through `findVerseForTranslation(selectedTranslationId,
+  …)`, so the detected verse text always matches the active version.
+- Everything after the initial database copy is local and works with Wi-Fi
+  turned off.
+
+### Version verification
+
+1. `npm run bible:build` (already generated in this workspace).
+2. `npm run tauri dev`.
+3. Open the version dropdown; it lists 50+ installed translations.
+4. Select **ASV**, search `John 3:16`; the ASV text appears.
+5. Select **WEB**, search `John 3:16`; the text changes to the WEB wording.
+6. Speak “John 3:16” and verify Recent detections uses the selected version.
+7. Disable network access; switching versions and searching still works from
+   the local SQLite file.
+
+## Phase 5 — Operator keyboard shortcuts
+
+The operator can run a service without touching the mouse:
+
+| Shortcut | Action |
+| --- | --- |
+| `Space` | Fire a pending auto-queue verse immediately, otherwise push the next queued verse live. With an empty queue it uses the newest detection, then the highlighted verse in the Scripture browser. |
+| `Escape` | Cancel a pending auto-fire without touching the current output. With nothing pending, clear the queue and the live output (`CLEAR`). |
+| `Cmd/Ctrl + K` | Focus and select the Scripture search field. |
+| `ArrowUp` / `ArrowDown` | Move the highlighted verse through the current list or search results. |
+| `Enter` | Push the highlighted verse into the Preview pane. |
+
+Implementation:
+
+- `src/hooks/useKeyboardShortcuts.ts` attaches one global `keydown` listener and
+  reads its handlers through a ref, so the listener never goes stale.
+- Keys are ignored while the target is an `input`, `textarea`, `select`,
+  `contenteditable`, or a search/textbox role, so typing a space in the search
+  box types a space instead of going live.
+- Shortcuts are also paused while a dialog, menu, or listbox is open, so Radix
+  controls keep their own keyboard behaviour.
+- `Cmd/Ctrl + K` works from anywhere, including inside a text field.
+- Visible hints: the Preview **Present** button carries a `Space` badge, the
+  first queue item shows `Space` beside **Next**, the Preview footer lists
+  `↑ ↓ browse · Space present · Esc clear · ⌘K search`, and **Get help** lists
+  every binding.
+
+Verification performed:
+
+1. `Space` with a queued verse moved it ON AIR and removed it from the queue.
+2. `Space` again after clearing used the newest Recent detection.
+3. `Escape` cleared the live display and queue.
+4. `Cmd/Ctrl + K` focused the search field.
+5. `Space` inside the search field appended a space and did not present.
+6. `ArrowUp` / `ArrowDown`, `Enter`, and `Space` each fired only outside text
+   fields.
+
+## Phase 6 — Auto-queue and safety timer
+
+A spoken verse no longer changes the projector the instant it is detected.
+Instead it waits two seconds in the queue, so a correction such as
+“John 3:16 … wait, Romans 8:28” never flickers the wrong verse on screen.
+
+Flow:
+
+1. The engine sends `DETECTION`. The app resolves the reference against the
+   selected translation and records it in **Recent detections**.
+2. If the detection confidence is **above `0.85`**, the verse is also added to
+   the queue (newest first). It is **not** pushed to the live display yet.
+3. A **2-second** timer starts for the newest queued verse.
+4. If another high-confidence `DETECTION` arrives first, the old timer is
+   replaced and the superseded automatic verse is removed from the queue.
+5. When the timer elapses, the verse is still in the queue, it is pushed to the
+   live display and projector, then removed from the queue.
+6. Manual **Add to queue** actions start the same 2-second timer.
+
+Operator overrides:
+
+| Action | Result |
+| --- | --- |
+| `Space` | Cancel the timer and push the pending verse to the projector immediately. |
+| `Escape` | Cancel the timer and clear the queue. The current live output is left untouched. |
+| Queue **Clear all** | Cancel the timer and clear the queue. |
+| Remove a queued card | Cancel the timer if that card was the pending verse. |
+
+Implementation:
+
+- `src/hooks/useAutoQueue.ts` owns the countdown. `arm()` restarts the timer for
+  a new verse, `cancel()` stops it, and `onFire` runs only when the countdown
+  elapses.
+- `App.tsx` gates detections at `confidence > 0.85`, keeps a sequence number so
+  late DB lookups cannot override a newer detection, and stores a ref to the
+  latest `presentVerse` for the timer callback.
+- The queue card for the pending verse shows an **Auto** badge, a shrinking
+  orange progress bar, and “Auto-presenting in 2s… (Press Esc to cancel)”.
+  The queue footer switches to `Auto in 2s · Esc cancels · Space fires now`.
+
+Verification performed (detections simulated through the same processing path):
+
+1. A `0.96` detection appeared in the queue with a 2s countdown and fired
+   automatically; the queue returned to 0 and the output went ON AIR.
+2. A correction replaced John 3:16 with Romans 8:28; only Romans stayed queued
+   and reached the projector.
+3. `Escape` during the countdown cleared Romans and left the live John 3:16
+   untouched.
+4. `Space` during the countdown pushed Psalm 23 immediately.
+5. A `0.5` detection stayed in Recent detections only; adding it manually
+   started the timer and it auto-fired.
+6. Queue **Clear all** cancelled the countdown and the verse never fired.
+
+## Phase 7 — DeepSeek LLM correction layer
+
+SenseVoice is fast and fully offline, but it sometimes mangles a spoken
+reference badly enough that the deterministic parser cannot resolve it. Phase 7
+adds an optional **DeepSeek** fallback that cleans up the transcript and
+recovers the reference.
+
+Flow:
+
+1. A settled transcript is always parsed by the offline deterministic parser
+   first. A normal, clean reference never touches the network.
+2. Only when the parser returns `None` does the engine consider the fallback.
+   A cheap candidate filter looks for scripture vocabulary (`chapter`, `verse`,
+   `book of`, a known book name, …), so ordinary sermon speech never causes a
+   paid API call.
+3. The engine calls `extract_reference_with_deepseek()` through the official
+   OpenAI Python SDK pointed at `https://api.deepseek.com`, using
+   `response_format={"type": "json_object"}`.
+4. If DeepSeek returns a valid reference, the engine sends a normal detection
+   with `"source": "deepseek"` and confidence `0.99`. The React studio shows a
+   **DeepSeek** badge in Recent detections and auto-queues it through the Phase
+   6 timer, so it reaches the projector exactly like an offline detection.
+5. Chapter-only results are shown for context but never auto-queued, matching
+   the deterministic parser's behavior.
+
+Configuration:
+
+- Engine environment variables (see `../zoe-engine/config.py`):
+  `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL`
+  (default `deepseek-flash`), and `USE_LLM_FALLBACK` (default `true`).
+- The API key can also be pasted into **Settings → AI → DeepSeek API key**.
+  The studio stores it in `localStorage` and pushes it to the local engine over
+  the WebSocket with `SET_DEEPSEEK_CONFIG`; the engine keeps it in memory only
+  and never writes it to disk. An empty field leaves the
+  `DEEPSEEK_API_KEY` environment key untouched.
+- For a provisioned machine, place the key in `~/.zoe/deepseek.key` (mode
+  `600`). The engine reads it when `DEEPSEEK_API_KEY` is unset, and the Tauri
+  shell pre-fills Settings → AI from the same file on first launch.
+- **Settings → AI → AI Correction (DeepSeek)** turns the fallback off for fully
+  offline processing. The fast deterministic parser keeps working either way.
+
+WebSocket additions:
+
+```json
+{"type":"DETECTION","reference":"John 4:5","confidence":0.99,"passed":true,
+ "kind":"llm","source":"deepseek","raw":"John Cha 4 verse 5 media…"}
+{"type":"DEEPSEEK_CONFIG","enabled":true,"hasKey":true,"model":"deepseek-flash"}
+```
+
+```json
+{"command":"SET_DEEPSEEK_CONFIG","apiKey":"sk-…","useLlmFallback":true}
+```
+
+The packaged sidecar now bundles the `openai` SDK and its dependencies. Rebuild
+it with the same PyInstaller command as Phase 3, then copy the binary as shown
+there.
+
+Verification (engine pipeline is deterministic and was tested with a fake
+OpenAI-compatible server, because no live API key is checked into the repo):
+
+1. `John Cha 4 verse 5 media, Can you open me this please.` returns `None` from
+   the deterministic parser.
+2. The fallback sends `Transcript: "…"` with the exact system prompt and
+   `response_format={"type": "json_object"}`, and parses the JSON reply.
+3. The engine broadcasts
+   `{"type":"DETECTION","reference":"John 4:5","confidence":0.99,"source":"deepseek"}`.
+4. The studio resolves John 4:5 against SQLite, shows it in Recent detections
+   with a DeepSeek badge, and auto-queues it after two seconds.
+5. The projector displays John 4:5.
+
+## Run
+
+```bash
+npm install
+npm run bible:build # optional: regenerate the bundled 53-translation DB
+npm run dev         # frontend preview; the SQLite library needs the desktop shell
+npm run tauri dev   # native desktop app with SQLite, AI, and projector
+```
+
+Open `http://localhost:1420/?view=projector` in a second tab to preview the
+projector without the native shell. Bible browsing and AI detection require
+the native app because they use the bundled SQLite database and sidecar.
+
+Build the frontend and check the Rust side:
+
+```bash
+npm run build
+cd src-tauri && cargo check
+```
+
+## Structure
+
+```text
+src/
+  App.tsx                     Studio state, search, and projector wiring
+  ProjectorView.tsx           Borderless congregation output
+  components/top-nav.tsx      Navigation, outputs, themes, dialogs
+  components/studio-panel.tsx Shared panel chrome and icon buttons
+  components/panels/          Transcript, detections, display, output,
+                              browser, and preview panes
+  components/ui/              shadcn/ui primitives
+  assets/zoe-room-logo.png    Transparent Zoe Room mark
+  assets/fonts/               Glacial Indifference OTF files
+  components/version-manager.tsx Installed-version browser in Settings
+  data/ebible-translations.json  Redistributable English eBible catalogue
+  data/bible.ts               Types, reference parsing, and book aliases
+  hooks/use-bible.ts          SQLite chapter/reference/search queries
+  hooks/use-versions.ts       Installed translation metadata
+  hooks/useAutoQueue.ts       2-second detection countdown and override hooks
+  hooks/useKeyboardShortcuts.ts Global operator shortcut listener
+  hooks/useZoeSocket.ts       WebSocket bridge, transcript, detection, AI state
+  lib/projector.ts            Projector window, events, and fallbacks
+  index.css                   Tailwind theme and responsive studio grid
+scripts/fetch-ebible-list.js  Download and filter the eBible catalogue
+scripts/download-and-convert.js USFX zip → SQLite Bible conversion
+src-tauri/binaries/           Packaged SenseVoice engine sidecar
+src-tauri/resources/models/   SenseVoice + Silero VAD ONNX models
+src-tauri/resources/bible.db  53-translation SQLite Bible
+src-tauri/Info.plist          Microphone usage description
+src-tauri/entitlements.plist  Audio-input entitlement
+src-tauri/                    Tauri 2 desktop shell, bible.db, sidecar
+```
+
+## Next up
+
+- Add in-app Bible library management (import/remove custom USFX files).
+- Persist the selected translation and queue/history state.
+- Add real multi-output support.
