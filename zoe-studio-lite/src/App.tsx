@@ -18,7 +18,7 @@ import {
   type Translation,
   type Verse,
 } from "@/data/bible";
-import { useAutoQueue } from "@/hooks/useAutoQueue";
+
 import { useBible } from "@/hooks/use-bible";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useVersions } from "@/hooks/use-versions";
@@ -208,49 +208,7 @@ function App() {
     setSelectedVerse(chapterVerses[0]);
   }, [chapterVerses, selectedVerse.id]);
 
-  // Phase 6 auto-queue ----------------------------------------------------
-  // High-confidence detections sit behind a short timer so a spoken correction
-  // replaces the verse before anything reaches the projector.
-
-  const queueRef = useRef<Verse[]>([]);
-  const presentVerseRef = useRef<(verse: Verse) => void>(() => {});
-  const autoVerseIdRef = useRef<string | null>(null);
-  const detectionSequenceRef = useRef(0);
-
-  const autoQueue = useAutoQueue({
-    onFire: (verseId) => {
-      const verse = queueRef.current.find((item) => item.id === verseId);
-      if (!verse) return;
-      if (import.meta.env.DEV) {
-        console.info("[zoe] auto-present", formatReference(verse));
-      }
-      presentVerseRef.current(verse);
-    },
-  });
-
-  useEffect(() => {
-    queueRef.current = queue;
-  }, [queue]);
-
-  const enqueueAutoVerse = (verse: Verse) => {
-    const previousAutoId = autoVerseIdRef.current;
-    autoVerseIdRef.current = verse.id;
-
-    // Drop the superseded automatic verse so a correction never lingers in
-    // the queue, then put the newest detection at the head of the line.
-    setQueue((current) => [
-      verse,
-      ...current.filter(
-        (item) => item.id !== verse.id && item.id !== previousAutoId,
-      ),
-    ]);
-
-    if (import.meta.env.DEV) {
-      console.info("[zoe] auto-queue", formatReference(verse));
-    }
-
-    autoQueue.arm(verse.id);
-  };
+  // The queue is manual-only: detections never arm a timer or auto-present.
 
   const pushHighlight = (text: string, kind: "direct" | "paraphrase") => {
     const trimmed = text.trim();
@@ -277,7 +235,6 @@ function App() {
   const registerDetection = (
     verse: Verse,
     rawConfidence: number,
-    isLatest: boolean,
     source?: string,
     kind?: string,
     matchedText?: string,
@@ -316,16 +273,10 @@ function App() {
         formatReference(verse),
         `${confidence}%`,
         detection.source,
-        isLatest ? "latest" : "stale",
       );
     }
 
-    // Only confident, still-current detections are auto-queued. Older
-    // detections that resolve late still show in Recent Detections.
-    if (rawConfidence <= 0.85) return;
-    if (!isLatest) return;
-
-    enqueueAutoVerse(verse);
+    // Manual queue: never auto-present or arm a timer here.
   };
 
   const updateDetectionVerse = (id: string, verse: Verse) => {
@@ -342,18 +293,6 @@ function App() {
         item.id === id ? { ...item, text: message, loading: false } : item,
       ),
     );
-  };
-
-  const updateQueueVerse = (id: string, verse: Verse) => {
-    setQueue((current) =>
-      current.map((item) =>
-        item.id === id ? { ...verse, id, loading: false } : item,
-      ),
-    );
-  };
-
-  const removeQueueItem = (id: string) => {
-    setQueue((current) => current.filter((item) => item.id !== id));
   };
 
   const handleDetection = (message: ZoeDetectionMessage) => {
@@ -383,18 +322,8 @@ function App() {
       pushHighlight(message.matched_text ?? reference, highlightKind);
     }
 
-    // Only confident detections compete for the auto-queue slot, so a noisy
-    // low-confidence hit cannot invalidate a good one that is still loading.
-    const queueCandidate = rawConfidence > 0.85;
-    const sequence = queueCandidate
-      ? ++detectionSequenceRef.current
-      : detectionSequenceRef.current;
-    const isLatest =
-      queueCandidate && sequence === detectionSequenceRef.current;
-
-    // Optimistic card + queue: paint the reference immediately, then fill in
-    // the verse text when SQLite resolves. The pending id stays stable so the
-    // card, queue entry, and auto-queue timer all keep the same identity.
+    // Manual queue: the card appears immediately, but nothing is queued or
+    // presented until the operator clicks Add to queue / Present.
     const pendingId = `det-${parsed.book}-${parsed.chapter}-${parsed.verse}`;
     const pendingVerse: Verse = {
       id: pendingId,
@@ -408,7 +337,6 @@ function App() {
     registerDetection(
       pendingVerse,
       rawConfidence,
-      isLatest,
       message.source,
       message.kind,
       message.matched_text,
@@ -427,18 +355,15 @@ function App() {
             pendingId,
             "Verse not found in this translation",
           );
-          removeQueueItem(pendingId);
           return;
         }
         updateDetectionVerse(pendingId, verse);
-        updateQueueVerse(pendingId, verse);
       })
       .catch(() => {
         markDetectionUnavailable(
           pendingId,
           "Could not load the verse text",
         );
-        removeQueueItem(pendingId);
       });
   };
 
@@ -460,8 +385,6 @@ function App() {
             formatReference(item).trim().toLowerCase() !== previousKey,
         ),
       );
-      // Stop the old countdown; the corrected detection re-arms it.
-      autoQueue.cancel();
     }
 
     const reference = message.reference?.trim();
@@ -601,10 +524,6 @@ function App() {
   }, [source, status]);
 
   const presentVerse = (verse: Verse) => {
-    // Any explicit present takes over from a pending auto-fire.
-    autoQueue.cancel();
-    autoVerseIdRef.current = null;
-
     void presentOnProjector(projectorPayload(verse, translation));
 
     setActiveVerse(verse);
@@ -623,34 +542,19 @@ function App() {
     setQueue((current) => current.filter((item) => item.id !== verse.id));
   };
 
-  // Keep the auto-fire callback pointing at the latest present function.
-  useEffect(() => {
-    presentVerseRef.current = presentVerse;
-  });
-
   const addToQueue = (verse: Verse) => {
     setSelectedVerse(verse);
-    autoVerseIdRef.current = null;
     setQueue((current) => [
       verse,
       ...current.filter((item) => item.id !== verse.id),
     ]);
-    autoQueue.arm(verse.id);
   };
 
   const removeFromQueue = (verse: Verse) => {
-    if (autoQueue.countdown?.verseId === verse.id) {
-      autoQueue.cancel();
-    }
-    if (autoVerseIdRef.current === verse.id) {
-      autoVerseIdRef.current = null;
-    }
     setQueue((current) => current.filter((item) => item.id !== verse.id));
   };
 
   const clearQueue = () => {
-    autoQueue.cancel();
-    autoVerseIdRef.current = null;
     setQueue([]);
   };
 
@@ -840,19 +744,9 @@ function App() {
 
   // Keyboard shortcuts -----------------------------------------------------
 
-  // Space fires the pending auto-queue verse immediately, otherwise the next
-  // queued verse, newest detection, or highlighted verse.
+  // Space presents the first queued verse, otherwise the newest detection or
+  // the highlighted verse. There is no automatic timer.
   const presentFromShortcut = () => {
-    const pending = autoQueue.countdown;
-    if (pending) {
-      const verse = queue.find((item) => item.id === pending.verseId);
-      autoQueue.cancel();
-      if (verse) {
-        presentVerse(verse);
-        return;
-      }
-    }
-
     if (queue.length > 0) {
       presentVerse(queue[0]);
       return;
@@ -866,16 +760,8 @@ function App() {
     }
   };
 
-  // Escape cancels a pending auto-fire without touching what is already live;
-  // with nothing pending it clears the queue and output as before.
+  // Escape clears the queue and output.
   const clearFromShortcut = () => {
-    if (autoQueue.countdown) {
-      autoQueue.cancel();
-      autoVerseIdRef.current = null;
-      setQueue([]);
-      return;
-    }
-
     clearQueue();
     clearOutput();
   };
@@ -976,7 +862,6 @@ function App() {
             translation={translation}
             live={live}
             blackout={blackout}
-            autoQueue={autoQueue.countdown}
             onPresentQueue={presentVerse}
             onRemoveQueue={removeFromQueue}
             onClearQueue={clearQueue}

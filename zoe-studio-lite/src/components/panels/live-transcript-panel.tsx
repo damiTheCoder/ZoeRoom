@@ -90,44 +90,46 @@ function TranscriptBody({
   highlights?: TranscriptHighlight[];
   large?: boolean;
 }) {
+  const settledText = chunks
+    .filter((chunk) => chunk.settled)
+    .map((chunk) => chunk.text.trim())
+    .filter(Boolean)
+    .join(" ");
+  const liveChunk = [...chunks].reverse().find((chunk) => !chunk.settled);
+  const liveText = liveChunk?.text.trim() ?? "";
+  const hasText = Boolean(settledText || liveText);
+
   return (
-    <div className={cn("space-y-5", large ? "px-1 py-2" : "px-4 py-4")}>
-      {chunks.map((chunk) => (
-        <div key={chunk.id}>
-          <div className="mb-1.5 flex items-center gap-2">
-            <span
-              className={cn(
-                "text-[10px] font-semibold uppercase tracking-[0.17em]",
-                chunk.settled ? "text-zinc-600" : "text-orange-400/90",
-              )}
-            >
-              {chunk.settled ? "Settled" : "Listening"}
+    <div className={cn(large ? "px-1 py-2" : "px-4 py-4")}>
+      {hasText ? (
+        <p
+          className={cn(
+            "leading-[1.8] tracking-[-0.005em]",
+            large ? "text-[17px]" : "text-[14px]",
+          )}
+        >
+          {settledText ? (
+            <span className="text-zinc-200">
+              <HighlightedText
+                text={settledText}
+                highlights={highlights}
+              />
             </span>
-            <span className="font-mono text-[11px] text-zinc-700">
-              {chunk.time}
-            </span>
-            {!chunk.settled ? (
-              <span className="flex items-end gap-[2px]">
-                <span className="h-1.5 w-[2px] animate-pulse rounded-full bg-orange-500/70" />
-                <span className="h-2.5 w-[2px] animate-pulse rounded-full bg-orange-500/50 [animation-delay:120ms]" />
-                <span className="h-1 w-[2px] animate-pulse rounded-full bg-orange-500/70 [animation-delay:240ms]" />
+          ) : null}
+          {settledText && liveText ? " " : null}
+          {liveText ? (
+            <>
+              <span className="text-zinc-500">
+                <HighlightedText
+                  text={liveText}
+                  highlights={highlights}
+                />
               </span>
-            ) : null}
-          </div>
-          <p
-            className={cn(
-              "leading-[1.75] tracking-[-0.005em]",
-              large ? "text-[17px]" : "text-[14px]",
-              chunk.settled ? "text-zinc-200" : "text-zinc-500",
-            )}
-          >
-            <HighlightedText text={chunk.text} highlights={highlights} />
-            {!chunk.settled ? (
               <span className="ml-1 inline-block h-3.5 w-[1.5px] animate-pulse bg-orange-500 align-middle" />
-            ) : null}
-          </p>
-        </div>
-      ))}
+            </>
+          ) : null}
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -236,7 +238,7 @@ export function LiveTranscriptPanel({
               Live transcript
             </DialogTitle>
             <DialogDescription className="text-[14px] text-zinc-500">
-              Full session transcript · {chunks.length} segments captured
+              Continuous session transcript
             </DialogDescription>
           </DialogHeader>
           <ScrollArea className="h-[55vh] rounded-lg border border-[#27272a] bg-[#0f0f11] p-4">

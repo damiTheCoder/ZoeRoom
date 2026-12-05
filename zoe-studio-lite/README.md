@@ -220,7 +220,7 @@ The operator can run a service without touching the mouse:
 
 | Shortcut | Action |
 | --- | --- |
-| `Space` | Fire a pending auto-queue verse immediately, otherwise push the next queued verse live. With an empty queue it uses the newest detection, then the highlighted verse in the Scripture browser. |
+| `Space` | Present the first queued verse live, or the newest detection / highlighted verse when the queue is empty. |
 | `Escape` | Cancel a pending auto-fire without touching the current output. With nothing pending, clear the queue and the live output (`CLEAR`). |
 | `Cmd/Ctrl + K` | Focus and select the Scripture search field. |
 | `ArrowUp` / `ArrowDown` | Move the highlighted verse through the current list or search results. |
@@ -252,6 +252,10 @@ Verification performed:
    fields.
 
 ## Phase 6 — Auto-queue and safety timer
+
+> **Superseded by Phase 10.5.** The 2-second auto-present timer has been
+> removed; detections now wait for explicit **Add to queue** / **Present**.
+> This section is retained as implementation history.
 
 A spoken verse no longer changes the projector the instant it is detected.
 Instead it waits two seconds in the queue, so a correction such as
@@ -324,10 +328,10 @@ Flow:
    `response_format={"type": "json_object"}`.
 4. If DeepSeek returns a valid reference, the engine sends a normal detection
    with `"source": "deepseek"` and confidence `0.99`. The React studio shows a
-   **DeepSeek** badge in Recent detections and auto-queues it through the Phase
-   6 timer, so it reaches the projector exactly like an offline detection.
-5. Chapter-only results are shown for context but never auto-queued, matching
-   the deterministic parser's behavior.
+   **DeepSeek** badge in Recent detections; the operator presents or queues it
+   manually.
+5. Chapter-only results are shown for context but never enter the queue,
+   matching the deterministic parser's behavior.
 
 Configuration:
 
@@ -370,9 +374,9 @@ OpenAI-compatible server, because no live API key is checked into the repo):
    `response_format={"type": "json_object"}`, and parses the JSON reply.
 3. The engine broadcasts
    `{"type":"DETECTION","reference":"John 4:5","confidence":0.99,"source":"deepseek"}`.
-4. The studio resolves John 4:5 against SQLite, shows it in Recent detections
-   with a DeepSeek badge, and auto-queues it after two seconds.
-5. The projector displays John 4:5.
+4. The studio resolves John 4:5 against SQLite and shows it in Recent
+   detections with a DeepSeek badge.
+5. Press **Present** to display John 4:5.
 
 ## Phase 7.5 — Transcription diagnostics and VAD fix
 
@@ -561,6 +565,33 @@ than SenseVoice; the macOS “Daniel” TTS was recognized fully, while some oth
 TTS voices dropped the final “sixteen”. In a noisy room it can be disabled with
 `USE_STREAMING_PARTIALS=false`.
 
+## Phase 10.5 — Continuous transcript and manual queue
+
+- **Continuous transcript.** `LiveTranscriptPanel` no longer renders “SETTLED”
+  labels, timestamps, or one block per sentence. Settled segments are joined
+  into one flowing paragraph; the gray live partial appends to the end and is
+  replaced as words arrive. Orange direct and yellow paraphrase highlights
+  still wrap the matched text inside the paragraph and fade after six seconds.
+- **Manual queue only.** `useAutoQueue` and the 2-second timer are removed.
+  A detection appears in Recent Detections but is never queued or presented
+  automatically.
+- **Operator control.** **Add to queue** and **Present** are the only ways a
+  detected verse enters the queue or goes live. `Space` presents the first
+  queued verse, otherwise the newest detection, otherwise the highlighted
+  verse. `Escape` clears the queue and output.
+- **Queue UI cleanup.** The Auto badge, countdown text, and progress bar are
+  gone. The queue footer reads “Manual queue”; queue items show **Next** +
+  **Space** only.
+
+Verification performed:
+
+1. A long transcript renders as one continuous paragraph with no timestamps.
+2. A detection highlights inside the paragraph without splitting it.
+3. The detection appears in Recent Detections and does **not** change the
+   projector until the operator acts.
+4. `Space` / **Present** pushes the verse live; **Add to queue** prepares it
+   for the next manual present.
+
 ## Run
 
 ```bash
@@ -599,7 +630,6 @@ src/
   data/bible.ts               Types, reference parsing, and book aliases
   hooks/use-bible.ts          SQLite chapter/reference/search queries
   hooks/use-versions.ts       Installed translation metadata
-  hooks/useAutoQueue.ts       2-second detection countdown and override hooks
   hooks/useKeyboardShortcuts.ts Global operator shortcut listener
   hooks/useZoeSocket.ts       WebSocket bridge, transcript, detection, AI state
   lib/projector.ts            Projector window, events, and fallbacks

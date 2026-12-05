@@ -16,7 +16,6 @@ import {
   StatusDot,
   StudioIconButton,
 } from "@/components/studio-panel";
-import type { AutoQueueCountdown } from "@/hooks/useAutoQueue";
 import {
   formatReference,
   type Translation,
@@ -29,7 +28,6 @@ type MainOutputPanelProps = {
   translation: Translation;
   live: boolean;
   blackout: boolean;
-  autoQueue: AutoQueueCountdown | null;
   onPresentQueue: (verse: Verse) => void;
   onRemoveQueue: (verse: Verse) => void;
   onClearQueue: () => void;
@@ -42,7 +40,6 @@ export function MainOutputPanel({
   translation,
   live,
   blackout,
-  autoQueue,
   onPresentQueue,
   onRemoveQueue,
   onClearQueue,
@@ -50,9 +47,6 @@ export function MainOutputPanel({
 }: MainOutputPanelProps) {
   const outputHidden = blackout || !live || !activeVerse;
   const onAir = live && !!activeVerse && !blackout;
-  const autoSeconds = autoQueue
-    ? Math.max(1, Math.ceil(autoQueue.remainingMs / 1000))
-    : 0;
 
   return (
     <Panel className={cn("flex flex-col", className)}>
@@ -185,26 +179,10 @@ export function MainOutputPanel({
                 </div>
               ) : (
                 queue.map((verse, index) => {
-                  const isAuto = autoQueue?.verseId === verse.id;
-                  const progress =
-                    isAuto && autoQueue
-                      ? Math.max(
-                          0,
-                          Math.min(
-                            1,
-                            autoQueue.remainingMs / autoQueue.totalMs,
-                          ),
-                        )
-                      : 0;
-
                   return (
                     <div
                       key={verse.id}
-                      className={cn(
-                        "group flex items-center gap-2.5 border-t border-white/[0.035] px-3.5 py-2.5 transition-colors hover:bg-white/[0.025]",
-                        isAuto &&
-                          "bg-orange-500/[0.06] hover:bg-orange-500/[0.08]",
-                      )}
+                      className="group flex items-center gap-2.5 border-t border-white/[0.035] px-3.5 py-2.5 transition-colors hover:bg-white/[0.025]"
                     >
                       <button
                         type="button"
@@ -231,11 +209,6 @@ export function MainOutputPanel({
                               </kbd>
                             </>
                           ) : null}
-                          {isAuto ? (
-                            <span className="rounded-sm bg-orange-500/15 px-1 py-0.5 text-[10px] font-bold uppercase tracking-[0.12em] text-orange-300">
-                              Auto
-                            </span>
-                          ) : null}
                         </div>
                         {verse.loading ? (
                           <p className="mt-0.5 flex items-center gap-1 text-[12px] leading-relaxed text-zinc-600">
@@ -248,20 +221,6 @@ export function MainOutputPanel({
                           </p>
                         )}
 
-                        {isAuto ? (
-                          <div className="mt-1.5">
-                            <span className="block text-[10px] font-medium leading-snug text-orange-300">
-                              Auto-presenting in {autoSeconds}s… (Press Esc to
-                              cancel)
-                            </span>
-                            <div className="mt-1 h-0.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
-                              <div
-                                className="h-full rounded-full bg-orange-400 transition-[width] duration-100 ease-linear"
-                                style={{ width: `${progress * 100}%` }}
-                              />
-                            </div>
-                          </div>
-                        ) : null}
                       </div>
 
                       <button
@@ -283,18 +242,11 @@ export function MainOutputPanel({
 
         <div className="flex h-8 shrink-0 items-center justify-between border-t border-[#27272a] px-3.5 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-600">
           <span className="flex items-center gap-1.5">
-            <StatusDot
-              className={autoQueue ? "text-orange-400" : "text-emerald-500"}
-              pulse={Boolean(autoQueue)}
-            />
-            {autoQueue ? `Auto in ${autoSeconds}s` : "Auto-advance on"}
+            <StatusDot className="text-emerald-500" />
+            Manual queue
           </span>
           <span>
-            {autoQueue
-              ? "Esc cancels · Space fires now"
-              : queue.length > 0
-                ? "Space presents next"
-                : "0 prepared"}
+            {queue.length > 0 ? "Space presents next" : "0 prepared"}
           </span>
         </div>
       </div>
