@@ -480,6 +480,14 @@ function App() {
     setQueue((current) => current.filter((item) => item.id !== verse.id));
   };
 
+  const addToQueue = (verse: Verse) => {
+    setQueue((current) =>
+      current.some((item) => item.id === verse.id)
+        ? current
+        : [...current, verse],
+    );
+  };
+
   const clearQueue = () => {
     setQueue([]);
   };
@@ -701,6 +709,7 @@ function App() {
             onPresentQueue={presentVerse}
             onRemoveQueue={removeFromQueue}
             onClearQueue={clearQueue}
+            onAddQueue={addToQueue}
           />
 
           <ScriptureBrowserPanel

@@ -1,5 +1,8 @@
 export type Translation = string;
 
+/** MIME type used when a verse is dragged from the browser into the queue. */
+export const VERSE_DRAG_MIME = "application/x-zoe-verse";
+
 export type Verse = {
   id: string;
   book: string;

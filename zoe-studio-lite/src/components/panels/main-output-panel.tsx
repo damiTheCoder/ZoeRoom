@@ -1,3 +1,5 @@
+import { useState } from "react";
+import type { DragEvent } from "react";
 import {
   ListMusic,
   Loader2,
@@ -18,6 +20,7 @@ import {
 } from "@/components/studio-panel";
 import {
   formatReference,
+  VERSE_DRAG_MIME,
   type Translation,
   type Verse,
 } from "@/data/bible";
@@ -31,6 +34,7 @@ type MainOutputPanelProps = {
   onPresentQueue: (verse: Verse) => void;
   onRemoveQueue: (verse: Verse) => void;
   onClearQueue: () => void;
+  onAddQueue: (verse: Verse) => void;
   className?: string;
 };
 
@@ -43,10 +47,40 @@ export function MainOutputPanel({
   onPresentQueue,
   onRemoveQueue,
   onClearQueue,
+  onAddQueue,
   className,
 }: MainOutputPanelProps) {
+  const [dropActive, setDropActive] = useState(false);
   const outputHidden = blackout || !live || !activeVerse;
   const onAir = live && !!activeVerse && !blackout;
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!event.dataTransfer.types.includes(VERSE_DRAG_MIME)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    if (!dropActive) setDropActive(true);
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget as Node | null;
+    if (next && event.currentTarget.contains(next)) return;
+    setDropActive(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDropActive(false);
+    const raw = event.dataTransfer.getData(VERSE_DRAG_MIME);
+    if (!raw) return;
+    try {
+      const verse = JSON.parse(raw) as Verse;
+      if (verse && typeof verse.id === "string" && typeof verse.book === "string") {
+        onAddQueue(verse);
+      }
+    } catch {
+      // Ignore malformed drag data from outside the app.
+    }
+  };
 
   return (
     <Panel className={cn("flex flex-col", className)}>
@@ -136,7 +170,17 @@ export function MainOutputPanel({
         </div>
       </div>
 
-      <div className="mt-3 flex min-h-0 flex-1 flex-col border-t border-[#27272a]">
+      <div
+        className={cn(
+          "relative mt-3 flex min-h-0 flex-1 flex-col border-t transition-colors",
+          dropActive
+            ? "border-blue-500/60 bg-blue-500/[0.04]"
+            : "border-[#27272a]",
+        )}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
         <div className="flex h-11 shrink-0 items-center gap-2 px-4">
           <div className="flex items-center gap-2">
             <ListMusic className="size-3.5 text-zinc-500" />
@@ -173,8 +217,8 @@ export function MainOutputPanel({
                     Queue is empty
                   </p>
                   <p className="mt-1 text-[12px] leading-relaxed text-zinc-600">
-                    Add a verse from recent detections to prepare the next
-                    slide.
+                    Drag a verse here from the Bible browser to prepare the
+                    next slide.
                   </p>
                 </div>
               ) : (
@@ -237,6 +281,16 @@ export function MainOutputPanel({
               )}
             </div>
           </ScrollArea>
+          {dropActive ? (
+            <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 rounded-md border-2 border-dashed border-blue-500/70 bg-[#0d1220]/90 text-center">
+              <div className="flex size-9 items-center justify-center rounded-full border border-blue-500/40 bg-blue-500/10">
+                <ListMusic className="size-4 text-blue-300" />
+              </div>
+              <p className="text-[12px] font-semibold text-blue-200">
+                Drop to add to queue
+              </p>
+            </div>
+          ) : null}
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#141416] to-transparent" />
         </div>
 

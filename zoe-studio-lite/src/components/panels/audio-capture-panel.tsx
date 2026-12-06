@@ -68,9 +68,6 @@ function Visualizer({
           />
           {active ? "Listening" : "Standby"}
         </span>
-        <span className="ml-auto text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-600">
-          {active ? "Live signal" : "Input idle"}
-        </span>
       </div>
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center px-6 pb-2 pt-2">

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { RefObject } from "react";
+import type { DragEvent, RefObject } from "react";
 import {
   BookOpen,
   Check,
@@ -32,9 +32,49 @@ import {
 import { Panel } from "@/components/studio-panel";
 import {
   formatReference,
+  VERSE_DRAG_MIME,
   type Translation,
   type Verse,
 } from "@/data/bible";
+
+const DRAG_PREVIEW_MAX_CHARS = 120;
+
+function buildDragPreview(verse: Verse, translation: Translation) {
+  const preview = document.createElement("div");
+  preview.style.cssText = [
+    "position: fixed",
+    "top: -1000px",
+    "left: -1000px",
+    "width: 320px",
+    "box-sizing: border-box",
+    "padding: 12px 14px",
+    "border-radius: 12px",
+    "border: 1px solid rgba(59, 130, 246, 0.9)",
+    "background: #1b1b1f",
+    "box-shadow: 0 18px 45px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(59, 130, 246, 0.25)",
+    "color: #e4e4e7",
+    "font-family: inherit",
+    "pointer-events: none",
+  ].join(";");
+
+  const reference = document.createElement("div");
+  reference.textContent = formatReference(verse, translation);
+  reference.style.cssText =
+    "font-size: 10px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #60a5fa;";
+  preview.appendChild(reference);
+
+  const text = document.createElement("div");
+  const excerpt =
+    verse.text.length > DRAG_PREVIEW_MAX_CHARS
+      ? `${verse.text.slice(0, DRAG_PREVIEW_MAX_CHARS).trimEnd()}…`
+      : verse.text;
+  text.textContent = excerpt;
+  text.style.cssText =
+    "margin-top: 6px; font-size: 12px; line-height: 1.5; color: #d4d4d8;";
+  preview.appendChild(text);
+
+  return preview;
+}
 
 type ScriptureBrowserPanelProps = {
   verses: Verse[];
@@ -362,11 +402,28 @@ export function ScriptureBrowserPanel({
                     key={verse.id}
                     ref={active ? activeRowRef : undefined}
                     type="button"
+                    draggable={!verse.loading}
+                    onDragStart={(event: DragEvent<HTMLButtonElement>) => {
+                      event.dataTransfer.effectAllowed = "copy";
+                      event.dataTransfer.setData(
+                        VERSE_DRAG_MIME,
+                        JSON.stringify(verse),
+                      );
+                      event.dataTransfer.setData(
+                        "text/plain",
+                        formatReference(verse, translation),
+                      );
+
+                      const preview = buildDragPreview(verse, translation);
+                      document.body.appendChild(preview);
+                      event.dataTransfer.setDragImage(preview, 20, 20);
+                      window.setTimeout(() => preview.remove(), 0);
+                    }}
                     onClick={() => onSelectVerse(verse)}
                     onDoubleClick={() => onPresentVerse(verse)}
-                    title={`Preview ${formatReference(verse, translation)} · double-click to present`}
+                    title={`Preview ${formatReference(verse, translation)} · drag to queue · double-click to present`}
                     className={cn(
-                      "group flex w-full items-start gap-3 rounded-md border px-3 py-2.5 text-left transition-colors",
+                      "group flex w-full cursor-grab items-start gap-3 rounded-md border px-3 py-2.5 text-left transition-colors active:cursor-grabbing",
                       active
                         ? "border-orange-500/35 bg-orange-500/[0.09]"
                         : "border-transparent hover:border-[#2a2a2f] hover:bg-white/[0.025]",
