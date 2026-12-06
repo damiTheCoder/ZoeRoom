@@ -608,6 +608,28 @@ automatically:
   **Verse not found**.
 - While Auto-Present is enabled the search input has an orange glow.
 
+## Phase 16 — Bulletproof compressed parser
+
+The compressed search now applies the **First Three Rule** and validates every
+possible split against SQLite:
+
+- Book aliases use the first three letters, ignoring spaces and numbers:
+  `gen`, `exo`, `cor`, `joh`, `mat`, `rev`, and the rest of the 66 books.
+  Numbered books accept a prefix (`2cor`, `1joh`, `3joh`) and default to book 1
+  when no prefix is given (`cor` → 1 Corinthians).
+- For a compact string, every chapter/verse split is tried against the active
+  translation. Leading-zero splits are rejected so `rev2010` cannot become
+  Revelation 2:010.
+- When more than one split exists, the smaller chapter wins. Examples:
+  - `rev174` → Revelation 17:4
+  - `joh316` → John 3:16
+  - `1cor22` → 1 Corinthians 2:2
+  - `2cor517` → 2 Corinthians 5:17
+  - `rev2010` → Revelation 20:10
+  - `mat51` → Matthew 5:1
+- If no split exists, the result is `missing`; Auto-Present does not fire and
+  the input flashes red with “Verse not found”.
+
 ## Run
 
 ```bash

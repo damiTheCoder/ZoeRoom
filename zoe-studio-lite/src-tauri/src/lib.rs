@@ -238,6 +238,31 @@ fn book_aliases() -> &'static Vec<(Vec<String>, &'static str)> {
             }
         }
 
+        // The First Three Rule: gen -> Genesis, cor -> Corinthians,
+        // joh -> John, rev -> Revelation, and so on for every book. Numbered
+        // books keep their prefix, with the "1" form also available bare.
+        for book in CANONICAL_BOOKS {
+            let lower = book.to_lowercase();
+            let letters: String = lower
+                .chars()
+                .filter(|character| character.is_ascii_alphabetic())
+                .collect();
+            let short: String = letters.chars().take(3).collect();
+            if let Some((number, base)) = lower.split_once(' ') {
+                for prefix in numeric_prefixes(number) {
+                    add(&format!("{prefix} {short}"), book);
+                }
+                let base_is_book = CANONICAL_BOOKS
+                    .iter()
+                    .any(|candidate| candidate.to_lowercase() == base);
+                if number == "1" && !base_is_book {
+                    add(&short, book);
+                }
+            } else {
+                add(&short, book);
+            }
+        }
+
         // Spoken/printed variants that are not simple abbreviations.
         add("psalm", "Psalms");
         add("song of songs", "Song of Solomon");
@@ -451,8 +476,16 @@ fn compact_digit_candidates(digits: &str) -> Vec<(i64, Option<i64>)> {
         if split == 0 || split >= digits.len() {
             continue;
         }
-        let chapter = digits[..split].parse::<i64>().ok();
-        let verse = digits[split..].parse::<i64>().ok();
+        let chapter_text = &digits[..split];
+        let verse_text = &digits[split..];
+        // "rev2010" must not be read as Revelation 2:010.
+        if (chapter_text.len() > 1 && chapter_text.starts_with('0'))
+            || (verse_text.len() > 1 && verse_text.starts_with('0'))
+        {
+            continue;
+        }
+        let chapter = chapter_text.parse::<i64>().ok();
+        let verse = verse_text.parse::<i64>().ok();
         if let (Some(chapter), Some(verse)) = (chapter, verse) {
             if chapter > 0 && verse > 0 {
                 candidates.push((chapter, Some(verse)));
@@ -663,53 +696,50 @@ async fn resolve_compact_reference(
     translation: &str,
     compact: CompactReference,
 ) -> Result<SmartSearchResult, String> {
-        let candidates = compact_digit_candidates(&compact.digits);
-        for (chapter, verse) in &candidates {
-            let verses =
-                fetch_chapter(conn, translation, compact.book, *chapter).await?;
-            match verse {
-                Some(verse) if verses.iter().any(|row| row.verse == *verse) => {
-                    let reference =
-                        reference_label(compact.book, *chapter, Some(*verse));
-                    return Ok(SmartSearchResult {
-                        kind: "direct".to_string(),
-                        book: compact.book.to_string(),
-                        chapter: *chapter,
-                        verse: Some(*verse),
-                        reference,
-                        verses,
-                        missing_verse: None,
-                    });
-                }
-                None if !verses.is_empty() => {
-                    let reference = reference_label(compact.book, *chapter, None);
-                    return Ok(SmartSearchResult {
-                        kind: "direct".to_string(),
-                        book: compact.book.to_string(),
-                        chapter: *chapter,
-                        verse: None,
-                        reference,
-                        verses,
-                        missing_verse: None,
-                    });
-                }
-                _ => {}
-            }
-        }
+    let candidates = compact_digit_candidates(&compact.digits);
+    let mut valid: Vec<(i64, Option<i64>, Vec<VerseResult>)> = Vec::new();
 
-        let (chapter, verse) = candidates
-            .first()
-            .copied()
-            .unwrap_or((0, None));
+    for (chapter, verse) in &candidates {
+        let verses = fetch_chapter(conn, translation, compact.book, *chapter).await?;
+        match verse {
+            Some(verse) if verses.iter().any(|row| row.verse == *verse) => {
+                valid.push((*chapter, Some(*verse), verses));
+            }
+            None if !verses.is_empty() => {
+                valid.push((*chapter, None, verses));
+            }
+            _ => {}
+        }
+    }
+
+    // Ambiguous strings such as "rev174" can produce more than one existing
+    // split. The smaller chapter is the operator's most likely intent.
+    if let Some((chapter, verse, verses)) = valid
+        .into_iter()
+        .min_by_key(|(chapter, _, _)| *chapter)
+    {
+        let reference = reference_label(compact.book, chapter, verse);
         return Ok(SmartSearchResult {
-            kind: "missing".to_string(),
+            kind: "direct".to_string(),
             book: compact.book.to_string(),
             chapter,
             verse,
-            reference: reference_label(compact.book, chapter, verse),
-            verses: Vec::new(),
-            missing_verse: verse,
+            reference,
+            verses,
+            missing_verse: None,
         });
+    }
+
+    let (chapter, verse) = candidates.first().copied().unwrap_or((0, None));
+    Ok(SmartSearchResult {
+        kind: "missing".to_string(),
+        book: compact.book.to_string(),
+        chapter,
+        verse,
+        reference: reference_label(compact.book, chapter, verse),
+        verses: Vec::new(),
+        missing_verse: verse,
+    })
 }
 
 #[tauri::command]
@@ -1250,7 +1280,13 @@ mod compact_search_tests {
             ("John", 3, 16, "For God so loved the world."),
             ("Exodus", 3, 8, "And he said, Draw not nigh hither."),
             ("Revelation", 22, 10, "Seal not the sayings of the prophecy."),
+            ("Revelation", 17, 4, "And the woman was arrayed in purple."),
+            ("Revelation", 2, 10, "Fear none of those things which thou shalt suffer."),
+            ("Revelation", 20, 10, "And the devil that deceived them was cast into the lake."),
+            ("1 Corinthians", 2, 2, "For I determined not to know any thing among you."),
             ("1 Corinthians", 5, 13, "Therefore put away from among yourselves."),
+            ("2 Corinthians", 5, 17, "Therefore if any man be in Christ."),
+            ("Matthew", 5, 1, "And seeing the multitudes, he went up into a mountain."),
         ] {
             sqlx::query(
                 "INSERT INTO verses(translation, book, chapter, verse, text)
@@ -1283,8 +1319,14 @@ mod compact_search_tests {
             let (mut conn, path) = temp_db().await;
             for (query, reference) in [
                 ("jn316", "John 3:16"),
+                ("joh316", "John 3:16"),
                 ("exo38", "Exodus 3:8"),
                 ("rev2210", "Revelation 22:10"),
+                ("rev174", "Revelation 17:4"),
+                ("rev2010", "Revelation 20:10"),
+                ("1cor22", "1 Corinthians 2:2"),
+                ("2cor517", "2 Corinthians 5:17"),
+                ("mat51", "Matthew 5:1"),
             ] {
                 let result = resolve(&mut conn, query).await;
                 assert_eq!(result.kind, "direct", "{query}");
