@@ -680,8 +680,10 @@ Septuagint, Tanakh-only, or New-Testament-only).
 ### Drag a verse into the queue
 
 - Verse rows in the Scripture browser are draggable.
-- While dragging, a floating preview card with a grey `#1b1b1f` background and
-  a blue border follows the pointer.
+- While dragging, a floating preview card with an opaque grey `#1b1b1f`
+  background and a thick black border follows the pointer.
+- Dragging uses pointer events rather than HTML5 drag-and-drop so it also
+  works inside the desktop WKWebView shell.
 - Drop the verse anywhere over the **Queue** panel to append it. The queue
   shows a dashed blue drop target while the verse is held over it.
 - Dropping a verse that is already queued is a no-op.

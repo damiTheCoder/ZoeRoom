@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { DragEvent, RefObject } from "react";
+import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 import {
   BookOpen,
   Check,
@@ -32,29 +32,33 @@ import {
 import { Panel } from "@/components/studio-panel";
 import {
   formatReference,
-  VERSE_DRAG_MIME,
   type Translation,
   type Verse,
 } from "@/data/bible";
+import { emitVerseDragOver } from "@/lib/verseDrag";
 
 const DRAG_PREVIEW_MAX_CHARS = 120;
+const DRAG_THRESHOLD = 6;
 
 function buildDragPreview(verse: Verse, translation: Translation) {
   const preview = document.createElement("div");
   preview.style.cssText = [
     "position: fixed",
-    "top: -1000px",
-    "left: -1000px",
+    "top: 0",
+    "left: 0",
+    "z-index: 9999",
     "width: 320px",
     "box-sizing: border-box",
     "padding: 12px 14px",
     "border-radius: 12px",
-    "border: 1px solid rgba(59, 130, 246, 0.9)",
+    "border: 0",
     "background: #1b1b1f",
-    "box-shadow: 0 18px 45px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(59, 130, 246, 0.25)",
+    "box-shadow: 0 0 0 3px #000, 0 0 0 4px rgba(59, 130, 246, 0.55), 0 20px 50px rgba(0, 0, 0, 0.72)",
     "color: #e4e4e7",
     "font-family: inherit",
+    "opacity: 1",
     "pointer-events: none",
+    "will-change: transform",
   ].join(";");
 
   const reference = document.createElement("div");
@@ -105,6 +109,7 @@ type ScriptureBrowserPanelProps = {
   onNext: () => void;
   onSelectVerse: (verse: Verse) => void;
   onPresentVerse: (verse: Verse) => void;
+  onAddToQueue: (verse: Verse) => void;
   className?: string;
 };
 
@@ -133,10 +138,146 @@ export function ScriptureBrowserPanel({
   onNext,
   onSelectVerse,
   onPresentVerse,
+  onAddToQueue,
   className,
 }: ScriptureBrowserPanelProps) {
   const activeRowRef = useRef<HTMLButtonElement>(null);
   const [translationOpen, setTranslationOpen] = useState(false);
+  const suppressClickRef = useRef(false);
+  const cancelDragRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      cancelDragRef.current?.();
+    };
+  }, []);
+
+  const beginPointerDrag = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    verse: Verse,
+  ) => {
+    if (event.button !== 0 || event.pointerType === "touch" || verse.loading) {
+      return;
+    }
+
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let active = false;
+    let overQueue = false;
+    let preview: HTMLDivElement | null = null;
+
+    const setOverQueue = (next: boolean) => {
+      if (next === overQueue) return;
+      overQueue = next;
+      emitVerseDragOver(next);
+    };
+
+    const findDropTarget = (x: number, y: number) => {
+      const hit = document
+        .elementFromPoint(x, y)
+        ?.closest<HTMLElement>("[data-verse-drop-target]");
+      if (hit) return hit;
+
+      // elementFromPoint can miss when the pointer is over a native scrollbar
+      // or a transient overlay; fall back to the drop target's bounds.
+      return (
+        [...document.querySelectorAll<HTMLElement>("[data-verse-drop-target]")]
+          .find((element) => {
+            const rect = element.getBoundingClientRect();
+            return (
+              x >= rect.left &&
+              x <= rect.right &&
+              y >= rect.top &&
+              y <= rect.bottom
+            );
+          }) ?? null
+      );
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleCancel);
+      window.removeEventListener("blur", cleanup);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      preview?.remove();
+      preview = null;
+      setOverQueue(false);
+      cancelDragRef.current = null;
+    };
+
+    const handleMove = (moveEvent: PointerEvent) => {
+      if (!active) {
+        const distance = Math.hypot(
+          moveEvent.clientX - startX,
+          moveEvent.clientY - startY,
+        );
+        if (distance < DRAG_THRESHOLD) return;
+
+        active = true;
+        preview = buildDragPreview(verse, translation);
+        document.body.appendChild(preview);
+        document.body.style.userSelect = "none";
+        document.body.style.cursor = "grabbing";
+      }
+
+      moveEvent.preventDefault();
+
+      if (preview) {
+        const x = Math.min(
+          Math.max(8, moveEvent.clientX + 16),
+          window.innerWidth - 336,
+        );
+        const y = Math.min(
+          Math.max(8, moveEvent.clientY + 16),
+          window.innerHeight - 140,
+        );
+        preview.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      }
+
+      setOverQueue(Boolean(findDropTarget(moveEvent.clientX, moveEvent.clientY)));
+    };
+
+    const handleUp = (upEvent: PointerEvent) => {
+      if (active) {
+        const target = findDropTarget(upEvent.clientX, upEvent.clientY);
+        if (target) {
+          onAddToQueue(verse);
+          suppressClickRef.current = true;
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 350);
+        }
+      }
+
+      cleanup();
+    };
+
+    const handleCancel = () => cleanup();
+
+    cancelDragRef.current = cleanup;
+    window.addEventListener("pointermove", handleMove, { passive: false });
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleCancel);
+    window.addEventListener("blur", cleanup);
+  };
+
+  const handleVerseClick = (verse: Verse) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    onSelectVerse(verse);
+  };
+
+  const handleVerseDoubleClick = (verse: Verse) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
+    onPresentVerse(verse);
+  };
 
   useEffect(() => {
     const row = activeRowRef.current;
@@ -402,28 +543,14 @@ export function ScriptureBrowserPanel({
                     key={verse.id}
                     ref={active ? activeRowRef : undefined}
                     type="button"
-                    draggable={!verse.loading}
-                    onDragStart={(event: DragEvent<HTMLButtonElement>) => {
-                      event.dataTransfer.effectAllowed = "copy";
-                      event.dataTransfer.setData(
-                        VERSE_DRAG_MIME,
-                        JSON.stringify(verse),
-                      );
-                      event.dataTransfer.setData(
-                        "text/plain",
-                        formatReference(verse, translation),
-                      );
-
-                      const preview = buildDragPreview(verse, translation);
-                      document.body.appendChild(preview);
-                      event.dataTransfer.setDragImage(preview, 20, 20);
-                      window.setTimeout(() => preview.remove(), 0);
-                    }}
-                    onClick={() => onSelectVerse(verse)}
-                    onDoubleClick={() => onPresentVerse(verse)}
+                    draggable={false}
+                    onPointerDown={(event) => beginPointerDrag(event, verse)}
+                    onDragStart={(event) => event.preventDefault()}
+                    onClick={() => handleVerseClick(verse)}
+                    onDoubleClick={() => handleVerseDoubleClick(verse)}
                     title={`Preview ${formatReference(verse, translation)} · drag to queue · double-click to present`}
                     className={cn(
-                      "group flex w-full cursor-grab select-none items-start gap-3 rounded-md border px-3 py-2.5 text-left transition-colors [-webkit-user-drag:element] active:cursor-grabbing",
+                      "group flex w-full cursor-grab select-none items-start gap-3 rounded-md border px-3 py-2.5 text-left transition-colors active:cursor-grabbing",
                       active
                         ? "border-orange-500/35 bg-orange-500/[0.09]"
                         : "border-transparent hover:border-[#2a2a2f] hover:bg-white/[0.025]",

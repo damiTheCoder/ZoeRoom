@@ -740,6 +740,7 @@ function App() {
             onNext={() => moveSelection(1)}
             onSelectVerse={selectVerse}
             onPresentVerse={presentVerse}
+            onAddToQueue={addToQueue}
           />
 
           <PreviewPanel

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { DragEvent } from "react";
 import {
   ListMusic,
@@ -24,6 +24,7 @@ import {
   type Translation,
   type Verse,
 } from "@/data/bible";
+import { subscribeVerseDragOver } from "@/lib/verseDrag";
 
 type MainOutputPanelProps = {
   activeVerse: Verse | null;
@@ -53,6 +54,8 @@ export function MainOutputPanel({
   const [dropActive, setDropActive] = useState(false);
   const outputHidden = blackout || !live || !activeVerse;
   const onAir = live && !!activeVerse && !blackout;
+
+  useEffect(() => subscribeVerseDragOver(setDropActive), []);
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
     if (!event.dataTransfer.types.includes(VERSE_DRAG_MIME)) return;
@@ -180,6 +183,7 @@ export function MainOutputPanel({
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
+        data-verse-drop-target=""
       >
         <div className="flex h-11 shrink-0 items-center gap-2 px-4">
           <div className="flex items-center gap-2">
@@ -282,7 +286,7 @@ export function MainOutputPanel({
             </div>
           </ScrollArea>
           {dropActive ? (
-            <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 rounded-md border-2 border-dashed border-blue-500/70 bg-[#0d1220]/90 text-center">
+            <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 rounded-md bg-[#0d1220]/95 text-center shadow-[inset_0_0_0_2px_rgba(59,130,246,0.75)]">
               <div className="flex size-9 items-center justify-center rounded-full border border-blue-500/40 bg-blue-500/10">
                 <ListMusic className="size-4 text-blue-300" />
               </div>
