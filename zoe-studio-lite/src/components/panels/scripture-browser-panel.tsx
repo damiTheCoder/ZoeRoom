@@ -423,7 +423,7 @@ export function ScriptureBrowserPanel({
                     onDoubleClick={() => onPresentVerse(verse)}
                     title={`Preview ${formatReference(verse, translation)} · drag to queue · double-click to present`}
                     className={cn(
-                      "group flex w-full cursor-grab items-start gap-3 rounded-md border px-3 py-2.5 text-left transition-colors active:cursor-grabbing",
+                      "group flex w-full cursor-grab select-none items-start gap-3 rounded-md border px-3 py-2.5 text-left transition-colors [-webkit-user-drag:element] active:cursor-grabbing",
                       active
                         ? "border-orange-500/35 bg-orange-500/[0.09]"
                         : "border-transparent hover:border-[#2a2a2f] hover:bg-white/[0.025]",
