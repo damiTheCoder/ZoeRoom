@@ -206,7 +206,7 @@ export function ScriptureBrowserPanel({
           className={cn(
             "flex h-8 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition-colors",
             autoPresent
-              ? "border-orange-500/50 bg-orange-500/15 text-orange-300 shadow-[0_0_12px_rgba(249,115,22,0.18)]"
+              ? "border-blue-500/50 bg-blue-500/15 text-blue-300 shadow-[0_0_12px_rgba(59,130,246,0.22)]"
               : "border-[#2e2e33] bg-[#18181b] text-zinc-500 hover:text-zinc-300",
           )}
         >
@@ -237,9 +237,9 @@ export function ScriptureBrowserPanel({
             placeholder="REV22 10 or JN3 16"
             title={searchError ? "Verse not found" : undefined}
             className={cn(
-              "h-8 border-[#2e2e33] bg-[#18181b] pl-7 pr-12 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus-visible:border-orange-500/40 focus-visible:ring-orange-500/15",
+              "h-8 border-[#2e2e33] bg-[#18181b] pl-7 pr-12 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus-visible:border-blue-500/40 focus-visible:ring-blue-500/15",
               autoPresent &&
-                "border-orange-500/70 shadow-[0_0_14px_rgba(249,115,22,0.28)] focus-visible:border-orange-400 focus-visible:ring-orange-500/30",
+                "border-blue-500/70 shadow-[0_0_14px_rgba(59,130,246,0.3)] focus-visible:border-blue-400 focus-visible:ring-blue-500/30",
               searchError &&
                 "border-red-500/80 bg-red-500/[0.06] text-red-200 shadow-[0_0_14px_rgba(239,68,68,0.25)] focus-visible:border-red-400 focus-visible:ring-red-500/30",
             )}
