@@ -892,8 +892,12 @@ scripts/download-and-convert.js USFX zip → SQLite Bible conversion
 src-tauri/binaries/           Packaged SenseVoice engine sidecar
 src-tauri/resources/models/   SenseVoice, streaming Zipformer, hotwords, VAD
 src-tauri/resources/bible.db  53-translation SQLite Bible
+src-tauri/splash.html         Premium startup window (Vite serves at /splash.html)
 src-tauri/Info.plist          Microphone usage description
 src-tauri/entitlements.plist  Audio-input entitlement
+public/splash-mountain.jpg    Splash artwork (replace to customise)
+public/fonts/                 Glacial Indifference for the splash
+.github/workflows/release.yml macOS + Windows tagged release builds
 src-tauri/                    Tauri 2 desktop shell, bible.db, sidecar
 ```
 
