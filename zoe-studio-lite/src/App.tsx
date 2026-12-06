@@ -486,7 +486,7 @@ function App() {
       if (appReadyRef.current) return;
       appReadyRef.current = true;
       void emit("app_ready").catch(() => {});
-    }, 12000);
+    }, 250);
     return () => window.clearTimeout(timer);
   }, []);
 

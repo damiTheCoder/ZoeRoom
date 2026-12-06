@@ -1744,6 +1744,13 @@ fn migrate_legacy_studio_data(app: &tauri::AppHandle) -> Result<(), String> {
 
 fn reveal_main_window(app: &tauri::AppHandle) {
     if let Some(main) = app.get_webview_window("main") {
+        let _ = main.set_min_size(Some(tauri::Size::Logical(
+            tauri::LogicalSize::new(1180.0, 720.0),
+        )));
+        let _ = main.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+            1280.0, 760.0,
+        )));
+        let _ = main.center();
         let _ = main.show();
         let _ = main.set_focus();
     }
@@ -1795,11 +1802,11 @@ pub fn run() {
         .setup(|app| {
             SPLASH_STARTED.set(Instant::now()).ok();
 
-            // The main React window loads behind the splash. The splash stays
-            // on top until React reports that the database and engine are
-            // ready, or until the fallback timer fires.
+            // The main React window loads at splash size behind the always-on-
+            // top splash. Keeping it visible prevents WKWebView from
+            // suspending the webview, so app_ready arrives immediately.
             if let Some(main) = app.get_webview_window("main") {
-                let _ = main.hide();
+                let _ = main.show();
             }
             if let Some(splash) = app.get_webview_window("splash") {
                 let _ = splash.show();

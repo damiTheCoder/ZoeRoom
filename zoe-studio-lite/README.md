@@ -755,10 +755,9 @@ Septuagint, Tanakh-only, or New-Testament-only).
   edge.
 - The right panel uses `public/splash-mountain.jpg` full-bleed. Replace that
   file with another image to customise the splash.
-- The main React window loads hidden behind the splash. React emits
-  `app_ready` as soon as the installed translations and the Bible database are
-  ready; the Python engine socket connects in the background without holding
-  up the UI.
+- The main React window loads at splash size behind the splash. React emits
+  `app_ready` after a short ~250 ms grace period, so the splash never blocks the
+  UI; the Bible database and AI engine finish loading in the visible window.
 - Rust waits for `app_ready`, keeps the splash visible for a brief ~350 ms
   minimum, runs a fast CSS finish animation, closes the splash, and reveals
   the main window.
