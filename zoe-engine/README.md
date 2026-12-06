@@ -445,6 +445,7 @@ Zoe Studio exposes the React bridge at `ws://127.0.0.1:17891`:
 | `DETECTION` | `{"type":"DETECTION","raw":"John three sixteen","reference":"John 3:16","book":"John","chapter":3,"verse":16,"translation":"eng-kjv2006","text":"For God so loved…","confidence":0.95,"passed":true,"kind":"direct","source":"sensevoice","matched_text":"John three sixteen"}` |
 | `DETECTION` (paraphrase) | `{"type":"DETECTION","reference":"Psalms 23:1","book":"Psalms","chapter":23,"verse":1,"text":"The LORD is my shepherd…","confidence":0.89,"passed":true,"kind":"paraphrase","source":"paraphrase","matched_text":"the lord is my shepherd"}` |
 | `DETECTION_CORRECTION` | `{"type":"DETECTION_CORRECTION","previous":"John 3:6","reference":"John 3:16","book":"John","chapter":3,"verse":16,"text":"For God so loved…","confidence":0.95,"passed":true,"kind":"direct","source":"streaming","matched_text":"JOHN CHAPTER THREE VERSE SIXTEEN"}` |
+| `SESSION_SUMMARY` | `{"type":"SESSION_SUMMARY","text":"Good morning church. Today we turn to John…"}` |
 | `BIBLE_CONFIG` | `{"type":"BIBLE_CONFIG","translation":"eng-kjv2006","ready":true,"verses":31102}` |
 | `ERROR` | `{"type":"ERROR","error":"Unknown command"}` |
 

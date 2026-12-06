@@ -31,6 +31,11 @@ export type BibleConfigMessage = {
   verses?: number;
 };
 
+export type ZoeSessionSummaryMessage = {
+  type: "SESSION_SUMMARY";
+  text?: string;
+};
+
 export type ZoeDetectionCorrectionMessage = {
   type: "DETECTION_CORRECTION";
   previous?: string | null;
@@ -53,6 +58,7 @@ type ZoeSocketMessage =
   | { type: "TRANSCRIPT_SETTLED"; text?: string }
   | ZoeDetectionMessage
   | ZoeDetectionCorrectionMessage
+  | ZoeSessionSummaryMessage
   | BibleConfigMessage
   | { type: "AI_STATE"; listening?: boolean };
 
@@ -60,6 +66,7 @@ type UseZoeSocketOptions = {
   url?: string;
   onDetection?: (message: ZoeDetectionMessage) => void;
   onDetectionCorrection?: (message: ZoeDetectionCorrectionMessage) => void;
+  onSessionSummary?: (message: ZoeSessionSummaryMessage) => void;
   translationId?: string;
 };
 
@@ -88,6 +95,7 @@ export function useZoeSocket({
   url = ZOE_SOCKET_URL,
   onDetection,
   onDetectionCorrection,
+  onSessionSummary,
   translationId = "",
 }: UseZoeSocketOptions = {}): UseZoeSocketResult {
   const [status, setStatus] = useState<ZoeSocketStatus>("connecting");
@@ -105,11 +113,13 @@ export function useZoeSocket({
   const sequenceRef = useRef(0);
   const onDetectionRef = useRef(onDetection);
   const onDetectionCorrectionRef = useRef(onDetectionCorrection);
+  const onSessionSummaryRef = useRef(onSessionSummary);
 
   useEffect(() => {
     onDetectionRef.current = onDetection;
     onDetectionCorrectionRef.current = onDetectionCorrection;
-  }, [onDetection, onDetectionCorrection]);
+    onSessionSummaryRef.current = onSessionSummary;
+  }, [onDetection, onDetectionCorrection, onSessionSummary]);
 
   const handleMessage = useCallback((raw: string) => {
     let message: ZoeSocketMessage | null = null;
@@ -149,6 +159,10 @@ export function useZoeSocket({
       }
       case "DETECTION_CORRECTION": {
         onDetectionCorrectionRef.current?.(message);
+        return;
+      }
+      case "SESSION_SUMMARY": {
+        onSessionSummaryRef.current?.(message);
         return;
       }
       case "AI_STATE": {

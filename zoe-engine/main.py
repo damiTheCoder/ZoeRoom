@@ -357,6 +357,8 @@ class EngineState:
     rejected_duplicate: int = 0
     last_direct_time: float = 0.0
     paraphrase_scanner: Optional[Any] = None
+    # Settled segments accumulated for the post-session Sermon Notes pane.
+    session_text: List[str] = field(default_factory=list)
     # References already emitted from a partial, so the final segment does not
     # broadcast/queue them a second time.
     partial_references: dict = field(default_factory=dict)
@@ -715,6 +717,9 @@ def process_update(update, state: EngineState) -> None:
     """
     _send_live_transcript(update, state)
     _print_update(update, state)
+
+    if update.text.strip():
+        state.session_text.append(update.text.strip())
 
     words: List[Word] = [(str(word), float(conf)) for word, conf in update.words]
     if not words:
@@ -1634,6 +1639,13 @@ def _log_stats(state: EngineState, label: str) -> None:
     )
 
 
+def _emit_session_summary(state: EngineState) -> None:
+    """Send the finalized session transcript for the Sermon Notes pane."""
+    text = " ".join(part for part in state.session_text if part).strip()
+    LOGGER.info("Session summary ready: %d characters", len(text))
+    bridge.broadcast({"type": "SESSION_SUMMARY", "text": text})
+
+
 class MicrophoneListener:
     """Owns one background microphone session driven by START/STOP commands.
 
@@ -1814,6 +1826,8 @@ class MicrophoneListener:
             partial_worker.stop()
             if state.paraphrase_scanner is not None:
                 state.paraphrase_scanner.stop()
+            # Keep the partial session notes even when the device failed.
+            _emit_session_summary(state)
             # The operator did not ask to display anything; leave the verse
             # queued for a manual push.
             state.trigger.cancel()
@@ -1845,6 +1859,7 @@ class MicrophoneListener:
         # still available in the UI for a manual push.
         state.trigger.cancel()
 
+        _emit_session_summary(state)
         _log_stats(state, "Finished listening")
         LOGGER.info("Microphone session stopped.")
         _emit_event("LISTENING_STOPPED")

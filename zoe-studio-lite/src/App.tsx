@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { TopNav, type StudioTab } from "@/components/top-nav";
-import { LiveTranscriptPanel } from "@/components/panels/live-transcript-panel";
-import { RecentDetectionsPanel } from "@/components/panels/recent-detections-panel";
+import { AudioCapturePanel } from "@/components/panels/audio-capture-panel";
+import { SermonNotesPanel } from "@/components/panels/sermon-notes-panel";
 import { LiveDisplayPanel } from "@/components/panels/live-display-panel";
 import { MainOutputPanel } from "@/components/panels/main-output-panel";
 import { ScriptureBrowserPanel } from "@/components/panels/scripture-browser-panel";
@@ -13,7 +13,6 @@ import {
   formatReference,
   parseReference,
   type Detection,
-  type TranscriptHighlight,
   type Translation,
   type Verse,
 } from "@/data/bible";
@@ -75,7 +74,7 @@ function App() {
   const [history, setHistory] = useState<Verse[]>([]);
   const [queue, setQueue] = useState<Verse[]>([]);
   const [detections, setDetections] = useState<Detection[]>([]);
-  const [highlights, setHighlights] = useState<TranscriptHighlight[]>([]);
+  const [sermonNotes, setSermonNotes] = useState("");
 
   const [search, setSearch] = useState("");
   const [searchResults, setSearchResults] = useState<Verse[] | null>(null);
@@ -220,19 +219,6 @@ function App() {
     [],
   );
 
-  // Transcript highlights expire after six seconds (the CSS also fades them
-  // out during the last quarter of that window).
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      const now = Date.now();
-      setHighlights((current) => {
-        const next = current.filter((item) => item.expiresAt > now);
-        return next.length === current.length ? current : next;
-      });
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, []);
-
   useEffect(() => {
     if (versions.installed.length === 0) return;
     if (
@@ -269,28 +255,6 @@ function App() {
   }, [chapterVerses, selectedVerse.id]);
 
   // The queue is manual-only: detections never arm a timer or auto-present.
-
-  const pushHighlight = (text: string, kind: "direct" | "paraphrase") => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    const now = Date.now();
-    setHighlights((current) => {
-      const next = current.filter(
-        (item) =>
-          item.text.toLowerCase() !== trimmed.toLowerCase() ||
-          item.kind !== kind,
-      );
-      return [
-        ...next,
-        {
-          id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
-          text: trimmed,
-          kind,
-          expiresAt: now + 6000,
-        },
-      ].slice(-8);
-    });
-  };
 
   const registerDetection = (
     verse: Verse,
@@ -357,12 +321,6 @@ function App() {
     const rawConfidence =
       typeof message.confidence === "number" ? message.confidence : 0;
 
-    if (message.passed !== false) {
-      const highlightKind =
-        message.kind === "paraphrase" ? "paraphrase" : "direct";
-      pushHighlight(message.matched_text ?? reference, highlightKind);
-    }
-
     // The local engine sends the full verse in the detection payload, so the
     // card renders immediately. A missing verse means the reference does not
     // exist in the active translation (for example 1 Corinthians 5:17).
@@ -426,13 +384,16 @@ function App() {
   };
 
   const {
-    chunks: transcriptChunks,
     listening,
     connected: engineConnected,
     sendCommand,
   } = useZoeSocket({
     onDetection: handleDetection,
     onDetectionCorrection: handleDetectionCorrection,
+    onSessionSummary: (message) => {
+      const text = typeof message.text === "string" ? message.text.trim() : "";
+      if (text) setSermonNotes(text);
+    },
     translationId: selectedTranslationId,
   });
 
@@ -514,14 +475,6 @@ function App() {
   // The debounced search effect runs before this function is declared, so it
   // reaches the latest presenter through a ref.
   presentVerseRef.current = presentVerse;
-
-  const addToQueue = (verse: Verse) => {
-    setSelectedVerse(verse);
-    setQueue((current) => [
-      verse,
-      ...current.filter((item) => item.id !== verse.id),
-    ]);
-  };
 
   const removeFromQueue = (verse: Verse) => {
     setQueue((current) => current.filter((item) => item.id !== verse.id));
@@ -717,21 +670,17 @@ function App() {
 
       <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
         <div className="studio-grid">
-          <LiveTranscriptPanel
+          <AudioCapturePanel
             className="pane-transcript"
-            chunks={transcriptChunks}
-            highlights={highlights}
             transcribing={listening}
             connected={engineConnected}
             onToggleTranscribing={handleToggleTranscribing}
           />
 
-          <RecentDetectionsPanel
+          <SermonNotesPanel
             className="pane-detections"
-            detections={detections}
-            onAddToQueue={addToQueue}
-            onPresent={presentVerse}
-            onClearAll={() => setDetections([])}
+            text={sermonNotes}
+            onClear={() => setSermonNotes("")}
           />
 
           <LiveDisplayPanel

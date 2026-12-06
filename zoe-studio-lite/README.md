@@ -658,6 +658,24 @@ including KJV, ASV, RV, WEB, YLT, DARBY, BSB, and the Messianic editions.
 The remaining entries are intentionally partial editions (for example
 Septuagint, Tanakh-only, or New-Testament-only).
 
+## Phase 20 — Audio Capture and Sermon Notes
+
+- The former Live Transcript pane is now **Audio Capture**:
+  - the top half is a green canvas waveform that glows and moves while the
+    microphone is active;
+  - the bottom half has one large Start/Stop button, green on standby and red
+    while recording.
+  - Continuous transcript text is no longer rendered.
+- The former Recent Detections pane is now **Sermon Notes**:
+  - the engine accumulates every finalized transcript segment for the session;
+  - on `STOP_LISTENING` it sends
+    `{"type":"SESSION_SUMMARY","text":"…"}` over the WebSocket;
+  - React fills the notes pane from that message;
+  - the header has **Copy sermon notes** (with a “Copied!” toast) and
+    **Clear Notes**.
+- The visualizer is canvas-based and responds to the listening state, so it
+  animates only while audio capture is active.
+
 ## Run
 
 ```bash
