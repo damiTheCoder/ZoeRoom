@@ -775,6 +775,12 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - `.github/workflows/release.yml` builds on `v*` tags:
   - macOS Apple Silicon: sidecar + `npm run tauri build` → `.dmg`.
   - Windows x64: sidecar `.exe` + `npm run tauri build` → `.msi` and `.exe`.
+- The `v1.0.0` workflow produces:
+  - `Zoe Studio Lite_1.0.0_aarch64.dmg`
+  - `Zoe Studio Lite_1.0.0_x64_en-US.msi`
+  - `Zoe Studio Lite_1.0.0_x64-setup.exe`
+  These are uploaded as the `zoe-studio-lite-macos-aarch64` and
+  `zoe-studio-lite-windows-x64` workflow artifacts.
 - The large Bible database and ASR models are not committed. The workflow
   downloads them from the `runtime-assets` GitHub release before building.
 - On first launch, the app migrates slides, songs, media, and the warm Bible
