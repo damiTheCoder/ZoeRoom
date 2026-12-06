@@ -1,9 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import {
   BookOpen,
+  Check,
   ChevronLeft,
   ChevronRight,
+  ChevronsUpDown,
   Database,
   HardDrive,
   Loader2,
@@ -15,12 +17,18 @@ import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { Panel } from "@/components/studio-panel";
 import {
   formatReference,
@@ -88,6 +96,7 @@ export function ScriptureBrowserPanel({
   className,
 }: ScriptureBrowserPanelProps) {
   const activeRowRef = useRef<HTMLButtonElement>(null);
+  const [translationOpen, setTranslationOpen] = useState(false);
 
   useEffect(() => {
     const row = activeRowRef.current;
@@ -117,31 +126,60 @@ export function ScriptureBrowserPanel({
   return (
     <Panel className={cn("flex flex-col", className)}>
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[#27272a] bg-[#101012] px-2.5">
-        <Select
-          value={translationId}
-          onValueChange={(value) => onTranslationChange(value)}
-        >
-          <SelectTrigger
-            size="sm"
-            className="h-8 w-[92px] shrink-0 border-[#2e2e33] bg-[#18181b] px-2.5 text-[12px] font-bold uppercase tracking-[0.1em] text-zinc-300 hover:bg-[#1d1d21]"
-          >
-            <SelectValue>{translation}</SelectValue>
-          </SelectTrigger>
-          <SelectContent className="border-[#27272a] bg-[#141416] text-zinc-300">
-            {installedTranslations.map((option) => (
-              <SelectItem
-                key={option.id}
-                value={option.id}
-                className="text-[13px] focus:bg-white/[0.06] focus:text-white"
-              >
-                <span className="font-semibold">{option.shortName}</span>
-                <span className="ml-2 text-[12px] text-zinc-500">
-                  {option.name}
-                </span>
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <Popover open={translationOpen} onOpenChange={setTranslationOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              role="combobox"
+              aria-expanded={translationOpen}
+              aria-label="Choose Bible translation"
+              className="flex h-8 w-[112px] shrink-0 items-center justify-between gap-1 rounded-md border border-[#2e2e33] bg-[#18181b] px-2.5 text-[12px] font-bold uppercase tracking-[0.1em] text-zinc-300 transition-colors hover:bg-[#1d1d21]"
+            >
+              <span className="truncate">{translation}</span>
+              <ChevronsUpDown className="size-3 shrink-0 text-zinc-600" />
+            </button>
+          </PopoverTrigger>
+          <PopoverContent className="w-[300px] border-[#27272a] p-0">
+            <Command>
+              <CommandInput placeholder="Search translations…" autoFocus />
+              <CommandList>
+                <CommandEmpty>No translation found.</CommandEmpty>
+                <CommandGroup heading="Installed translations">
+                  {installedTranslations.map((option) => {
+                    const selected = option.id === translationId;
+                    return (
+                      <CommandItem
+                        key={option.id}
+                        value={`${option.shortName} ${option.name} ${option.id}`}
+                        onSelect={() => {
+                          onTranslationChange(option.id);
+                          setTranslationOpen(false);
+                        }}
+                        className={cn(
+                          "gap-2 px-2 py-2 text-[12px]",
+                          selected && "text-orange-200",
+                        )}
+                      >
+                        <Check
+                          className={cn(
+                            "size-3 shrink-0",
+                            selected ? "opacity-100" : "opacity-0",
+                          )}
+                        />
+                        <span className="w-14 shrink-0 font-bold uppercase tracking-[0.08em]">
+                          {option.shortName}
+                        </span>
+                        <span className="truncate text-zinc-500">
+                          {option.name}
+                        </span>
+                      </CommandItem>
+                    );
+                  })}
+                </CommandGroup>
+              </CommandList>
+            </Command>
+          </PopoverContent>
+        </Popover>
 
         <div className="flex shrink-0 items-center rounded-md border border-[#2e2e33] bg-[#18181b] p-0.5">
           <button
@@ -196,7 +234,7 @@ export function ScriptureBrowserPanel({
                 activeRowRef.current?.focus();
               }
             }}
-            placeholder="Genesis 1:9 or jn316"
+            placeholder="REV22 10 or JN3 16"
             title={searchError ? "Verse not found" : undefined}
             className={cn(
               "h-8 border-[#2e2e33] bg-[#18181b] pl-7 pr-12 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus-visible:border-orange-500/40 focus-visible:ring-orange-500/15",
@@ -241,6 +279,10 @@ export function ScriptureBrowserPanel({
             <ChevronRight className="size-4" />
           </button>
         </div>
+      </div>
+
+      <div className="flex h-6 shrink-0 items-center border-b border-[#27272a] bg-[#0d0d0f] px-4 text-[10px] font-medium tracking-[0.02em] text-zinc-600">
+        Type Book+Chapter, Space, Verse. Example: REV22 10
       </div>
 
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#27272a] px-4">

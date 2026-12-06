@@ -70,5 +70,6 @@ cd zoe-engine
 ```bash
 cd zoe-studio-lite
 npm run build
+npm run bible:audit
 cd src-tauri && cargo check
 ```

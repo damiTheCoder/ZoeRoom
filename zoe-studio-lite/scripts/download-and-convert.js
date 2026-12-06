@@ -175,6 +175,14 @@ function decodeEntities(value) {
     .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)));
 }
 
+function titleCaseBook(value) {
+  return String(value ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase()
+    .replace(/\b([a-z])/g, (letter) => letter.toUpperCase());
+}
+
 function normalizeText(value) {
   return value
     .replace(/\u00b6/g, " ")
@@ -313,7 +321,13 @@ async function parseUsfxStream(stream, bookNames, onVerse) {
     if (name === "book") {
       flush();
       const code = String(node.attributes.id ?? "").toUpperCase();
-      currentBook = bookNames[code] || FALLBACK_BOOK_NAMES[code] || code || null;
+      // Use the canonical code table first. Some BookNames.xml files contain
+      // "First Corinthians", "Thessalonians" or all-caps labels, which split
+      // the same canonical book into multiple rows.
+      currentBook =
+        FALLBACK_BOOK_NAMES[code] ||
+        titleCaseBook(bookNames[code] || code) ||
+        null;
     } else if (name === "c") {
       flush();
       currentChapter = leadingNumber(node.attributes.id);

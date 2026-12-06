@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "bible:fetch": "node scripts/fetch-ebible-list.js",
     "bible:convert": "node scripts/download-and-convert.js",
+    "bible:audit": "node scripts/audit-bible-db.js",
     "bible:build": "npm run bible:fetch && npm run bible:convert",
     "tauri": "tauri"
   },
@@ -19,6 +20,7 @@
     "@tauri-apps/plugin-sql": "^2.7.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "cmdk": "^1.1.1",
     "cn": "^0.5.2",
     "lucide-react": "^1.87.0",
     "radix-ui": "^1.8.1",

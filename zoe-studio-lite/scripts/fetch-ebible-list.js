@@ -12,13 +12,23 @@ const outputPath = path.join(
   "ebible-translations.json",
 );
 
+// These public-domain editions must remain in the bundled library even if
+// eBible's CSV flags change.
+const REQUIRED_TRANSLATIONS = new Set([
+  "engwebp", // World English Bible
+  "eng-rv", // Revised Version
+  "engylt", // Young's Literal Translation
+  "engDBY", // Darby Translation
+  "eng-asv", // American Standard Version
+]);
+
 const SHORT_NAMES = {
   "eng-kjv2006": "KJV",
   "eng-kjv": "KJVA",
   "eng-asv": "ASV",
   engasvbt: "ASVBT",
   engBBE: "BBE",
-  engDBY: "DBY",
+  engDBY: "DARBY",
   engylt: "YLT",
   engwebp: "WEB",
   "eng-web": "WEB-CL",
@@ -166,7 +176,8 @@ async function main() {
       (row.downloadable ?? "").trim().toLowerCase() === "true";
 
     if (!translationId || language !== "english") continue;
-    if (!redistributable || !downloadable) continue;
+    const required = REQUIRED_TRANSLATIONS.has(translationId);
+    if (!required && (!redistributable || !downloadable)) continue;
     if (seen.has(translationId)) continue;
 
     seen.add(translationId);

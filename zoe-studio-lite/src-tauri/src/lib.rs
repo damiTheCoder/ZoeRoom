@@ -412,6 +412,63 @@ fn book_for_alias(tokens: &[String]) -> Option<&'static str> {
     None
 }
 
+fn parse_military_reference(input: &str) -> Option<(String, i64, i64)> {
+    let trimmed = input.trim();
+    let mut parts = trimmed.split_whitespace();
+    let first = parts.next()?;
+    let verse_text = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if verse_text.is_empty()
+        || !verse_text.chars().all(|character| character.is_ascii_digit())
+    {
+        return None;
+    }
+
+    let characters: Vec<char> = first.chars().collect();
+    let mut index = 0;
+    let mut prefix: Option<char> = None;
+    if characters.len() >= 2
+        && matches!(characters[0], '1' | '2' | '3')
+        && characters[1].is_ascii_alphabetic()
+    {
+        prefix = Some(characters[0]);
+        index = 1;
+    }
+
+    let letters_start = index;
+    while index < characters.len() && characters[index].is_ascii_alphabetic() {
+        index += 1;
+    }
+    let letters: String = characters[letters_start..index]
+        .iter()
+        .collect::<String>()
+        .to_lowercase();
+    if letters.len() < 2 || letters.len() > 5 {
+        return None;
+    }
+    let digits: String = characters[index..].iter().collect();
+    if digits.is_empty() || !digits.chars().all(|character| character.is_ascii_digit()) {
+        return None;
+    }
+
+    // The First Three Rule also applies to the military format, so "JOHN3 16"
+    // resolves through "joh".
+    let short: String = letters.chars().take(3).collect();
+    let alias_tokens: Vec<String> = match prefix {
+        Some(number) => vec![number.to_string(), short],
+        None => vec![short],
+    };
+    let book = book_for_alias(&alias_tokens)?;
+    let chapter = digits.parse::<i64>().ok()?;
+    let verse = verse_text.parse::<i64>().ok()?;
+    if chapter <= 0 || verse <= 0 {
+        return None;
+    }
+    Some((book.to_string(), chapter, verse))
+}
+
 fn parse_compact_reference(input: &str) -> Option<CompactReference> {
     let compact = input.trim().to_lowercase();
     if compact.is_empty()
@@ -691,6 +748,39 @@ async fn search_verse_text(
     Ok(None)
 }
 
+async fn resolve_explicit_verse(
+    conn: &mut SqliteConnection,
+    translation: &str,
+    book: &str,
+    chapter: i64,
+    verse: i64,
+) -> Result<SmartSearchResult, String> {
+    let verses = fetch_chapter(conn, translation, book, chapter).await?;
+    let exists = verses.iter().any(|row| row.verse == verse);
+    let reference = reference_label(book, chapter, Some(verse));
+    if exists {
+        Ok(SmartSearchResult {
+            kind: "direct".to_string(),
+            book: book.to_string(),
+            chapter,
+            verse: Some(verse),
+            reference,
+            verses,
+            missing_verse: None,
+        })
+    } else {
+        Ok(SmartSearchResult {
+            kind: "missing".to_string(),
+            book: book.to_string(),
+            chapter,
+            verse: Some(verse),
+            reference,
+            verses: Vec::new(),
+            missing_verse: Some(verse),
+        })
+    }
+}
+
 async fn resolve_compact_reference(
     conn: &mut SqliteConnection,
     translation: &str,
@@ -762,6 +852,18 @@ async fn smart_search(
     }
 
     let mut conn = connect_bible_db(&app).await?;
+
+    // Military fast format: "REV22 10", "PSA10 9", "1PET2 10".
+    if let Some((book, chapter, verse)) = parse_military_reference(trimmed) {
+        return resolve_explicit_verse(
+            &mut conn,
+            &translation,
+            &book,
+            chapter,
+            verse,
+        )
+        .await;
+    }
 
     // Type-to-live formats such as "jn316", "exo38" and "rev2210".
     if let Some(compact) = parse_compact_reference(trimmed) {
@@ -1244,7 +1346,8 @@ mod smart_search_fts_tests {
 #[cfg(test)]
 mod compact_search_tests {
     use super::{
-        parse_compact_reference, resolve_compact_reference, SmartSearchResult,
+        parse_compact_reference, parse_military_reference,
+        resolve_compact_reference, resolve_explicit_verse, SmartSearchResult,
     };
     use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
     use sqlx::Connection;
@@ -1287,6 +1390,8 @@ mod compact_search_tests {
             ("1 Corinthians", 5, 13, "Therefore put away from among yourselves."),
             ("2 Corinthians", 5, 17, "Therefore if any man be in Christ."),
             ("Matthew", 5, 1, "And seeing the multitudes, he went up into a mountain."),
+            ("Psalms", 10, 9, "He lieth in wait secretly as a lion in his den."),
+            ("1 Peter", 2, 10, "Which in time past were not a people."),
         ] {
             sqlx::query(
                 "INSERT INTO verses(translation, book, chapter, verse, text)
@@ -1336,6 +1441,48 @@ mod compact_search_tests {
 
             let missing = resolve(&mut conn, "1cor517").await;
             assert_eq!(missing.kind, "missing");
+            let _ = conn.close().await;
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn resolves_military_fast_format() {
+        tauri::async_runtime::block_on(async {
+            let (mut conn, path) = temp_db().await;
+            for (query, reference) in [
+                ("REV22 10", "Revelation 22:10"),
+                ("PSA10 9", "Psalms 10:9"),
+                ("1PET2 10", "1 Peter 2:10"),
+            ] {
+                let (book, chapter, verse) =
+                    parse_military_reference(query).expect("military reference");
+                let result = resolve_explicit_verse(
+                    &mut conn,
+                    "eng-kjv2006",
+                    &book,
+                    chapter,
+                    verse,
+                )
+                .await
+                .expect("resolve military");
+                assert_eq!(result.kind, "direct", "{query}");
+                assert_eq!(result.reference, reference);
+            }
+
+            let (book, chapter, verse) =
+                parse_military_reference("REV22 999").expect("military reference");
+            let missing = resolve_explicit_verse(
+                &mut conn,
+                "eng-kjv2006",
+                &book,
+                chapter,
+                verse,
+            )
+            .await
+            .expect("resolve missing");
+            assert_eq!(missing.kind, "missing");
+
             let _ = conn.close().await;
             let _ = std::fs::remove_file(path);
         });

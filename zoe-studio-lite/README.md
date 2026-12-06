@@ -630,6 +630,34 @@ possible split against SQLite:
 - If no split exists, the result is `missing`; Auto-Present does not fire and
   the input flashes red with “Verse not found”.
 
+## Phase 17 & 18 — Database audit, legal translations, Military Fast search
+
+- `npm run bible:audit` checks every translation against the 66-book canon and
+  reports missing books. `--fix` normalizes known USFX/name variants in place:
+  `First Corinthians` → `1 Corinthians`, `NEHEMIAH.` → `Nehemiah`,
+  `Song of Songs` / `Song` → `Song of Solomon`, Messianic names such as
+  `Yochanan` / `Jacob` / `Judah`, and ordinal prefixes.
+- The USFX importer now prefers the canonical code table before
+  `BookNames.xml`, preventing labels like “Thessalonians” or all-caps names
+  from splitting a book.
+- The library includes the public-domain **WEB, RV, YLT, DARBY, and ASV**
+  editions; `fetch-ebible-list.js` keeps them even if eBible’s CSV flags change.
+- The scripture browser’s translation picker is now a searchable
+  Popover + Command combobox. Typing `WEB` or `World` filters the list, and the
+  active translation is checked and highlighted.
+- Military Fast format uses no space between book and chapter and one space
+  before the verse: `REV22 10`, `PSA10 9`, `1PET2 10`. These bypass smart
+  splitting.
+- Zero-space forms such as `jn316` and `rev2010` still use database-validated
+  smart splitting.
+- The search placeholder is `REV22 10 or JN3 16`, with the hint
+  “Type Book+Chapter, Space, Verse. Example: REV22 10”.
+
+Audit result for the bundled database: 29 complete 66-book translations,
+including KJV, ASV, RV, WEB, YLT, DARBY, BSB, and the Messianic editions.
+The remaining entries are intentionally partial editions (for example
+Septuagint, Tanakh-only, or New-Testament-only).
+
 ## Run
 
 ```bash
