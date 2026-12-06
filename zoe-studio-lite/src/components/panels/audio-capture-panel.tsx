@@ -1,14 +1,25 @@
 import { useEffect, useState } from "react";
-import { AudioLines, Mic, Square } from "lucide-react";
+import {
+  AudioLines,
+  FileText,
+  Loader2,
+  Mic,
+  Square,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Panel, StatusDot } from "@/components/studio-panel";
 import { useAudioLevel } from "@/hooks/useAudioVisualizer";
 
 type AudioCapturePanelProps = {
+  recording: boolean;
+  recordingStarting: boolean;
   transcribing: boolean;
+  hasRecording: boolean;
   connected?: boolean;
-  onToggleTranscribing: () => void;
+  transcriptionError?: string | null;
+  onToggleRecording: () => void;
+  onTranscribe: () => void;
   className?: string;
 };
 
@@ -109,12 +120,31 @@ function Visualizer({
 }
 
 export function AudioCapturePanel({
+  recording,
+  recordingStarting,
   transcribing,
+  hasRecording,
   connected = true,
-  onToggleTranscribing,
+  transcriptionError = null,
+  onToggleRecording,
+  onTranscribe,
   className,
 }: AudioCapturePanelProps) {
-  const level = useAudioLevel(transcribing);
+  const level = useAudioLevel(recording);
+  const controlsDisabled = transcribing || recordingStarting;
+  const transcribeDisabled = !hasRecording || recording || transcribing;
+
+  const statusText = transcribing
+    ? "Transcribing saved audio..."
+    : recordingStarting
+      ? "Starting microphone..."
+      : recording
+        ? "Recording · 16 kHz mono WAV"
+        : hasRecording
+          ? "Recording ready · Transcribe to notes"
+          : connected
+            ? "SenseVoice · AI engine"
+            : "Bridge offline";
 
   return (
     <Panel
@@ -126,37 +156,80 @@ export function AudioCapturePanel({
       {/* No outer card: the visualizer and controls are separate surfaces. */}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
         <div className="min-h-0 flex-1">
-          <Visualizer active={transcribing} level={level} />
+          <Visualizer active={recording} level={level} />
         </div>
 
         <div className="flex min-h-[116px] shrink-0 flex-col items-center justify-center gap-2.5 rounded-2xl border border-white/[0.045] bg-[#141416] p-3.5">
-          <Button
-            type="button"
-            onClick={onToggleTranscribing}
-            className={cn(
-              "h-12 w-full gap-2 rounded-full text-[14px] font-semibold transition-all",
-              transcribing
-                ? "border border-red-500/40 bg-red-500/15 text-red-300 hover:bg-red-500/25"
-                : "bg-emerald-500 text-emerald-950 hover:bg-emerald-400",
-            )}
-          >
-            {transcribing ? (
-              <Square className="size-4 fill-current" />
-            ) : (
-              <Mic className="size-4" strokeWidth={2.2} />
-            )}
-            {transcribing ? "Stop Transcribing" : "Start Transcribing"}
-          </Button>
+          <div className="flex w-full items-center gap-2">
+            <Button
+              type="button"
+              onClick={onToggleRecording}
+              disabled={controlsDisabled}
+              className={cn(
+                "h-12 flex-1 gap-2 rounded-full text-[14px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-40",
+                recordingStarting
+                  ? "bg-amber-500/15 text-amber-200 hover:bg-amber-500/15"
+                  : recording
+                    ? "bg-red-500/15 text-red-300 hover:bg-red-500/25"
+                    : "bg-emerald-500 text-emerald-950 hover:bg-emerald-400",
+              )}
+            >
+              {recordingStarting ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : recording ? (
+                <Square className="size-4 fill-current" />
+              ) : (
+                <Mic className="size-4" strokeWidth={2.2} />
+              )}
+              {recordingStarting ? "Starting..." : recording ? "Stop" : "Record"}
+            </Button>
 
-          <div className="flex w-full items-center justify-between px-1 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-600">
-            <span className="flex items-center gap-1.5">
-              <StatusDot
-                className={connected ? "text-emerald-500" : "text-zinc-600"}
-              />
-              {connected ? "SenseVoice · AI engine" : "Bridge offline"}
-            </span>
-            <span>{connected ? "English · 48 kHz" : "Reconnect"}</span>
+            <Button
+              type="button"
+              onClick={onTranscribe}
+              disabled={transcribeDisabled}
+              className={cn(
+                "h-12 flex-1 gap-2 rounded-full text-[14px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-40",
+                "bg-blue-500/15 text-blue-200 hover:bg-blue-500/25",
+              )}
+            >
+              {transcribing ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <FileText className="size-4" strokeWidth={2.2} />
+              )}
+              {transcribing ? "Processing..." : "Transcribe"}
+            </Button>
           </div>
+
+          <div className="flex w-full items-center justify-between gap-2 px-1 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-600">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <StatusDot
+                className={
+                  transcribing
+                    ? "text-blue-400"
+                    : recordingStarting
+                      ? "text-amber-400"
+                      : recording
+                        ? "text-red-400"
+                        : connected
+                          ? "text-emerald-500"
+                          : "text-zinc-600"
+                }
+                pulse={recording || recordingStarting || transcribing}
+              />
+              <span className="truncate">{statusText}</span>
+            </span>
+            <span className="shrink-0">
+              {connected ? "English · 16 kHz" : "Reconnect"}
+            </span>
+          </div>
+
+          {transcriptionError ? (
+            <p className="w-full truncate px-1 text-[11px] font-medium text-red-400">
+              {transcriptionError}
+            </p>
+          ) : null}
         </div>
       </div>
     </Panel>

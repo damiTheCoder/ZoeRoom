@@ -36,6 +36,38 @@ export type ZoeSessionSummaryMessage = {
   text?: string;
 };
 
+export type ZoeRecordingStartedMessage = {
+  type: "RECORDING_STARTED";
+  path?: string;
+};
+
+export type ZoeAudioSavedMessage = {
+  type: "AUDIO_SAVED";
+  path?: string;
+  duration?: number;
+  frames?: number;
+};
+
+export type ZoeRecordingErrorMessage = {
+  type: "RECORDING_ERROR";
+  message?: string;
+};
+
+export type ZoeTranscriptionStartedMessage = {
+  type: "TRANSCRIPTION_STARTED";
+  path?: string;
+};
+
+export type ZoeTranscriptionDoneMessage = {
+  type: "TRANSCRIPTION_DONE";
+  text?: string;
+};
+
+export type ZoeTranscriptionErrorMessage = {
+  type: "TRANSCRIPTION_ERROR";
+  message?: string;
+};
+
 export type ZoeDetectionCorrectionMessage = {
   type: "DETECTION_CORRECTION";
   previous?: string | null;
@@ -59,8 +91,21 @@ type ZoeSocketMessage =
   | ZoeDetectionMessage
   | ZoeDetectionCorrectionMessage
   | ZoeSessionSummaryMessage
+  | ZoeRecordingStartedMessage
+  | ZoeAudioSavedMessage
+  | ZoeRecordingErrorMessage
+  | ZoeTranscriptionStartedMessage
+  | ZoeTranscriptionDoneMessage
+  | ZoeTranscriptionErrorMessage
   | BibleConfigMessage
   | { type: "AI_STATE"; listening?: boolean };
+
+type ZoeCommand =
+  | "START_LISTENING"
+  | "STOP_LISTENING"
+  | "START_RECORDING"
+  | "STOP_RECORDING"
+  | "TRANSCRIBE_AUDIO";
 
 type UseZoeSocketOptions = {
   url?: string;
@@ -74,11 +119,18 @@ type UseZoeSocketResult = {
   status: ZoeSocketStatus;
   connected: boolean;
   listening: boolean;
+  recording: boolean;
+  recordingStarting: boolean;
+  hasRecording: boolean;
+  isTranscribing: boolean;
+  audioPath: string | null;
+  recordingDuration: number | null;
+  transcriptionError: string | null;
   chunks: TranscriptChunk[];
   liveText: string;
   settledCount: number;
   bibleStatus: BibleConfigMessage | null;
-  sendCommand: (command: "START_LISTENING" | "STOP_LISTENING") => boolean;
+  sendCommand: (command: ZoeCommand) => boolean;
   sendBibleConfig: (translationId: string) => boolean;
   clearTranscript: () => void;
 };
@@ -100,6 +152,17 @@ export function useZoeSocket({
 }: UseZoeSocketOptions = {}): UseZoeSocketResult {
   const [status, setStatus] = useState<ZoeSocketStatus>("connecting");
   const [listening, setListening] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordingStarting, setRecordingStarting] = useState(false);
+  const [hasRecording, setHasRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [audioPath, setAudioPath] = useState<string | null>(null);
+  const [recordingDuration, setRecordingDuration] = useState<number | null>(
+    null,
+  );
+  const [transcriptionError, setTranscriptionError] = useState<string | null>(
+    null,
+  );
   const [settled, setSettled] = useState<TranscriptChunk[]>([]);
   const [liveText, setLiveText] = useState("");
   const [liveTime, setLiveTime] = useState(clockTime);
@@ -165,8 +228,63 @@ export function useZoeSocket({
         onSessionSummaryRef.current?.(message);
         return;
       }
+      case "RECORDING_STARTED": {
+        setRecordingStarting(false);
+        setRecording(true);
+        setTranscriptionError(null);
+        if (typeof message.path === "string" && message.path) {
+          setAudioPath(message.path);
+        }
+        return;
+      }
+      case "AUDIO_SAVED": {
+        const duration =
+          typeof message.duration === "number" ? message.duration : 0;
+        setRecordingStarting(false);
+        setRecording(false);
+        setRecordingDuration(duration);
+        setHasRecording(duration > 0);
+        if (typeof message.path === "string" && message.path) {
+          setAudioPath(message.path);
+        }
+        setTranscriptionError(null);
+        return;
+      }
+      case "RECORDING_ERROR": {
+        setRecordingStarting(false);
+        setRecording(false);
+        setTranscriptionError(
+          typeof message.message === "string"
+            ? message.message
+            : "Could not start recording.",
+        );
+        return;
+      }
+      case "TRANSCRIPTION_STARTED": {
+        setIsTranscribing(true);
+        setTranscriptionError(null);
+        return;
+      }
+      case "TRANSCRIPTION_DONE": {
+        setIsTranscribing(false);
+        return;
+      }
+      case "TRANSCRIPTION_ERROR": {
+        setIsTranscribing(false);
+        setTranscriptionError(
+          typeof message.message === "string"
+            ? message.message
+            : "Transcription failed.",
+        );
+        return;
+      }
       case "AI_STATE": {
-        setListening(Boolean(message.listening));
+        const active = Boolean(message.listening);
+        setListening(active);
+        if (!active) {
+          setRecording(false);
+          setRecordingStarting(false);
+        }
         return;
       }
       case "BIBLE_CONFIG": {
@@ -235,6 +353,9 @@ export function useZoeSocket({
         if (!mountedRef.current) return;
         setStatus("closed");
         setListening(false);
+        setRecording(false);
+        setRecordingStarting(false);
+        setIsTranscribing(false);
         scheduleReconnect();
       };
     };
@@ -254,7 +375,7 @@ export function useZoeSocket({
   }, [url, handleMessage]);
 
   const sendCommand = useCallback(
-    (command: "START_LISTENING" | "STOP_LISTENING") => {
+    (command: ZoeCommand) => {
       const socket = socketRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN) return false;
 
@@ -264,8 +385,25 @@ export function useZoeSocket({
         return false;
       }
 
-      // Optimistic toggle; the engine's AI_STATE message is authoritative.
-      setListening(command === "START_LISTENING");
+      // Optimistic UI; the engine's state messages are authoritative.
+      if (command === "START_LISTENING") {
+        setListening(true);
+      } else if (command === "STOP_LISTENING") {
+        setListening(false);
+        setRecording(false);
+        setRecordingStarting(false);
+      } else if (command === "START_RECORDING") {
+        setRecordingStarting(true);
+        setRecording(false);
+        setTranscriptionError(null);
+      } else if (command === "STOP_RECORDING") {
+        setRecording(false);
+        setRecordingStarting(false);
+        setListening(false);
+      } else if (command === "TRANSCRIBE_AUDIO") {
+        setIsTranscribing(true);
+        setTranscriptionError(null);
+      }
       return true;
     },
     [],
@@ -317,6 +455,13 @@ export function useZoeSocket({
     status,
     connected: status === "open",
     listening,
+    recording,
+    recordingStarting,
+    hasRecording,
+    isTranscribing,
+    audioPath,
+    recordingDuration,
+    transcriptionError,
     chunks,
     liveText,
     settledCount: settled.length,

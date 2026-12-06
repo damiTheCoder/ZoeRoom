@@ -688,6 +688,27 @@ Septuagint, Tanakh-only, or New-Testament-only).
   shows a dashed blue drop target while the verse is held over it.
 - Dropping a verse that is already queued is a no-op.
 
+## Phase 21 — Record / Transcribe
+
+- The single Audio Capture button is now two horizontal controls:
+  - **Record / Stop**: green while idle, red while recording, and
+    **Starting...** while the engine loads SenseVoice and opens the device.
+  - **Transcribe**: disabled until a recording exists; it turns into
+    **Processing...** with a spinner while offline transcription runs.
+- `START_RECORDING` opens the microphone and writes a 16 kHz mono PCM16 WAV
+  (default `zoe_sermon.wav` in the system temp directory, override with
+  `ZOE_RECORDING_PATH`).
+- `STOP_RECORDING` flushes the final partial 80 ms chunk, closes the WAV, and
+  sends `{"type":"AUDIO_SAVED","path":"…","duration":…,"frames":…}`.
+- `TRANSCRIBE_AUDIO` reads the saved WAV and decodes it in roughly 30-second
+  windows, nudging each boundary to the quietest point within two seconds so
+  words are not cut in half. Near-silent windows are skipped with
+  `ZOE_TRANSCRIBE_MIN_RMS` (default `0.003`) to stop SenseVoice inventing text
+  from room noise.
+- The full text is sent as `SESSION_SUMMARY`; React fills Sermon Notes and
+  re-enables both buttons.
+- Recording a second time overwrites the previous WAV.
+
 ## Run
 
 ```bash

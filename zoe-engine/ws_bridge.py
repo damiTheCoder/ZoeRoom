@@ -10,11 +10,20 @@ Outbound message types
 ``TRANSCRIPT_SETTLED`` finalized text (white transcript)
 ``DETECTION``          parsed scripture reference with confidence
 ``AI_STATE``           microphone listening state
+``RECORDING_STARTED``  the microphone is writing a WAV file
+``AUDIO_SAVED``        the WAV file is closed and ready to transcribe
+``RECORDING_ERROR``    the recording could not start
+``TRANSCRIPTION_STARTED`` offline WAV transcription began
+``TRANSCRIPTION_DONE``    offline WAV transcription finished
+``TRANSCRIPTION_ERROR``   offline WAV transcription failed
 
 Inbound commands
 ----------------
 ``{"command": "START_LISTENING"}``
 ``{"command": "STOP_LISTENING"}``
+``{"command": "START_RECORDING"}``
+``{"command": "STOP_RECORDING"}``
+``{"command": "TRANSCRIBE_AUDIO"}``
 """
 
 from __future__ import annotations

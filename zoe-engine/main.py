@@ -23,8 +23,10 @@ import queue
 import re
 import signal
 import sys
+import tempfile
 import threading
 import time
+import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, List, Optional, Sequence, Tuple
@@ -49,6 +51,7 @@ from config import (
     SENSEVOICE_PARTIAL_INTERVAL_SECONDS,
     SENSEVOICE_PARTIAL_WINDOW_SECONDS,
     SENSEVOICE_RMS_THRESHOLD,
+    SENSEVOICE_TRANSCRIBE_MIN_RMS,
     SENSEVOICE_VAD_MAX_SPEECH_SECONDS,
     SENSEVOICE_VAD_MIN_SILENCE_SECONDS,
     SENSEVOICE_VAD_MIN_SPEECH_SECONDS,
@@ -69,6 +72,13 @@ from ws_bridge import bridge
 from zoe_client import send_detection_event, send_reference, send_transcript_update
 
 LOGGER = logging.getLogger("zoe.engine")
+
+# Raw microphone recording used by the Record -> Transcribe workflow. The UI
+# receives the exact path in the AUDIO_SAVED message.
+RECORDING_PATH = os.environ.get(
+    "ZOE_RECORDING_PATH",
+    os.path.join(tempfile.gettempdir(), "zoe_sermon.wav"),
+)
 
 # Built once per process and rebuilt when the studio changes translation.
 PARAPHRASE_MATCHER = paraphrase_matcher.ParaphraseMatcher()
@@ -266,6 +276,74 @@ def _debug_asr_enabled() -> bool:
     }
 
 
+def _pcm16_bytes(samples: Iterable[float]) -> bytes:
+    """Convert float32 samples in [-1, 1] to little-endian PCM16 bytes."""
+    data = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if data.size == 0:
+        return b""
+    clipped = np.clip(data, -1.0, 1.0)
+    return (clipped * 32767.0).astype(np.int16).tobytes()
+
+
+class _RecordingSink:
+    """Thread-safe 16 kHz mono PCM16 WAV writer shared with the audio callback.
+
+    The PortAudio callback writes full chunks while the session thread flushes
+    the final partial chunk and closes the file. A lock keeps ``wave`` safe
+    across those two threads.
+    """
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self._lock = threading.Lock()
+        self._wav: Optional[wave.Wave_write] = None
+        self._frames = 0
+
+    @property
+    def is_open(self) -> bool:
+        with self._lock:
+            return self._wav is not None
+
+    def open(self) -> None:
+        with self._lock:
+            if self._wav is not None:
+                return
+            wav = wave.open(self.path, "wb")
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(SAMPLE_RATE)
+            self._wav = wav
+            self._frames = 0
+
+    def write(self, samples: Iterable[float]) -> None:
+        payload = _pcm16_bytes(samples)
+        if not payload:
+            return
+        with self._lock:
+            if self._wav is None:
+                return
+            self._wav.writeframes(payload)
+            self._frames += len(payload) // 2
+
+    def close(self) -> Optional[dict]:
+        with self._lock:
+            wav = self._wav
+            if wav is None:
+                return None
+            self._wav = None
+            frames = self._frames
+            self._frames = 0
+            try:
+                wav.close()
+            except Exception:
+                LOGGER.debug("Could not close recording WAV", exc_info=True)
+        return {
+            "path": self.path,
+            "duration": round(frames / float(SAMPLE_RATE), 2),
+            "frames": frames,
+        }
+
+
 class FixedChunker:
     """Accumulate arbitrary sounddevice callback sizes into exact 80 ms chunks."""
 
@@ -325,9 +403,12 @@ def _flush_chunker(
     on_final,
     partial_worker=None,
     on_streaming_text=None,
+    on_audio=None,
 ) -> None:
     partial = chunker.flush()
     if partial is not None:
+        if on_audio is not None:
+            on_audio(partial)
         _accept_audio(
             engine,
             partial,
@@ -1184,6 +1265,10 @@ class SenseVoiceEngine:
                 raise SystemExit(f"Missing SenseVoice model file: {path}")
 
         LOGGER.info("Loading SenseVoice model from %s", model_path)
+        # The live ASR worker and the saved-audio transcription worker share
+        # this recognizer. Serialize decode calls so the ONNX runtime is never
+        # entered from two threads at once.
+        self._decode_lock = threading.Lock()
         self.recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
             model=str(model_path),
             tokens=str(tokens_path),
@@ -1245,12 +1330,106 @@ class SenseVoiceEngine:
         audio = np.asarray(samples, dtype=np.float32).reshape(-1)
         if audio.size < int(0.2 * SAMPLE_RATE):
             return ""
-        stream = self.recognizer.create_stream()
-        stream.accept_waveform(SAMPLE_RATE, audio)
-        self.recognizer.decode_stream(stream)
-        raw_text = stream.result.text
+        with self._decode_lock:
+            stream = self.recognizer.create_stream()
+            stream.accept_waveform(SAMPLE_RATE, audio)
+            self.recognizer.decode_stream(stream)
+            raw_text = stream.result.text
         print(f"[ASR] Raw text: {raw_text!r}", file=sys.stderr, flush=True)
         return _strip_sensevoice_tags(raw_text)
+
+    def transcribe_file(
+        self,
+        samples: np.ndarray,
+        chunk_seconds: float = 30.0,
+    ) -> str:
+        """Transcribe a long recording without exceeding the model's memory.
+
+        Audio is decoded in roughly 30-second windows. Each boundary is nudged
+        to the quietest point within two seconds so a word is not cut in half.
+        """
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if audio.size == 0:
+            return ""
+
+        chunk_samples = max(int(chunk_seconds * SAMPLE_RATE), SAMPLE_RATE)
+        minimum_samples = int(5.0 * SAMPLE_RATE)
+        texts: List[str] = []
+        position = 0
+        total = audio.size
+
+        while position < total:
+            end = min(total, position + chunk_samples)
+            if end < total:
+                end = self._find_silence_boundary(audio, end)
+                if end < position + minimum_samples:
+                    end = min(total, position + chunk_samples)
+
+            chunk = audio[position:end]
+            position = end
+            if chunk.size < int(0.2 * SAMPLE_RATE):
+                continue
+
+            # Skip near-silent windows. SenseVoice otherwise invents a short
+            # phrase from room noise on long pauses.
+            rms = float(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))))
+            if rms < SENSEVOICE_TRANSCRIBE_MIN_RMS:
+                continue
+
+            text = self.transcribe(chunk).strip()
+            if text:
+                texts.append(text)
+
+        return " ".join(texts).strip()
+
+    @staticmethod
+    def _find_silence_boundary(
+        audio: np.ndarray,
+        target: int,
+        search_seconds: float = 2.0,
+        window_seconds: float = 0.06,
+    ) -> int:
+        """Return the quietest sample position near ``target``."""
+        half = int(search_seconds * SAMPLE_RATE)
+        window = max(1, int(window_seconds * SAMPLE_RATE))
+        start = max(0, target - half)
+        stop = min(audio.size, target + half)
+        if stop - start <= window:
+            return target
+
+        best = target
+        best_energy = float("inf")
+        for offset in range(start, stop - window, window):
+            energy = float(np.mean(np.square(audio[offset : offset + window])))
+            if energy < best_energy:
+                best_energy = energy
+                best = offset + window // 2
+        return best
+
+    def transcribe_wav(
+        self,
+        path: str,
+        chunk_seconds: float = 30.0,
+    ) -> str:
+        """Load a 16 kHz mono PCM16 WAV file and transcribe all of it."""
+        with wave.open(path, "rb") as wav:
+            if (
+                wav.getframerate() != SAMPLE_RATE
+                or wav.getnchannels() != 1
+                or wav.getsampwidth() != 2
+            ):
+                raise ValueError(
+                    f"{path} must be 16 kHz mono PCM16 "
+                    f"(got {wav.getframerate()} Hz, "
+                    f"{wav.getnchannels()} channel(s), "
+                    f"{wav.getsampwidth() * 8}-bit)"
+                )
+            frames = wav.readframes(wav.getnframes())
+
+        samples = (
+            np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+        )
+        return self.transcribe_file(samples, chunk_seconds=chunk_seconds)
 
     def accept_audio(
         self,
@@ -1667,8 +1846,12 @@ class MicrophoneListener:
         self.quiet = quiet
 
         self._engine = None
+        self._engine_lock = threading.Lock()
         self._condition = threading.Condition()
         self._desired = False
+        self._record_requested = False
+        self._recording = False
+        self._session_active = False
         self._shutdown = False
         self._thread = threading.Thread(
             target=self._run, name="zoe-microphone", daemon=True
@@ -1677,19 +1860,55 @@ class MicrophoneListener:
 
     # -- public control -----------------------------------------------------
 
-    def start(self) -> None:
+    def start(self, record: bool = False) -> None:
         with self._condition:
             if self._shutdown:
                 return
-            self._desired = True
-            self._condition.notify_all()
-        LOGGER.info("Microphone listen requested.")
+            if record and self._session_active and not self._recording:
+                # A session is already running without a WAV writer. Restarting
+                # from inside the control thread is unsafe, so ask the operator
+                # to stop first instead of silently recording nothing.
+                reject = True
+            else:
+                reject = False
+                self._record_requested = record
+                self._desired = True
+                self._condition.notify_all()
+        if reject:
+            bridge.broadcast(
+                {
+                    "type": "RECORDING_ERROR",
+                    "message": "Stop the current audio session before recording.",
+                }
+            )
+            LOGGER.warning("Rejected START_RECORDING while already listening.")
+            return
+        LOGGER.info("Microphone listen requested (record=%s).", record)
 
     def stop(self) -> None:
         with self._condition:
             self._desired = False
             self._condition.notify_all()
         LOGGER.info("Microphone stop requested.")
+
+    def is_recording(self) -> bool:
+        with self._condition:
+            return self._recording
+
+    def is_session_active(self) -> bool:
+        with self._condition:
+            return self._session_active
+
+    def transcribe_saved_audio(self, path: Optional[str] = None) -> str:
+        """Transcribe the last recording offline, in ~30 second windows."""
+        if self.is_session_active():
+            raise RuntimeError("Stop the recording before transcribing.")
+        target = path or RECORDING_PATH
+        if not os.path.exists(target):
+            raise FileNotFoundError(f"No recording found at {target}")
+        engine = self._get_engine()
+        LOGGER.info("Transcribing saved audio from %s", target)
+        return engine.transcribe_wav(target)
 
     def shutdown(self) -> None:
         with self._condition:
@@ -1714,12 +1933,17 @@ class MicrophoneListener:
                     self._condition.wait()
                 if self._shutdown:
                     return
+                self._session_active = True
             try:
                 self._listen_session()
             except Exception:
                 # Never let the control worker die.
                 LOGGER.exception("Unexpected microphone listener failure")
                 self._fail("unexpected listener failure")
+            finally:
+                with self._condition:
+                    self._session_active = False
+                    self._recording = False
 
     def _listen_session(self) -> None:
         _emit_event("LISTENING_STARTING")
@@ -1753,6 +1977,31 @@ class MicrophoneListener:
             bridge.set_listening(False)
             return
 
+        with self._condition:
+            record = self._record_requested
+
+        sink: Optional[_RecordingSink] = None
+        if record:
+            sink = _RecordingSink(RECORDING_PATH)
+            try:
+                sink.open()
+            except Exception as exc:
+                LOGGER.exception("Could not open recording file")
+                bridge.broadcast(
+                    {
+                        "type": "RECORDING_ERROR",
+                        "message": f"Could not open {RECORDING_PATH}: {exc}",
+                    }
+                )
+                self._fail(f"could not open recording file: {exc}")
+                return
+            with self._condition:
+                self._recording = True
+            bridge.broadcast(
+                {"type": "RECORDING_STARTED", "path": RECORDING_PATH}
+            )
+            LOGGER.info("Recording microphone audio to %s", RECORDING_PATH)
+
         state = EngineState(quiet=self.quiet)
         streaming_enabled = getattr(engine, "streaming", None) is not None
         on_partial, on_final, on_streaming_text = _make_callbacks(
@@ -1772,6 +2021,28 @@ class MicrophoneListener:
             # chunks regardless of the block size PortAudio chose.
             for chunk in chunker.push(indata.copy().reshape(-1)):
                 audio_queue.put(chunk)
+                if sink is not None:
+                    sink.write(chunk)
+
+        def finish_recording() -> None:
+            nonlocal sink
+            if sink is None:
+                return
+            info = sink.close()
+            sink = None
+            with self._condition:
+                self._recording = False
+                # The WAV is fully closed, so transcription may start as soon
+                # as the UI receives AUDIO_SAVED even if the worker thread has
+                # not unwound yet.
+                self._session_active = False
+            if info is not None:
+                LOGGER.info(
+                    "Saved %.2f s of audio to %s",
+                    info["duration"],
+                    info["path"],
+                )
+                bridge.broadcast({"type": "AUDIO_SAVED", **info})
 
         engine.audio_diagnostics.reset()
 
@@ -1818,6 +2089,7 @@ class MicrophoneListener:
                         on_final,
                         partial_worker,
                         on_streaming_text,
+                        on_audio=sink.write if sink is not None else None,
                     )
                     engine.flush(on_final, partial_worker)
                 except Exception:
@@ -1831,44 +2103,49 @@ class MicrophoneListener:
             # The operator did not ask to display anything; leave the verse
             # queued for a manual push.
             state.trigger.cancel()
+            finish_recording()
             self._fail(f"microphone error: {exc}")
             return
+        else:
+            # Normal stop.
+            try:
+                _flush_chunker(
+                    engine,
+                    chunker,
+                    on_partial,
+                    on_final,
+                    partial_worker,
+                    on_streaming_text,
+                    on_audio=sink.write if sink is not None else None,
+                )
+                engine.flush(on_final, partial_worker)
+            except Exception:
+                LOGGER.debug("Could not finalize SenseVoice stream", exc_info=True)
 
-        # Normal stop.
-        try:
-            _flush_chunker(
-                engine,
-                chunker,
-                on_partial,
-                on_final,
-                partial_worker,
-                on_streaming_text,
-            )
-            engine.flush(on_final, partial_worker)
-        except Exception:
-            LOGGER.debug("Could not finalize SenseVoice stream", exc_info=True)
+            partial_worker.wait_idle(3.0)
+            partial_worker.stop()
 
-        partial_worker.wait_idle(3.0)
-        partial_worker.stop()
+            if state.paraphrase_scanner is not None:
+                state.paraphrase_scanner.wait_for_pending(2.0)
+                state.paraphrase_scanner.stop()
 
-        if state.paraphrase_scanner is not None:
-            state.paraphrase_scanner.wait_for_pending(2.0)
-            state.paraphrase_scanner.stop()
+            # Stopping the listener cancels the auto-display; the queued verse
+            # is still available in the UI for a manual push.
+            state.trigger.cancel()
 
-        # Stopping the listener cancels the auto-display; the queued verse is
-        # still available in the UI for a manual push.
-        state.trigger.cancel()
-
-        _emit_session_summary(state)
-        _log_stats(state, "Finished listening")
-        LOGGER.info("Microphone session stopped.")
-        _emit_event("LISTENING_STOPPED")
-        bridge.set_listening(False)
+            _emit_session_summary(state)
+            _log_stats(state, "Finished listening")
+            LOGGER.info("Microphone session stopped.")
+            _emit_event("LISTENING_STOPPED")
+            bridge.set_listening(False)
+        finally:
+            finish_recording()
 
     def _get_engine(self):
-        if self._engine is None:
-            self._engine = SenseVoiceEngine(self.model_dir)
-        return self._engine
+        with self._engine_lock:
+            if self._engine is None:
+                self._engine = SenseVoiceEngine(self.model_dir)
+            return self._engine
 
     def _fail(self, message: str) -> None:
         # Force the desired state off so the worker waits for a fresh START
@@ -1904,6 +2181,9 @@ def run_headless(
 
         START_LISTENING   load SenseVoice if needed and open the microphone
         STOP_LISTENING    stop the stream and release the microphone
+        START_RECORDING   open the microphone and write a 16 kHz mono WAV
+        STOP_RECORDING    close the WAV and broadcast AUDIO_SAVED
+        TRANSCRIBE_AUDIO  transcribe the saved WAV offline with SenseVoice
         PING              reply with ``ZOE_EVENT: PONG``
 
     The model is loaded lazily on the first START, so Zoe Studio starts
@@ -1923,11 +2203,82 @@ def run_headless(
     stop = threading.Event()
     listener = MicrophoneListener(model_dir=model_dir, device=device, quiet=quiet)
 
+    transcription_lock = threading.Lock()
+    transcribing = False
+
+    def start_transcription() -> None:
+        nonlocal transcribing
+        with transcription_lock:
+            if transcribing:
+                bridge.broadcast(
+                    {
+                        "type": "TRANSCRIPTION_ERROR",
+                        "message": "A transcription is already running.",
+                    }
+                )
+                return
+            if listener.is_session_active():
+                bridge.broadcast(
+                    {
+                        "type": "TRANSCRIPTION_ERROR",
+                        "message": "Stop the recording before transcribing.",
+                    }
+                )
+                return
+            if not os.path.exists(RECORDING_PATH):
+                bridge.broadcast(
+                    {
+                        "type": "TRANSCRIPTION_ERROR",
+                        "message": "No recording is available yet.",
+                    }
+                )
+                return
+            transcribing = True
+
+        bridge.broadcast(
+            {"type": "TRANSCRIPTION_STARTED", "path": RECORDING_PATH}
+        )
+        LOGGER.info("Transcription requested for %s", RECORDING_PATH)
+
+        def work() -> None:
+            nonlocal transcribing
+            try:
+                text = listener.transcribe_saved_audio(RECORDING_PATH)
+                bridge.broadcast({"type": "SESSION_SUMMARY", "text": text})
+                bridge.broadcast({"type": "TRANSCRIPTION_DONE", "text": text})
+                LOGGER.info("Transcription finished: %d characters", len(text))
+            except Exception as exc:
+                LOGGER.exception("Saved-audio transcription failed")
+                bridge.broadcast(
+                    {"type": "TRANSCRIPTION_ERROR", "message": str(exc)}
+                )
+            finally:
+                with transcription_lock:
+                    transcribing = False
+
+        threading.Thread(
+            target=work, name="zoe-transcribe", daemon=True
+        ).start()
+
     def handle_command(command: str) -> None:
         if command == "START_LISTENING":
-            listener.start()
+            listener.start(record=False)
         elif command == "STOP_LISTENING":
             listener.stop()
+        elif command == "START_RECORDING":
+            if transcribing:
+                bridge.broadcast(
+                    {
+                        "type": "RECORDING_ERROR",
+                        "message": "Wait for transcription to finish before recording.",
+                    }
+                )
+            else:
+                listener.start(record=True)
+        elif command == "STOP_RECORDING":
+            listener.stop()
+        elif command == "TRANSCRIBE_AUDIO":
+            start_transcription()
         elif command == "PING":
             _emit_event("PONG")
         else:

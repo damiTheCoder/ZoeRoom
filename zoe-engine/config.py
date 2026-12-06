@@ -115,6 +115,12 @@ STREAMING_HOTWORDS_SCORE = float(os.environ.get("ZOE_HOTWORDS_SCORE", "1.8"))
 # SenseVoice. Raise it if the microphone picks up a lot of hiss; lower it for a
 # very quiet speaker.
 SENSEVOICE_RMS_THRESHOLD = float(os.environ.get("ZOE_RMS_THRESHOLD", "0.010"))
+# Saved-file transcription uses a slightly lower gate because a full sermon
+# chunk includes pauses and quiet passages that the live VAD never forwards.
+# It still rejects near-silent recordings that make SenseVoice hallucinate.
+SENSEVOICE_TRANSCRIBE_MIN_RMS = float(
+    os.environ.get("ZOE_TRANSCRIBE_MIN_RMS", "0.003")
+)
 # Silero VAD tuning. The 0.5 threshold rejects more room noise; set
 # ZOE_VAD_THRESHOLD=0.3 if the pastor speaks softly and speech is being missed.
 SENSEVOICE_VAD_THRESHOLD = float(os.environ.get("ZOE_VAD_THRESHOLD", "0.5"))

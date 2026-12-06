@@ -384,8 +384,12 @@ function App() {
   };
 
   const {
-    listening,
+    recording,
+    recordingStarting,
     connected: engineConnected,
+    hasRecording,
+    isTranscribing,
+    transcriptionError,
     sendCommand,
   } = useZoeSocket({
     onDetection: handleDetection,
@@ -397,8 +401,12 @@ function App() {
     translationId: selectedTranslationId,
   });
 
-  const handleToggleTranscribing = () => {
-    sendCommand(listening ? "STOP_LISTENING" : "START_LISTENING");
+  const handleToggleRecording = () => {
+    sendCommand(recording ? "STOP_RECORDING" : "START_RECORDING");
+  };
+
+  const handleTranscribe = () => {
+    sendCommand("TRANSCRIBE_AUDIO");
   };
 
   // The projector may mount or wake up after Present was pressed. Keep the
@@ -678,9 +686,14 @@ function App() {
         <div className="studio-grid">
           <AudioCapturePanel
             className="pane-transcript"
-            transcribing={listening}
+            recording={recording}
+            recordingStarting={recordingStarting}
+            transcribing={isTranscribing}
+            hasRecording={hasRecording}
             connected={engineConnected}
-            onToggleTranscribing={handleToggleTranscribing}
+            transcriptionError={transcriptionError}
+            onToggleRecording={handleToggleRecording}
+            onTranscribe={handleTranscribe}
           />
 
           <SermonNotesPanel
