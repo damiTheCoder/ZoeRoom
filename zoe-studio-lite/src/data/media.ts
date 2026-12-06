@@ -1,8 +1,13 @@
+export type SlideMediaType = "image" | "video" | "";
+
 export type Slide = {
   id: number;
   title: string;
   content: string;
   backgroundColor: string;
+  mediaPath: string;
+  mediaType: SlideMediaType;
+  mediaName: string;
 };
 
 export type Song = {
@@ -15,12 +20,21 @@ export type Song = {
 export type SlideDraft = Omit<Slide, "id">;
 export type SongDraft = Omit<Song, "id">;
 
+export type SlideMedia = {
+  path: string;
+  mediaType: SlideMediaType;
+  name: string;
+};
+
 export const DEFAULT_SLIDE_BACKGROUND = "#101014";
 
 export const draftFromSlide = (slide: Slide): SlideDraft => ({
   title: slide.title,
   content: slide.content,
   backgroundColor: slide.backgroundColor || DEFAULT_SLIDE_BACKGROUND,
+  mediaPath: slide.mediaPath ?? "",
+  mediaType: slide.mediaType ?? "",
+  mediaName: slide.mediaName ?? "",
 });
 
 export const draftFromSong = (song: Song): SongDraft => ({

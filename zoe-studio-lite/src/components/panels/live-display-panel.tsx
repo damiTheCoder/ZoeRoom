@@ -9,6 +9,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Panel, PanelHeader, StatusDot } from "@/components/studio-panel";
+import { SlideMedia } from "@/components/slide-media";
 import {
   formatReference,
   type Translation,
@@ -56,6 +57,17 @@ export function LiveDisplayPanel({
       : "Present a verse, custom slide, or song to send it to the live display.";
 
   const typeLabel = payloadTypeLabel(payload);
+  const slideHasMedia =
+    payload?.type === "SLIDE" && Boolean(payload.mediaPath && payload.mediaType);
+  const slideHasText =
+    payload?.type === "SLIDE" &&
+    Boolean(payload.title.trim() || payload.content.trim());
+  const slideForeground =
+    payload?.type === "SLIDE"
+      ? slideHasMedia && slideHasText
+        ? "#ffffff"
+        : readableTextColor(payload.backgroundColor)
+      : "#ffffff";
 
   return (
     <Panel className={cn("flex flex-col", className)}>
@@ -169,21 +181,37 @@ export function LiveDisplayPanel({
               className="relative flex aspect-video shrink-0 flex-col items-center justify-center overflow-hidden rounded-lg px-5 text-center shadow-[0_18px_45px_-24px_rgba(0,0,0,0.9)]"
               style={{ backgroundColor: payload.backgroundColor }}
             >
-              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_120%,rgba(255,255,255,0.16),transparent_60%)]" />
-              <p
-                className="relative line-clamp-2 text-[clamp(1rem,2.2vw,1.7rem)] font-bold leading-[1.12] tracking-[-0.02em]"
-                style={{ color: readableTextColor(payload.backgroundColor) }}
-              >
-                {payload.title || "Untitled slide"}
-              </p>
-              {payload.content ? (
-                <p
-                  className="relative mt-2 line-clamp-4 whitespace-pre-wrap text-[clamp(0.7rem,1.3vw,0.95rem)] font-medium leading-[1.45] opacity-90"
-                  style={{ color: readableTextColor(payload.backgroundColor) }}
-                >
-                  {payload.content}
-                </p>
+              {slideHasMedia ? (
+                <SlideMedia
+                  path={payload.mediaPath ?? ""}
+                  type={payload.mediaType ?? ""}
+                  className="absolute inset-0 h-full w-full object-contain"
+                />
               ) : null}
+              {slideHasMedia && slideHasText ? (
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/45" />
+              ) : null}
+              {!slideHasMedia ? (
+                <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_120%,rgba(255,255,255,0.16),transparent_60%)]" />
+              ) : null}
+              {slideHasMedia && !slideHasText ? null : (
+                <>
+                  <p
+                    className="relative line-clamp-2 text-[clamp(1rem,2.2vw,1.7rem)] font-bold leading-[1.12] tracking-[-0.02em]"
+                    style={{ color: slideForeground }}
+                  >
+                    {payload.title || "Untitled slide"}
+                  </p>
+                  {payload.content ? (
+                    <p
+                      className="relative mt-2 line-clamp-4 whitespace-pre-wrap text-[clamp(0.7rem,1.3vw,0.95rem)] font-medium leading-[1.45] opacity-90"
+                      style={{ color: slideForeground }}
+                    >
+                      {payload.content}
+                    </p>
+                  ) : null}
+                </>
+              )}
             </div>
 
             <div className="rounded-lg border border-[#27272a] bg-[#101012] px-3 py-2.5">
@@ -191,7 +219,10 @@ export function LiveDisplayPanel({
                 {payload.title || "Untitled slide"}
               </div>
               <p className="mt-1 whitespace-pre-wrap text-[12px] leading-relaxed text-zinc-600">
-                {payload.content || "No body text"}
+                {payload.content ||
+                  (payload.mediaPath
+                    ? payload.mediaName || "Imported media"
+                    : "No body text")}
               </p>
             </div>
           </div>

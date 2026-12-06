@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import { TopNav, type StudioTab } from "@/components/top-nav";
 import { AudioCapturePanel } from "@/components/panels/audio-capture-panel";
 import { SermonNotesPanel } from "@/components/panels/sermon-notes-panel";
@@ -24,7 +26,6 @@ import {
   DEFAULT_SLIDE_BACKGROUND,
   draftFromSlide,
   draftFromSong,
-  slideDisplayTitle,
   songDisplayTitle,
   type Song,
   type SongDraft,
@@ -69,8 +70,13 @@ const LOADING_VERSE: Verse = {
   text: "Loading scripture…",
 };
 
+const initialTab = (): StudioTab => {
+  const tab = new URLSearchParams(window.location.search).get("tab");
+  return tab === "Slides" || tab === "Songs" ? tab : "Scriptures";
+};
+
 function App() {
-  const [activeTab, setActiveTab] = useState<StudioTab>("Scriptures");
+  const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
   const [live, setLive] = useState(true);
   const [blackout, setBlackout] = useState(false);
 
@@ -640,6 +646,9 @@ function App() {
         title: "",
         content: "",
         backgroundColor: DEFAULT_SLIDE_BACKGROUND,
+        mediaPath: "",
+        mediaType: "",
+        mediaName: "",
       });
       setSelectedSlideId(slide.id);
       setSlideDraft(draftFromSlide(slide));
@@ -649,11 +658,116 @@ function App() {
     }
   };
 
+  const disposeSlideMedia = (path: string) => {
+    if (!path) return;
+    if (path.startsWith("blob:")) {
+      URL.revokeObjectURL(path);
+      return;
+    }
+    if (isTauri()) {
+      void slidesLibrary.deleteMedia(path);
+    }
+  };
+
+  const handlePickSlideMedia = async () => {
+    if (!slideDraft || selectedSlideId === null) return;
+
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: "Choose an image or video for this slide",
+        filters: [
+          {
+            name: "Images and videos",
+            extensions: [
+              "png",
+              "jpg",
+              "jpeg",
+              "webp",
+              "gif",
+              "bmp",
+              "mp4",
+              "mov",
+              "m4v",
+              "webm",
+            ],
+          },
+        ],
+      });
+
+      if (typeof selected !== "string") return;
+
+      const media = await slidesLibrary.importMedia(selected);
+      const previous = slideDraft.mediaPath;
+      handleSlideDraftChange({
+        mediaPath: media.path,
+        mediaType: media.mediaType,
+        mediaName: media.name,
+      });
+      if (previous && previous !== media.path) {
+        // Keep the file while the slide is on air so replacing media does not
+        // blank a live projection.
+        if (activeSlideId !== selectedSlideId) {
+          disposeSlideMedia(previous);
+        }
+      }
+    } catch {
+      // The hook stores the error for the list footer.
+    }
+  };
+
+  const handleSlideMediaFile = (file: File) => {
+    if (!slideDraft) return;
+
+    const mediaType = file.type.startsWith("video/") ? "video" : "image";
+    const path = URL.createObjectURL(file);
+    const previous = slideDraft.mediaPath;
+    handleSlideDraftChange({
+      mediaPath: path,
+      mediaType,
+      mediaName: file.name,
+    });
+    if (
+      previous &&
+      previous !== path &&
+      activeSlideId !== selectedSlideId
+    ) {
+      disposeSlideMedia(previous);
+    }
+  };
+
+  const handleRemoveSlideMedia = () => {
+    if (!slideDraft) return;
+    const previous = slideDraft.mediaPath;
+    handleSlideDraftChange({
+      mediaPath: "",
+      mediaType: "",
+      mediaName: "",
+    });
+    if (previous && activeSlideId !== selectedSlideId) {
+      disposeSlideMedia(previous);
+    }
+  };
+
   const handleDeleteSlide = async (id: number) => {
     flushSlideSave();
+    const slideToDelete = slidesLibrary.slides.find(
+      (slide) => slide.id === id,
+    );
     const remaining = slidesLibrary.slides.filter((slide) => slide.id !== id);
+    const wasActive = activeSlideId === id;
+
     try {
       await slidesLibrary.deleteSlide(id);
+      if (slideToDelete?.mediaPath) {
+        disposeSlideMedia(slideToDelete.mediaPath);
+      }
+      if (wasActive) {
+        void clearProjector();
+        setActivePayload(null);
+        setActiveSlideId(null);
+      }
       if (selectedSlideId === id) {
         const first = remaining[0] ?? null;
         setSelectedSlideId(first?.id ?? null);
@@ -671,10 +785,13 @@ function App() {
     flushSlideSave();
     const payload: ProjectorPayload = {
       type: "SLIDE",
-      title: slideDisplayTitle(current.title),
+      title: current.title.trim(),
       content: current.content,
       backgroundColor:
         current.backgroundColor || DEFAULT_SLIDE_BACKGROUND,
+      mediaPath: current.mediaPath,
+      mediaType: current.mediaType,
+      mediaName: current.mediaName,
     };
     void presentOnProjector(payload);
     setActivePayload(payload);
@@ -1174,6 +1291,9 @@ function App() {
               onChange={handleSlideDraftChange}
               onPresent={() => presentSlide()}
               onCreate={() => void handleCreateSlide()}
+              onPickMedia={() => void handlePickSlideMedia()}
+              onMediaFile={handleSlideMediaFile}
+              onRemoveMedia={handleRemoveSlideMedia}
               titleInputRef={slideTitleInputRef}
             />
 

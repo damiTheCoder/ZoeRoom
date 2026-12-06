@@ -1,27 +1,46 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Slide, SlideDraft } from "@/data/media";
+import type { Slide, SlideDraft, SlideMedia, SlideMediaType } from "@/data/media";
 
 const STORAGE_KEY = "zoe:slides";
 
 const errorMessage = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
-const isSlide = (value: unknown): value is Slide => {
-  if (!value || typeof value !== "object") return false;
+const mediaTypeOf = (value: unknown): SlideMediaType =>
+  value === "image" || value === "video" ? value : "";
+
+const normalizeSlide = (value: unknown): Slide | null => {
+  if (!value || typeof value !== "object") return null;
   const slide = value as Partial<Slide>;
-  return (
-    typeof slide.id === "number" &&
-    typeof slide.title === "string" &&
-    typeof slide.content === "string" &&
-    typeof slide.backgroundColor === "string"
-  );
+  if (
+    typeof slide.id !== "number" ||
+    typeof slide.title !== "string" ||
+    typeof slide.content !== "string" ||
+    typeof slide.backgroundColor !== "string"
+  ) {
+    return null;
+  }
+
+  return {
+    id: slide.id,
+    title: slide.title,
+    content: slide.content,
+    backgroundColor: slide.backgroundColor,
+    mediaPath: typeof slide.mediaPath === "string" ? slide.mediaPath : "",
+    mediaType: mediaTypeOf(slide.mediaType),
+    mediaName: typeof slide.mediaName === "string" ? slide.mediaName : "",
+  };
 };
 
 const readLocalSlides = (): Slide[] => {
   try {
     const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
-    return Array.isArray(parsed) ? parsed.filter(isSlide) : [];
+    return Array.isArray(parsed)
+      ? parsed
+          .map(normalizeSlide)
+          .filter((slide): slide is Slide => slide !== null)
+      : [];
   } catch {
     return [];
   }
@@ -78,6 +97,9 @@ export function useSlides() {
       title: draft.title,
       content: draft.content,
       backgroundColor: draft.backgroundColor,
+      mediaPath: draft.mediaPath,
+      mediaType: draft.mediaType,
+      mediaName: draft.mediaName,
     }).catch((reason) => {
       setError(errorMessage(reason));
       throw reason;
@@ -105,6 +127,9 @@ export function useSlides() {
         title: draft.title,
         content: draft.content,
         backgroundColor: draft.backgroundColor,
+        mediaPath: draft.mediaPath,
+        mediaType: draft.mediaType,
+        mediaName: draft.mediaName,
       }).catch((reason) => {
         setError(errorMessage(reason));
         throw reason;
@@ -137,6 +162,33 @@ export function useSlides() {
     setError(null);
   }, []);
 
+  const importMedia = useCallback(
+    async (sourcePath: string): Promise<SlideMedia> => {
+      if (!isTauri()) {
+        throw new Error("Media import is available in the desktop app.");
+      }
+
+      const media = await invoke<SlideMedia>("import_slide_media", {
+        sourcePath,
+      }).catch((reason) => {
+        setError(errorMessage(reason));
+        throw reason;
+      });
+      setError(null);
+      return media;
+    },
+    [],
+  );
+
+  const deleteMedia = useCallback(async (path: string): Promise<void> => {
+    if (!isTauri() || !path) return;
+
+    await invoke("delete_slide_media", { path }).catch((reason) => {
+      setError(errorMessage(reason));
+      throw reason;
+    });
+  }, []);
+
   return {
     slides,
     setSlides,
@@ -146,5 +198,7 @@ export function useSlides() {
     createSlide,
     updateSlide,
     deleteSlide,
+    importMedia,
+    deleteMedia,
   };
 }

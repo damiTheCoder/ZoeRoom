@@ -16,6 +16,7 @@
     "core:window:allow-is-fullscreen",
     "core:window:allow-get-all-windows",
     "opener:default",
+    "dialog:default",
     "sql:default"
   ]
 }

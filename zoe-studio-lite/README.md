@@ -712,11 +712,18 @@ Septuagint, Tanakh-only, or New-Testament-only).
 ## Phase 22 — Slides and Songs
 
 - **Slides** stores custom announcements in `studio.db` with `id`, `title`,
-  `content`, and `background_color`.
+  `content`, `background_color`, plus imported `media_path`, `media_type`, and
+  `media_name`.
   - The left pane lists saved slides; the right pane edits the title, body,
-    and background color.
-  - A live 16:9 preview updates as you type.
+    background color, and imported media.
+  - **Add image or video** opens the native file picker and copies the chosen
+    file into the app's `media` folder. PNG, JPG, WEBP, GIF, BMP, MP4, MOV, M4V,
+    and WEBM are supported.
+  - Images and videos are streamed through Tauri's asset protocol, so large
+    files are not base64-encoded into the WebView. Videos loop muted.
+  - A live 16:9 preview updates as you type and shows the imported media.
   - **Present** or **Space** sends the slide to the Live Display and projector.
+    Leave the title and body empty to present a design or video on its own.
 - **Songs** stores `id`, `title`, `author`, and multiline `lyrics` in the same
   studio database.
   - The left pane has a search field and song list; the right pane edits the

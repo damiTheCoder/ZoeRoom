@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -131,6 +131,17 @@ struct Slide {
     title: String,
     content: String,
     background_color: String,
+    media_path: String,
+    media_type: String,
+    media_name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SlideMedia {
+    path: String,
+    media_type: String,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -1030,6 +1041,39 @@ fn studio_db_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(config_dir.join("studio.db"))
 }
 
+fn studio_media_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("Could not resolve app config directory: {error}"))?;
+
+    let media_dir = config_dir.join("media");
+    std::fs::create_dir_all(&media_dir)
+        .map_err(|error| format!("Could not create the media directory: {error}"))?;
+
+    Ok(media_dir)
+}
+
+fn safe_media_stem(input: &str) -> String {
+    let mut stem = String::new();
+    for character in input.chars().take(48) {
+        if character.is_ascii_alphanumeric() {
+            stem.push(character.to_ascii_lowercase());
+        } else if character == '-' || character == '_' {
+            stem.push(character);
+        } else if character.is_whitespace() {
+            stem.push('-');
+        }
+    }
+
+    let stem = stem.trim_matches('-').to_string();
+    if stem.is_empty() {
+        "media".to_string()
+    } else {
+        stem
+    }
+}
+
 async fn connect_studio_db(app: &tauri::AppHandle) -> Result<SqliteConnection, String> {
     let path = studio_db_path(app)?;
     let options = SqliteConnectOptions::new()
@@ -1051,12 +1095,51 @@ async fn ensure_studio_tables(conn: &mut SqliteConnection) -> Result<(), String>
             id INTEGER PRIMARY KEY,
             title TEXT NOT NULL DEFAULT '',
             content TEXT NOT NULL DEFAULT '',
-            background_color TEXT NOT NULL DEFAULT '#101014'
+            background_color TEXT NOT NULL DEFAULT '#101014',
+            media_path TEXT NOT NULL DEFAULT '',
+            media_type TEXT NOT NULL DEFAULT '',
+            media_name TEXT NOT NULL DEFAULT ''
         )",
     )
     .execute(&mut *conn)
     .await
     .map_err(|error| format!("Could not create the slides table: {error}"))?;
+
+    // Existing Phase 22 studios have a slides table without media columns.
+    let columns = sqlx::query("PRAGMA table_info(slides)")
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|error| format!("Could not inspect the slides table: {error}"))?;
+    let has_column = |name: &str| {
+        columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == name)
+    };
+
+    if !has_column("media_path") {
+        sqlx::query(
+            "ALTER TABLE slides ADD COLUMN media_path TEXT NOT NULL DEFAULT ''",
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| format!("Could not add slides.media_path: {error}"))?;
+    }
+    if !has_column("media_type") {
+        sqlx::query(
+            "ALTER TABLE slides ADD COLUMN media_type TEXT NOT NULL DEFAULT ''",
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| format!("Could not add slides.media_type: {error}"))?;
+    }
+    if !has_column("media_name") {
+        sqlx::query(
+            "ALTER TABLE slides ADD COLUMN media_name TEXT NOT NULL DEFAULT ''",
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| format!("Could not add slides.media_name: {error}"))?;
+    }
 
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS songs (
@@ -1078,7 +1161,8 @@ async fn get_all_slides(app: tauri::AppHandle) -> Result<Vec<Slide>, String> {
     let mut conn = connect_studio_db(&app).await?;
 
     let rows = sqlx::query(
-        "SELECT id, title, content, background_color
+        "SELECT id, title, content, background_color,
+                media_path, media_type, media_name
            FROM slides
           ORDER BY id DESC",
     )
@@ -1093,6 +1177,9 @@ async fn get_all_slides(app: tauri::AppHandle) -> Result<Vec<Slide>, String> {
             title: row.get::<String, _>("title"),
             content: row.get::<String, _>("content"),
             background_color: row.get::<String, _>("background_color"),
+            media_path: row.get::<String, _>("media_path"),
+            media_type: row.get::<String, _>("media_type"),
+            media_name: row.get::<String, _>("media_name"),
         })
         .collect())
 }
@@ -1103,16 +1190,23 @@ async fn create_slide(
     title: String,
     content: String,
     background_color: String,
+    media_path: String,
+    media_type: String,
+    media_name: String,
 ) -> Result<Slide, String> {
     let mut conn = connect_studio_db(&app).await?;
 
     sqlx::query(
-        "INSERT INTO slides (title, content, background_color)
-         VALUES (?1, ?2, ?3)",
+        "INSERT INTO slides
+            (title, content, background_color, media_path, media_type, media_name)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )
     .bind(&title)
     .bind(&content)
     .bind(&background_color)
+    .bind(&media_path)
+    .bind(&media_type)
+    .bind(&media_name)
     .execute(&mut conn)
     .await
     .map_err(|error| format!("Could not create slide: {error}"))?;
@@ -1127,6 +1221,9 @@ async fn create_slide(
         title,
         content,
         background_color,
+        media_path,
+        media_type,
+        media_name,
     })
 }
 
@@ -1137,17 +1234,28 @@ async fn update_slide(
     title: String,
     content: String,
     background_color: String,
+    media_path: String,
+    media_type: String,
+    media_name: String,
 ) -> Result<(), String> {
     let mut conn = connect_studio_db(&app).await?;
 
     let result = sqlx::query(
         "UPDATE slides
-            SET title = ?1, content = ?2, background_color = ?3
-          WHERE id = ?4",
+            SET title = ?1,
+                content = ?2,
+                background_color = ?3,
+                media_path = ?4,
+                media_type = ?5,
+                media_name = ?6
+          WHERE id = ?7",
     )
     .bind(&title)
     .bind(&content)
     .bind(&background_color)
+    .bind(&media_path)
+    .bind(&media_type)
+    .bind(&media_name)
     .bind(id)
     .execute(&mut conn)
     .await
@@ -1172,6 +1280,101 @@ async fn delete_slide(app: tauri::AppHandle, id: i64) -> Result<(), String> {
 
     if result.rows_affected() == 0 {
         return Err(format!("Slide {id} was not found"));
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+fn copy_slide_media(source: &PathBuf, media_dir: &PathBuf) -> Result<SlideMedia, String> {
+    if !source.is_file() {
+        return Err("Choose an existing image or video file.".to_string());
+    }
+
+    let extension = source
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let media_type = match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" => "image",
+        "mp4" | "mov" | "m4v" | "webm" => "video",
+        _ => {
+            return Err(
+                "Supported media: PNG, JPG, WEBP, GIF, BMP, MP4, MOV, M4V, WEBM."
+                    .to_string(),
+            )
+        }
+    };
+
+    let media_name = source
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("Imported media")
+        .to_string();
+    let stem = safe_media_stem(
+        source
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("media"),
+    );
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let destination = media_dir.join(format!("{stamp}-{stem}.{extension}"));
+
+    std::fs::copy(source, &destination)
+        .map_err(|error| format!("Could not copy media: {error}"))?;
+
+    Ok(SlideMedia {
+        path: destination.to_string_lossy().into_owned(),
+        media_type: media_type.to_string(),
+        name: media_name,
+    })
+}
+
+#[tauri::command]
+async fn import_slide_media(
+    app: tauri::AppHandle,
+    source_path: String,
+) -> Result<SlideMedia, String> {
+    let media_dir = studio_media_dir(&app)?;
+    let source = PathBuf::from(&source_path);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        copy_slide_media(&source, &media_dir)
+    })
+    .await
+    .map_err(|error| format!("Could not import media: {error}"))?
+}
+
+#[tauri::command]
+async fn delete_slide_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Ok(());
+    }
+
+    let media_dir = studio_media_dir(&app)?;
+    let canonical_dir = std::fs::canonicalize(&media_dir)
+        .map_err(|error| format!("Could not resolve the media directory: {error}"))?;
+
+    let candidate = match std::fs::canonicalize(&path) {
+        Ok(path) => path,
+        // The file may already have been removed; treat it as success.
+        Err(_) => return Ok(()),
+    };
+
+    if !candidate.starts_with(&canonical_dir) {
+        return Err(
+            "Refusing to delete a file outside the slide media folder.".to_string(),
+        );
+    }
+
+    if candidate.is_file() {
+        std::fs::remove_file(&candidate)
+            .map_err(|error| format!("Could not remove slide media: {error}"))?;
     }
 
     Ok(())
@@ -1430,6 +1633,7 @@ fn prepare_bible_database(app: tauri::AppHandle) -> Result<String, String> {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_sql::Builder::default().build())
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
@@ -1440,6 +1644,8 @@ pub fn run() {
             create_slide,
             update_slide,
             delete_slide,
+            import_slide_media,
+            delete_slide_media,
             get_all_songs,
             create_song,
             update_song,
@@ -1784,7 +1990,7 @@ mod compact_search_tests {
 
 #[cfg(test)]
 mod studio_db_tests {
-    use super::ensure_studio_tables;
+    use super::{copy_slide_media, ensure_studio_tables, safe_media_stem};
     use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
     use sqlx::{Connection, Row};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1931,5 +2137,117 @@ mod studio_db_tests {
             let _ = conn.close().await;
             let _ = std::fs::remove_file(path);
         });
+    }
+
+    #[test]
+    fn adds_media_columns_to_existing_slides_table() {
+        tauri::async_runtime::block_on(async {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "zoe-studio-migrate-{}-{stamp}.db",
+                std::process::id()
+            ));
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            let mut conn = SqliteConnection::connect_with(&options)
+                .await
+                .expect("open temp db");
+
+            sqlx::query(
+                "CREATE TABLE slides (
+                    id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL DEFAULT '',
+                    background_color TEXT NOT NULL DEFAULT '#101014'
+                )",
+            )
+            .execute(&mut conn)
+            .await
+            .expect("create old slides table");
+            sqlx::query(
+                "INSERT INTO slides (title, content, background_color)
+                 VALUES ('Existing slide', 'Body', '#111f21')",
+            )
+            .execute(&mut conn)
+            .await
+            .expect("insert old slide");
+
+            ensure_studio_tables(&mut conn)
+                .await
+                .expect("migrate tables");
+
+            let columns = sqlx::query("PRAGMA table_info(slides)")
+                .fetch_all(&mut conn)
+                .await
+                .expect("read columns");
+            let names: Vec<String> = columns
+                .iter()
+                .map(|row| row.get::<String, _>("name"))
+                .collect();
+            assert!(names.contains(&"media_path".to_string()));
+            assert!(names.contains(&"media_type".to_string()));
+            assert!(names.contains(&"media_name".to_string()));
+
+            let row = sqlx::query(
+                "SELECT title, media_path, media_type, media_name
+                   FROM slides LIMIT 1",
+            )
+            .fetch_one(&mut conn)
+            .await
+            .expect("read migrated slide");
+            assert_eq!(row.get::<String, _>("title"), "Existing slide");
+            assert_eq!(row.get::<String, _>("media_path"), "");
+            assert_eq!(row.get::<String, _>("media_type"), "");
+            assert_eq!(row.get::<String, _>("media_name"), "");
+
+            let _ = conn.close().await;
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
+    fn sanitizes_media_stems() {
+        assert_eq!(
+            safe_media_stem("Smooth Editorial Ad 16-9"),
+            "smooth-editorial-ad-16-9"
+        );
+        assert_eq!(safe_media_stem("  !!!  "), "media");
+        assert_eq!(safe_media_stem("logo_2"), "logo_2");
+    }
+
+    #[test]
+    fn copies_supported_media_and_rejects_unknown_extensions() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "zoe-media-{}-{stamp}",
+            std::process::id()
+        ));
+        let media_dir = root.join("media");
+        std::fs::create_dir_all(&media_dir).expect("create media dir");
+
+        let source = root.join("My Church Slide.PNG");
+        std::fs::write(&source, b"fake png bytes").expect("write image");
+
+        let media = copy_slide_media(&source, &media_dir).expect("copy image");
+        assert_eq!(media.media_type, "image");
+        assert_eq!(media.name, "My Church Slide.PNG");
+        assert!(std::path::Path::new(&media.path).is_file());
+        assert_eq!(
+            std::fs::read(&media.path).expect("read copy"),
+            b"fake png bytes"
+        );
+
+        let unsupported = root.join("notes.txt");
+        std::fs::write(&unsupported, b"text").expect("write text");
+        assert!(copy_slide_media(&unsupported, &media_dir).is_err());
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

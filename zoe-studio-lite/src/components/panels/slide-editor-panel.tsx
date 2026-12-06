@@ -1,10 +1,21 @@
+import { useRef } from "react";
 import type { RefObject } from "react";
-import { Eye, Layers, Play, PenLine, Plus } from "lucide-react";
+import { isTauri } from "@tauri-apps/api/core";
+import {
+  Eye,
+  ImagePlus,
+  Layers,
+  Play,
+  PenLine,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Panel, PanelHeader } from "@/components/studio-panel";
+import { SlideMedia } from "@/components/slide-media";
 import {
   DEFAULT_SLIDE_BACKGROUND,
   readableTextColor,
@@ -18,6 +29,9 @@ type SlideEditorPanelProps = {
   onChange: (patch: Partial<SlideDraft>) => void;
   onPresent: () => void;
   onCreate: () => void;
+  onPickMedia: () => void;
+  onMediaFile: (file: File) => void;
+  onRemoveMedia: () => void;
   titleInputRef?: RefObject<HTMLInputElement | null>;
   className?: string;
 };
@@ -31,9 +45,14 @@ export function SlideEditorPanel({
   onChange,
   onPresent,
   onCreate,
+  onPickMedia,
+  onMediaFile,
+  onRemoveMedia,
   titleInputRef,
   className,
 }: SlideEditorPanelProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   if (!draft) {
     return (
       <Panel className={cn("flex flex-col", className)}>
@@ -62,7 +81,14 @@ export function SlideEditorPanel({
     );
   }
 
-  const foreground = readableTextColor(draft.backgroundColor);
+  const hasMedia = Boolean(draft.mediaPath && draft.mediaType);
+  const hasText = Boolean(draft.title.trim() || draft.content.trim());
+  const foreground =
+    hasMedia && hasText ? "#ffffff" : readableTextColor(draft.backgroundColor);
+  const chooseMedia = () => {
+    if (isTauri()) onPickMedia();
+    else fileInputRef.current?.click();
+  };
 
   return (
     <Panel className={cn("flex flex-col", className)}>
@@ -162,6 +188,67 @@ export function SlideEditorPanel({
               </span>
             </div>
           </div>
+
+          <div className="grid gap-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">
+              Image / video
+            </span>
+            {draft.mediaPath ? (
+              <div className="flex items-center gap-2 rounded-lg bg-[#0f0f11] p-2 shadow-[inset_0_0_0_1px_#2a2a2f]">
+                <div className="relative flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-black">
+                  <SlideMedia
+                    path={draft.mediaPath}
+                    type={draft.mediaType}
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12px] font-medium text-zinc-300">
+                    {draft.mediaName || "Imported media"}
+                  </div>
+                  <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-600">
+                    {draft.mediaType === "video" ? "Video" : "Image"}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onRemoveMedia}
+                  title="Remove media"
+                  className="flex size-7 shrink-0 items-center justify-center rounded text-zinc-600 transition-colors hover:bg-red-500/10 hover:text-red-400"
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={chooseMedia}
+                className="gap-1.5 border-[#2b2b2f] bg-transparent text-zinc-300 hover:bg-white/[0.05] hover:text-white"
+              >
+                <ImagePlus className="size-3.5" />
+                {draft.mediaPath ? "Replace image / video" : "Add image or video"}
+              </Button>
+              <span className="text-[11px] leading-relaxed text-zinc-600">
+                PNG, JPG, WEBP, GIF, BMP, MP4, MOV, M4V, WEBM
+              </span>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,video/*"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) onMediaFile(file);
+                event.target.value = "";
+              }}
+            />
+          </div>
         </div>
 
         <div className="px-3.5 pb-3.5">
@@ -173,21 +260,37 @@ export function SlideEditorPanel({
             className="relative flex aspect-video w-full flex-col items-center justify-center overflow-hidden rounded-lg px-6 text-center shadow-[0_18px_45px_-26px_rgba(0,0,0,0.9)]"
             style={{ backgroundColor: draft.backgroundColor }}
           >
-            <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_120%,rgba(255,255,255,0.16),transparent_60%)]" />
-            <p
-              className="relative line-clamp-2 text-[clamp(1.15rem,2.4vw,2rem)] font-bold leading-[1.1] tracking-[-0.025em] [text-wrap:balance]"
-              style={{ color: foreground }}
-            >
-              {slideDisplayTitle(draft.title)}
-            </p>
-            {draft.content.trim() ? (
-              <p
-                className="relative mt-2 line-clamp-4 whitespace-pre-wrap text-[clamp(0.72rem,1.25vw,1rem)] font-medium leading-[1.45] opacity-90 [text-wrap:balance]"
-                style={{ color: foreground }}
-              >
-                {draft.content}
-              </p>
+            {hasMedia ? (
+              <SlideMedia
+                path={draft.mediaPath}
+                type={draft.mediaType}
+                className="absolute inset-0 h-full w-full object-contain"
+              />
             ) : null}
+            {hasMedia && hasText ? (
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/45" />
+            ) : null}
+            {!hasMedia ? (
+              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_120%,rgba(255,255,255,0.16),transparent_60%)]" />
+            ) : null}
+            {hasMedia && !hasText ? null : (
+              <>
+                <p
+                  className="relative line-clamp-2 text-[clamp(1.15rem,2.4vw,2rem)] font-bold leading-[1.1] tracking-[-0.025em] [text-wrap:balance]"
+                  style={{ color: foreground }}
+                >
+                  {slideDisplayTitle(draft.title)}
+                </p>
+                {draft.content.trim() ? (
+                  <p
+                    className="relative mt-2 line-clamp-4 whitespace-pre-wrap text-[clamp(0.72rem,1.25vw,1rem)] font-medium leading-[1.45] opacity-90 [text-wrap:balance]"
+                    style={{ color: foreground }}
+                  >
+                    {draft.content}
+                  </p>
+                ) : null}
+              </>
+            )}
           </div>
         </div>
       </div>

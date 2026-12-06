@@ -1,10 +1,11 @@
-import { Layers, Loader2, Plus, Trash2 } from "lucide-react";
+import { Layers, Loader2, Plus, Trash2, Video } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Panel } from "@/components/studio-panel";
 import { slideDisplayTitle, type Slide } from "@/data/media";
+import { mediaUrl } from "@/lib/projector";
 
 type SlidesListPanelProps = {
   slides: Slide[];
@@ -101,9 +102,20 @@ export function SlidesListPanel({
                       className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
                     >
                       <span
-                        className="mt-0.5 size-8 shrink-0 rounded-md shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]"
+                        className="relative mt-0.5 flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-md shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]"
                         style={{ backgroundColor: slide.backgroundColor }}
-                      />
+                      >
+                        {slide.mediaType === "image" && slide.mediaPath ? (
+                          <img
+                            src={mediaUrl(slide.mediaPath)}
+                            alt=""
+                            className="h-full w-full object-cover"
+                            draggable={false}
+                          />
+                        ) : slide.mediaType === "video" && slide.mediaPath ? (
+                          <Video className="size-3.5 text-zinc-200" />
+                        ) : null}
+                      </span>
                       <span className="min-w-0 flex-1">
                         <span
                           className={cn(
@@ -114,7 +126,9 @@ export function SlidesListPanel({
                           {slideDisplayTitle(slide.title)}
                         </span>
                         <span className="mt-0.5 block truncate text-[11px] leading-relaxed text-zinc-600">
-                          {slide.content.trim() || "No body text"}
+                          {slide.content.trim() ||
+                            slide.mediaName ||
+                            "No body text"}
                         </span>
                       </span>
                     </button>

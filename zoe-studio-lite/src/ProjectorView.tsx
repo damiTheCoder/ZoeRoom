@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import logo from "@/assets/zoe-room-logo.png";
+import { SlideMedia } from "@/components/slide-media";
 import { readableTextColor } from "@/data/media";
 import {
   notifyProjectorReady,
@@ -54,40 +55,63 @@ function SlideProjection({
 }: {
   payload: Extract<ProjectorPayload, { type: "SLIDE" }>;
 }) {
-  const foreground = readableTextColor(payload.backgroundColor);
+  const hasMedia = Boolean(payload.mediaPath && payload.mediaType);
+  const hasText = Boolean(payload.title.trim() || payload.content.trim());
+  const foreground =
+    hasMedia && hasText
+      ? "#ffffff"
+      : readableTextColor(payload.backgroundColor);
 
   return (
     <div
       className="relative flex h-full w-full items-center justify-center overflow-hidden"
       style={{ backgroundColor: payload.backgroundColor }}
     >
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_115%,rgba(255,255,255,0.14),transparent_58%)]" />
-      <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-px opacity-40"
-        style={{
-          backgroundImage: `linear-gradient(to right, transparent, ${foreground}, transparent)`,
-        }}
-      />
+      {hasMedia ? (
+        <SlideMedia
+          path={payload.mediaPath ?? ""}
+          type={payload.mediaType ?? ""}
+          className="absolute inset-0 h-full w-full object-contain"
+        />
+      ) : null}
 
-      <div className="relative mx-auto flex max-w-[86vw] flex-col items-center px-[6vw] text-center">
-        {payload.title.trim() ? (
-          <h1
-            className="text-[clamp(2.5rem,6.5vw,7rem)] font-bold leading-[1.06] tracking-[-0.035em] [text-wrap:balance]"
-            style={{ color: foreground }}
-          >
-            {payload.title}
-          </h1>
-        ) : null}
+      {hasMedia && hasText ? (
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/45" />
+      ) : null}
 
-        {payload.content.trim() ? (
-          <p
-            className="mt-[clamp(1rem,3vh,2.8rem)] whitespace-pre-wrap text-[clamp(1.2rem,3vw,3.8rem)] font-medium leading-[1.35] [text-wrap:balance]"
-            style={{ color: foreground, opacity: 0.92 }}
-          >
-            {payload.content}
-          </p>
-        ) : null}
-      </div>
+      {!hasMedia ? (
+        <>
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_115%,rgba(255,255,255,0.14),transparent_58%)]" />
+          <div
+            className="pointer-events-none absolute inset-x-0 top-0 h-px opacity-40"
+            style={{
+              backgroundImage: `linear-gradient(to right, transparent, ${foreground}, transparent)`,
+            }}
+          />
+        </>
+      ) : null}
+
+      {hasText ? (
+        <div className="relative mx-auto flex max-w-[86vw] flex-col items-center px-[6vw] text-center">
+          {payload.title.trim() ? (
+            <h1
+              className="text-[clamp(2.5rem,6.5vw,7rem)] font-bold leading-[1.06] tracking-[-0.035em] [text-wrap:balance]"
+              style={{ color: foreground }}
+            >
+              {payload.title}
+            </h1>
+          ) : null}
+
+          {payload.content.trim() ? (
+            <p
+              className="mt-[clamp(1rem,3vh,2.8rem)] whitespace-pre-wrap text-[clamp(1.2rem,3vw,3.8rem)] font-medium leading-[1.35] [text-wrap:balance]"
+              style={{ color: foreground, opacity: 0.92 }}
+            >
+              {payload.content}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

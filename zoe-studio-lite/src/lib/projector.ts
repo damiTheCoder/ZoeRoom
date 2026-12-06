@@ -1,4 +1,4 @@
-import { isTauri } from "@tauri-apps/api/core";
+import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 
@@ -22,6 +22,9 @@ export type ProjectorSlide = {
   title: string;
   content: string;
   backgroundColor: string;
+  mediaPath?: string;
+  mediaType?: "image" | "video" | "";
+  mediaName?: string;
 };
 
 export type ProjectorSong = {
@@ -39,6 +42,13 @@ export type ProjectorState =
   | { kind: "content"; payload: ProjectorPayload }
   | { kind: "black" }
   | { kind: "clear" };
+
+/** Resolve a slide media path for use in an img/video src. */
+export const mediaUrl = (path?: string) => {
+  if (!path) return "";
+  if (/^(blob:|data:|https?:|asset:)/i.test(path)) return path;
+  return isTauri() ? convertFileSrc(path) : path;
+};
 
 let outboundChannel: BroadcastChannel | null = null;
 
