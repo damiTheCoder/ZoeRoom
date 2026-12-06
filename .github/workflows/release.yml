@@ -43,13 +43,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zoe-assets"
+          mkdir -p zoe-assets
           gh release download runtime-assets \
             --pattern "zoe-runtime-assets.tar.gz" \
-            --dir "$RUNNER_TEMP/zoe-assets" \
+            --dir zoe-assets \
             --clobber
           mkdir -p zoe-studio-lite/src-tauri/resources
-          tar -xzf "$RUNNER_TEMP/zoe-assets/zoe-runtime-assets.tar.gz" \
+          tar -xzf zoe-assets/zoe-runtime-assets.tar.gz \
             -C zoe-studio-lite/src-tauri/resources
 
       - name: Install Python dependencies
@@ -114,13 +114,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/zoe-assets"
+          mkdir -p zoe-assets
           gh release download runtime-assets \
             --pattern "zoe-runtime-assets.tar.gz" \
-            --dir "$RUNNER_TEMP/zoe-assets" \
+            --dir zoe-assets \
             --clobber
           mkdir -p zoe-studio-lite/src-tauri/resources
-          tar -xzf "$RUNNER_TEMP/zoe-assets/zoe-runtime-assets.tar.gz" \
+          tar -xzf zoe-assets/zoe-runtime-assets.tar.gz \
             -C zoe-studio-lite/src-tauri/resources
 
       - name: Install Python dependencies
