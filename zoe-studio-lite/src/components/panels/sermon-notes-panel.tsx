@@ -98,7 +98,7 @@ export function SermonNotesPanel({
               className="flex items-center gap-1.5 rounded px-1.5 py-1 text-[11px] font-medium uppercase tracking-[0.12em] text-zinc-600 transition-colors hover:bg-white/[0.04] hover:text-zinc-300 disabled:opacity-40"
             >
               <Trash2 className="size-3" />
-              Clear Notes
+              Clear
             </button>
           </>
         }
@@ -134,7 +134,7 @@ export function SermonNotesPanel({
             className="absolute right-3 top-3 flex items-center gap-1.5 rounded-md border border-emerald-500/30 bg-[#0d1a14] px-2.5 py-1.5 text-[11px] font-semibold text-emerald-300 shadow-lg"
           >
             <Check className="size-3" />
-            Copied!
+            Copied to clipboard!
           </div>
         ) : null}
       </div>

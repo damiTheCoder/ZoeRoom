@@ -1,8 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import { AudioLines, Mic, Square, Waves } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Panel, PanelHeader, StatusDot } from "@/components/studio-panel";
+import { useAudioLevel } from "@/hooks/useAudioVisualizer";
 
 type AudioCapturePanelProps = {
   transcribing: boolean;
@@ -11,126 +12,83 @@ type AudioCapturePanelProps = {
   className?: string;
 };
 
-function AudioVisualizer({ active }: { active: boolean }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+const BAR_COUNT = 44;
+
+function Visualizer({
+  active,
+  level,
+}: {
+  active: boolean;
+  level: number;
+}) {
+  const [phase, setPhase] = useState(0);
 
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const context = canvas.getContext("2d");
-    if (!context) return;
+    if (!active) {
+      setPhase(0);
+      return;
+    }
 
     let frame = 0;
-    let width = 0;
-    let height = 0;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-    const resize = () => {
-      const rect = canvas.getBoundingClientRect();
-      width = Math.max(1, Math.floor(rect.width));
-      height = Math.max(1, Math.floor(rect.height));
-      canvas.width = Math.floor(width * dpr);
-      canvas.height = Math.floor(height * dpr);
-      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const tick = (time: number) => {
+      setPhase(time / 1000);
+      frame = requestAnimationFrame(tick);
     };
-
-    const observer = new ResizeObserver(resize);
-    observer.observe(canvas);
-    resize();
-
-    const drawWave = (
-      time: number,
-      phase: number,
-      amplitude: number,
-      color: string,
-      lineWidth: number,
-    ) => {
-      context.beginPath();
-      for (let x = 0; x <= width; x += 2) {
-        const normalized = x / width;
-        const envelope = Math.sin(Math.PI * normalized) ** 1.4;
-        const y =
-          height / 2 +
-          Math.sin(normalized * Math.PI * (active ? 6.5 : 1.2) + phase + time) *
-            amplitude *
-            envelope +
-          Math.sin(normalized * Math.PI * (active ? 13 : 3) - phase * 0.7) *
-            amplitude *
-            envelope *
-            0.35;
-        if (x === 0) context.moveTo(x, y);
-        else context.lineTo(x, y);
-      }
-      context.strokeStyle = color;
-      context.lineWidth = lineWidth;
-      context.shadowBlur = active ? 18 : 6;
-      context.shadowColor = color;
-      context.stroke();
-      context.shadowBlur = 0;
-    };
-
-    const render = (now: number) => {
-      const time = now / 1000;
-      context.clearRect(0, 0, width, height);
-
-      const glow = context.createRadialGradient(
-        width / 2,
-        height / 2,
-        0,
-        width / 2,
-        height / 2,
-        Math.max(width, height) * 0.7,
-      );
-      glow.addColorStop(
-        0,
-        active ? "rgba(16,185,129,0.12)" : "rgba(16,185,129,0.035)",
-      );
-      glow.addColorStop(1, "rgba(16,185,129,0)");
-      context.fillStyle = glow;
-      context.fillRect(0, 0, width, height);
-
-      context.save();
-      context.globalCompositeOperation = "lighter";
-      const base = height * (active ? 0.16 : 0.035);
-      drawWave(
-        time,
-        0,
-        base,
-        active ? "rgba(52,211,153,0.9)" : "rgba(52,211,153,0.32)",
-        active ? 2 : 1.2,
-      );
-      drawWave(
-        time * 1.25,
-        1.4,
-        base * 0.62,
-        active ? "rgba(16,185,129,0.62)" : "rgba(16,185,129,0.18)",
-        1.4,
-      );
-      drawWave(
-        time * 0.8,
-        2.6,
-        base * 0.36,
-        active ? "rgba(110,231,183,0.48)" : "rgba(110,231,183,0.12)",
-        1,
-      );
-      context.restore();
-
-      frame = requestAnimationFrame(render);
-    };
-
-    frame = requestAnimationFrame(render);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
   }, [active]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      aria-hidden="true"
-      className="absolute inset-0 size-full"
-    />
+    <div className="relative flex h-full min-h-[140px] w-full flex-col overflow-hidden rounded-3xl border border-white/[0.045] bg-[#141416]">
+      <div
+        className={cn(
+          "pointer-events-none absolute left-1/2 top-1/2 h-44 w-[75%] -translate-x-1/2 -translate-y-1/2 rounded-full blur-3xl transition-opacity duration-700",
+          active ? "bg-white/[0.055]" : "bg-white/[0.015]",
+        )}
+      />
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between px-4 pt-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-600">
+        <span className="flex items-center gap-1.5">
+          <Waves className="size-3 text-zinc-500" />
+          Live signal
+        </span>
+        <span>{active ? "Input active" : "Input idle"}</span>
+      </div>
+
+      <div className="relative flex min-h-0 flex-1 items-center justify-center px-6 pb-2 pt-8">
+        <div className="flex h-[118px] w-full items-center justify-center gap-[3px]">
+          {Array.from({ length: BAR_COUNT }).map((_, index) => {
+            const position = (index + 0.5) / BAR_COUNT;
+            const envelope = Math.sin(Math.PI * position) ** 0.65;
+            const motion =
+              Math.abs(Math.sin(phase * 2.7 + index * 0.48)) * 0.62 +
+              Math.abs(Math.sin(phase * 1.35 + index * 0.21)) * 0.38;
+            const energy = active ? Math.min(1, level * 3.4) : 0;
+            const amplitude = active ? 0.36 + energy * 0.64 : 0.035;
+            const height = 4 + amplitude * envelope * motion * 104;
+
+            return (
+              <span
+                key={index}
+                className={cn(
+                  "block w-[3px] shrink-0 rounded-full transition-[height,opacity] duration-100 ease-out",
+                  active
+                    ? "bg-gradient-to-t from-white/25 via-white/75 to-white shadow-[0_0_10px_rgba(255,255,255,0.16)]"
+                    : "bg-white/15",
+                )}
+                style={{
+                  height: `${Math.max(3, height)}px`,
+                  opacity: active ? 0.55 + envelope * 0.45 : 0.32,
+                }}
+              />
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center pb-2 text-[9px] font-semibold uppercase tracking-[0.2em] text-zinc-700">
+        {active ? `${Math.round(Math.min(1, level) * 100)}% input` : "Standby"}
+      </div>
+    </div>
   );
 }
 
@@ -140,6 +98,8 @@ export function AudioCapturePanel({
   onToggleTranscribing,
   className,
 }: AudioCapturePanelProps) {
+  const level = useAudioLevel(transcribing);
+
   return (
     <Panel className={cn("flex flex-col", className)}>
       <PanelHeader
@@ -154,31 +114,26 @@ export function AudioCapturePanel({
                 : "border-zinc-700/60 bg-zinc-800/30 text-zinc-500",
             )}
           >
-            <StatusDot className={transcribing ? "text-emerald-400" : "text-zinc-600"} pulse={transcribing} />
+            <StatusDot
+              className={transcribing ? "text-emerald-400" : "text-zinc-600"}
+              pulse={transcribing}
+            />
             {transcribing ? "Listening" : "Standby"}
           </span>
         }
       />
 
-      <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_170px]">
-        <div className="relative min-h-0 overflow-hidden border-b border-[#27272a] bg-[#0f0f11]">
-          <AudioVisualizer active={transcribing} />
-          <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between px-4 pt-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-600">
-            <span className="flex items-center gap-1.5">
-              <Waves className="size-3 text-emerald-500/70" />
-              Live signal
-            </span>
-            <span>{transcribing ? "Input active" : "Input idle"}</span>
-          </div>
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#0f0f11] to-transparent" />
+      <div className="flex min-h-0 flex-1 flex-col gap-4 p-3">
+        <div className="min-h-0 flex-1">
+          <Visualizer active={transcribing} level={level} />
         </div>
 
-        <div className="flex flex-col items-center justify-center gap-3 px-5">
+        <div className="flex shrink-0 flex-col items-center justify-center gap-3 rounded-3xl border border-white/[0.045] bg-[#141416] p-4">
           <Button
             type="button"
             onClick={onToggleTranscribing}
             className={cn(
-              "h-12 w-full max-w-[270px] gap-2 rounded-full text-[14px] font-semibold transition-all",
+              "h-12 w-full gap-2 rounded-full text-[14px] font-semibold transition-all",
               transcribing
                 ? "border border-red-500/40 bg-red-500/15 text-red-300 shadow-[0_0_28px_-12px_rgba(239,68,68,0.8)] hover:bg-red-500/25"
                 : "bg-emerald-500 text-emerald-950 shadow-[0_0_30px_-8px_rgba(16,185,129,0.85)] hover:bg-emerald-400",
@@ -189,10 +144,10 @@ export function AudioCapturePanel({
             ) : (
               <Mic className="size-4" strokeWidth={2.2} />
             )}
-            {transcribing ? "Stop transcribing" : "Start transcribing"}
+            {transcribing ? "Stop Transcribing" : "Start Transcribing"}
           </Button>
 
-          <div className="flex w-full max-w-[320px] items-center justify-between px-1 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-600">
+          <div className="flex w-full items-center justify-between px-1 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-600">
             <span className="flex items-center gap-1.5">
               <StatusDot
                 className={connected ? "text-emerald-500" : "text-zinc-600"}

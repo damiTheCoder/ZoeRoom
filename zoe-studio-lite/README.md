@@ -661,10 +661,11 @@ Septuagint, Tanakh-only, or New-Testament-only).
 ## Phase 20 — Audio Capture and Sermon Notes
 
 - The former Live Transcript pane is now **Audio Capture**:
-  - the top half is a green canvas waveform that glows and moves while the
-    microphone is active;
-  - the bottom half has one large Start/Stop button, green on standby and red
-    while recording.
+  - the top is a dark rounded console with centered white frequency bars that
+    read real microphone amplitude through the Web Audio API;
+  - the bars pulse while listening and settle flat/dim while stopped;
+  - the bottom is a separate rounded control card with a full-width pill
+    button, green on standby and red while recording.
   - Continuous transcript text is no longer rendered.
 - The former Recent Detections pane is now **Sermon Notes**:
   - the engine accumulates every finalized transcript segment for the session;
