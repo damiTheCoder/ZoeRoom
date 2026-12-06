@@ -132,7 +132,8 @@ export function AudioCapturePanel({
 }: AudioCapturePanelProps) {
   const level = useAudioLevel(recording);
   const controlsDisabled = transcribing || recordingStarting;
-  const transcribeDisabled = !hasRecording || recording || transcribing;
+  const transcribeDisabled =
+    !hasRecording || recording || recordingStarting || transcribing;
 
   const statusText = transcribing
     ? "Transcribing saved audio..."
