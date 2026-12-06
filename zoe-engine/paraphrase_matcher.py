@@ -6,8 +6,9 @@ the problem: a pastor may quote scripture without saying where it is from
 5-7 word phrase that appears verbatim in the selected Bible translation.
 
 The source ``bible.db`` is large, so the index is built in memory for just the
-selected translation (about 31k verses, roughly 0.3 s) and queried with FTS5.
-The database itself is never modified.
+selected translation (about 31k verses, roughly 1.2 s) and queried with FTS5.
+The database itself is never modified; the same build also stores a verse-text
+map so detections can include the full verse without a second SQLite query.
 """
 
 from __future__ import annotations
@@ -86,6 +87,7 @@ class ParaphraseMatcher:
         self._conn: Optional[sqlite3.Connection] = None
         self._ready = False
         self._verse_count = 0
+        self._verses: Dict[tuple, str] = {}
         self._rebuild()
 
     # -- configuration / status ---------------------------------------------
@@ -122,6 +124,7 @@ class ParaphraseMatcher:
         with self._lock:
             self._ready = False
             self._verse_count = 0
+            self._verses = {}
             if self._conn is not None:
                 try:
                     self._conn.close()
@@ -163,19 +166,38 @@ class ParaphraseMatcher:
                 conn = sqlite3.connect(":memory:", check_same_thread=False)
                 conn.execute(
                     "CREATE VIRTUAL TABLE verses_fts USING fts5("
-                    "book UNINDEXED, chapter UNINDEXED, verse UNINDEXED, text)"
+                    "text, translation UNINDEXED, book UNINDEXED, "
+                    "chapter UNINDEXED, verse UNINDEXED)"
                 )
+                fts_rows = [
+                    (text, self._translation, book, int(chapter), int(verse))
+                    for book, chapter, verse, text in rows
+                ]
                 conn.executemany(
-                    "INSERT INTO verses_fts(book, chapter, verse, text) "
-                    "VALUES(?, ?, ?, ?)",
-                    rows,
+                    "INSERT INTO verses_fts("
+                    "text, translation, book, chapter, verse) "
+                    "VALUES(?, ?, ?, ?, ?)",
+                    fts_rows,
                 )
                 conn.commit()
+                # Warm the FTS5 segment reader once. The first query otherwise
+                # pays a one-off page/schema cost that can exceed the <50 ms
+                # detection target on a cold or busy machine.
+                conn.execute(
+                    "SELECT rowid FROM verses_fts "
+                    "WHERE verses_fts MATCH ? AND translation = ? LIMIT 1",
+                    ("the", self._translation),
+                ).fetchone()
+                verses = {
+                    (book, int(chapter), int(verse)): text
+                    for book, chapter, verse, text in rows
+                }
             except sqlite3.Error as exc:
                 LOGGER.warning("Could not build paraphrase index: %s", exc)
                 return
 
             self._conn = conn
+            self._verses = verses
             self._verse_count = len(rows)
             self._ready = True
             LOGGER.info(
@@ -184,6 +206,21 @@ class ParaphraseMatcher:
                 self._verse_count,
                 time.monotonic() - started,
             )
+
+    # -- verse lookup --------------------------------------------------------
+
+    def verse_text(
+        self, book: str, chapter: int, verse: int
+    ) -> Optional[str]:
+        """Return the indexed text for one verse without touching SQLite again.
+
+        The dictionary is filled while the FTS index is built, so direct
+        detections can include the full verse in the same WebSocket payload.
+        """
+        with self._lock:
+            if not self._ready:
+                return None
+            return self._verses.get((book, int(chapter), int(verse)))
 
     # -- search --------------------------------------------------------------
 
@@ -212,8 +249,9 @@ class ParaphraseMatcher:
                 try:
                     row = self._conn.execute(
                         "SELECT book, chapter, verse, text FROM verses_fts "
-                        "WHERE text MATCH ? ORDER BY rank LIMIT 1",
-                        (query,),
+                        "WHERE verses_fts MATCH ? AND translation = ? "
+                        "ORDER BY rank LIMIT 1",
+                        (query, self._translation),
                     ).fetchone()
                 except sqlite3.Error as exc:
                     LOGGER.debug("FTS query failed for %r: %s", query, exc)

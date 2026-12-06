@@ -2,6 +2,8 @@
 
 **Goal:** profile speech → detection → UI paint, identify the bottleneck, and propose architectural fixes. No production code was changed; temporary instrumentation was removed after measurement.
 
+> Historical report. The DeepSeek fallback described here was removed in Phase 12; detection is now fully local (deterministic parser + phonetic normalization + SQLite FTS5).
+
 ## Measurement method
 
 - Engine: packaged/source engine with the bundled SenseVoice model and the real `bible.db` (KJV, 31,102 verses).

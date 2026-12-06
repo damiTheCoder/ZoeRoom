@@ -6,13 +6,12 @@ export type Verse = {
   chapter: number;
   verse: number;
   text: string;
-  /** True while the verse text is still loading from SQLite. */
+  /** Legacy placeholder state; detections now arrive with text already set. */
   loading?: boolean;
 };
 
 export type DetectionSource =
   | "sensevoice"
-  | "deepseek"
   | "paraphrase"
   | "streaming";
 
@@ -23,8 +22,6 @@ export type Detection = Verse & {
   kind?: string;
   matchedText?: string;
   reference?: string;
-  /** A DeepSeek "checking..." placeholder card. */
-  pending?: boolean;
   raw?: string;
 };
 

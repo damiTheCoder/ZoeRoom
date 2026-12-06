@@ -1,4 +1,4 @@
-import { Loader2, Plus, Play, ScanSearch, Sparkles, X } from "lucide-react";
+import { Loader2, Plus, Play, ScanSearch, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -68,33 +68,7 @@ export function RecentDetectionsPanel({
               </div>
             ) : (
               <>
-                {detections
-                  .filter((detection) => detection.pending)
-                  .map((detection) => (
-                    <article
-                      key={detection.id}
-                      className="rounded-lg border border-orange-500/20 bg-orange-500/[0.04] p-3"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <Loader2 className="size-3 animate-spin text-orange-400" />
-                        <span className="rounded border border-orange-500/25 bg-orange-500/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-orange-300">
-                          Checking…
-                        </span>
-                        <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-zinc-500">
-                          AI fallback
-                        </span>
-                        <span className="ml-auto font-mono text-[10px] text-zinc-700">
-                          now
-                        </span>
-                      </div>
-                      <p className="mt-1.5 line-clamp-2 text-[13px] leading-[1.55] text-zinc-500">
-                        {detection.raw}
-                      </p>
-                    </article>
-                  ))}
-                {detections
-                  .filter((detection) => !detection.pending)
-                  .map((detection) => (
+                {detections.map((detection) => (
                 <article
                   key={detection.id}
                   className="group rounded-lg border border-[#27272a] bg-[#101012] p-3 transition-colors hover:border-[#34343a] hover:bg-[#161619]"
@@ -132,15 +106,6 @@ export function RecentDetectionsPanel({
                     <span className="text-[11px] font-semibold tracking-[0.11em] text-zinc-400">
                       {formatReference(detection)}
                     </span>
-                    {detection.source === "deepseek" ? (
-                      <span
-                        title="Reference recovered by DeepSeek AI correction"
-                        className="flex items-center gap-1 rounded bg-orange-500/10 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em] text-orange-300"
-                      >
-                        <Sparkles className="size-2.5" />
-                        DeepSeek
-                      </span>
-                    ) : null}
                     <span className="ml-auto font-mono text-[10px] text-zinc-700">
                       {detection.detectedAt}
                     </span>

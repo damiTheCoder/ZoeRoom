@@ -6,20 +6,6 @@ variables of the same name where noted.
 """
 
 import os
-from pathlib import Path
-
-
-def _local_deepseek_key() -> str:
-    """Read the provisioned key from ``~/.zoe/deepseek.key`` if present.
-
-    Keeping the key outside the repository lets a machine be provisioned once
-    without baking the secret into source or the packaged binary. The studio
-    can still override it at runtime from Settings → AI.
-    """
-    try:
-        return (Path.home() / ".zoe" / "deepseek.key").read_text().strip()
-    except OSError:
-        return ""
 
 
 # --- Zoe Studio -----------------------------------------------------------
@@ -85,26 +71,6 @@ PARAPHRASE_DEDUP_SECONDS = float(
 PARAPHRASE_MIN_INTERVAL_SECONDS = float(
     os.environ.get("ZOE_PARAPHRASE_INTERVAL", "2.0")
 )
-
-# --- DeepSeek LLM correction ---------------------------------------------
-# SenseVoice frequently mangles spoken references ("John Cha four verse
-# five").  When the deterministic parser cannot resolve a transcript, the
-# engine can ask DeepSeek to clean it up and extract the reference.  The
-# fallback is optional and can be disabled for fully offline operation.
-DEEPSEEK_API_KEY = (
-    os.environ.get("DEEPSEEK_API_KEY", "").strip() or _local_deepseek_key()
-)
-DEEPSEEK_BASE_URL = os.environ.get(
-    "DEEPSEEK_BASE_URL", "https://api.deepseek.com"
-).rstrip("/")
-DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
-USE_LLM_FALLBACK = os.environ.get(
-    "USE_LLM_FALLBACK", "true"
-).strip().lower() in {"1", "true", "yes", "on"}
-# DeepSeek's first call can take several seconds while the connection is
-# established. The request runs off the audio thread and a newer transcript
-# supersedes stale results, so a generous timeout is safe.
-DEEPSEEK_TIMEOUT_SECONDS = float(os.environ.get("DEEPSEEK_TIMEOUT", "10.0"))
 
 # --- Audio ----------------------------------------------------------------
 SAMPLE_RATE = 16000          # sherpa-onnx expects 16 kHz mono float32

@@ -9,11 +9,6 @@ tmp_ret = collect_all('sherpa_onnx')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('sounddevice')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-# DeepSeek fallback uses the OpenAI SDK (lazy-imported in deepseek_extractor).
-tmp_ret = collect_all('openai')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-for _mod in ('httpx', 'httpcore', 'h11', 'distro', 'jiter', 'pydantic'):
-    hiddenimports.append(_mod)
 
 
 a = Analysis(

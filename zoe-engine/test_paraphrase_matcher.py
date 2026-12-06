@@ -69,6 +69,11 @@ class RealParaphraseMatcherTests(unittest.TestCase):
         match = self.matcher.search("For God so loved the world")
         self.assertIsNotNone(match, "John 3:16 was not matched")
         self.assertEqual(match["reference"], "John 3:16")
+        self.assertIn("For God so loved the world", match["verse_text"])
+        self.assertIn(
+            "For God so loved the world",
+            self.matcher.verse_text("John", 3, 16) or "",
+        )
 
     def test_unrelated_sentence_does_not_match(self):
         self.assertIsNone(self.matcher.search("Please turn off the lights"))
@@ -144,7 +149,7 @@ class ParaphraseScannerTests(unittest.TestCase):
         finally:
             scanner.stop()
 
-    def test_no_match_invokes_llm_hook(self):
+    def test_no_match_invokes_fallback_callback(self):
         calls = []
         scanner = ParaphraseScanner(
             FakeMatcher(None),

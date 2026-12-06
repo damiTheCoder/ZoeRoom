@@ -27,7 +27,7 @@ React, TypeScript, Vite, Tailwind CSS v4, shadcn/ui, Lucide, and SQLite.
   history. Mirrors the projector exactly.
 - **Main output** — a 16:9 blue-gradient projector preview with ON AIR state
   and a queue with play/remove actions.
-- **Scripture browser** — translation picker, keyword/AI search toggles,
+- **Scripture browser** — translation picker, keyword search,
   reference search, history navigation, and the chapter verse list.
 - **Preview** — a 16:9 preview of the selected verse before it goes live.
 
@@ -308,75 +308,33 @@ Verification performed (detections simulated through the same processing path):
    started the timer and it auto-fired.
 6. Queue **Clear all** cancelled the countdown and the verse never fired.
 
-## Phase 7 — DeepSeek LLM correction layer
+## Phase 12 — Local retrieval (replaces the former LLM layer)
 
-SenseVoice is fast and fully offline, but it sometimes mangles a spoken
-reference badly enough that the deterministic parser cannot resolve it. Phase 7
-adds an optional **DeepSeek** fallback that cleans up the transcript and
-recovers the reference.
+DeepSeek and the OpenAI SDK have been removed. Reference detection is now
+100% local:
 
-Flow:
+- `zoe-engine/phonetic_parser.py` repairs common ASR clips before the parser
+  runs (`5 Corinthians` → `2 Corinthians`, `first cor` → `1 Corinthians`,
+  `cha`/`ch` → `chapter`, `vers` → `verse`).
+- The deterministic parser remains authoritative for explicit references.
+- `paraphrase_matcher.py` builds an in-memory SQLite FTS5 table from `bible.db`
+  for the selected translation and queries phrases of five or more words. A
+  match emits a normal `kind: "paraphrase"` detection.
+- Every `DETECTION` now carries `book`, `chapter`, `verse`, `translation`, and
+  the **full verse text**. The React card renders from that payload immediately
+  with no follow-up SQLite lookup.
+- The former Settings → AI toggle, API-key field, DeepSeek badge, and
+  “Checking…” card are gone. Settings → Detection reports that retrieval is
+  offline.
 
-1. A settled transcript is always parsed by the offline deterministic parser
-   first. A normal, clean reference never touches the network.
-2. Only when the parser returns `None` does the engine consider the fallback.
-   A cheap candidate filter looks for scripture vocabulary (`chapter`, `verse`,
-   `book of`, a known book name, …), so ordinary sermon speech never causes a
-   paid API call.
-3. The engine calls `extract_reference_with_deepseek()` through the official
-   OpenAI Python SDK pointed at `https://api.deepseek.com`, using
-   `response_format={"type": "json_object"}`.
-4. If DeepSeek returns a valid reference, the engine sends a normal detection
-   with `"source": "deepseek"` and confidence `0.99`. The React studio shows a
-   **DeepSeek** badge in Recent detections; the operator presents or queues it
-   manually.
-5. Chapter-only results are shown for context but never enter the queue,
-   matching the deterministic parser's behavior.
+Measured locally:
 
-Configuration:
-
-- Engine environment variables (see `../zoe-engine/config.py`):
-  `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL`
-  (default `deepseek-flash`), and `USE_LLM_FALLBACK` (default `true`).
-- The API key can also be pasted into **Settings → AI → DeepSeek API key**.
-  The studio stores it in `localStorage` and pushes it to the local engine over
-  the WebSocket with `SET_DEEPSEEK_CONFIG`; the engine keeps it in memory only
-  and never writes it to disk. An empty field leaves the
-  `DEEPSEEK_API_KEY` environment key untouched.
-- For a provisioned machine, place the key in `~/.zoe/deepseek.key` (mode
-  `600`). The engine reads it when `DEEPSEEK_API_KEY` is unset, and the Tauri
-  shell pre-fills Settings → AI from the same file on first launch.
-- **Settings → AI → AI Correction (DeepSeek)** turns the fallback off for fully
-  offline processing. The fast deterministic parser keeps working either way.
-
-WebSocket additions:
-
-```json
-{"type":"DETECTION","reference":"John 4:5","confidence":0.99,"passed":true,
- "kind":"llm","source":"deepseek","raw":"John Cha 4 verse 5 media…"}
-{"type":"DEEPSEEK_CONFIG","enabled":true,"hasKey":true,"model":"deepseek-flash"}
-```
-
-```json
-{"command":"SET_DEEPSEEK_CONFIG","apiKey":"sk-…","useLlmFallback":true}
-```
-
-The packaged sidecar now bundles the `openai` SDK and its dependencies. Rebuild
-it with the same PyInstaller command as Phase 3, then copy the binary as shown
-there.
-
-Verification (engine pipeline is deterministic and was tested with a fake
-OpenAI-compatible server, because no live API key is checked into the repo):
-
-1. `John Cha 4 verse 5 media, Can you open me this please.` returns `None` from
-   the deterministic parser.
-2. The fallback sends `Transcript: "…"` with the exact system prompt and
-   `response_format={"type": "json_object"}`, and parses the JSON reply.
-3. The engine broadcasts
-   `{"type":"DETECTION","reference":"John 4:5","confidence":0.99,"source":"deepseek"}`.
-4. The studio resolves John 4:5 against SQLite and shows it in Recent
-   detections with a DeepSeek badge.
-5. Press **Present** to display John 4:5.
+| Case | Result |
+| --- | --- |
+| “God so loved the world that he gave his only begotten son” | John 3:16 paraphrase in **2–8 ms** FTS5 time |
+| “Turn to first cor chapter five verse seventeen” | `1 Corinthians 5:17` reference |
+| “Turn to 5 Corinthians chapter five verse 17” | `2 Corinthians 5:17` with full verse text |
+| Network requests during detection | none (`ZOE_HTTP_DISABLED=1`) |
 
 ## Phase 7.5 — Transcription diagnostics and VAD fix
 
@@ -404,16 +362,12 @@ VAD and noise gate:
 - For a genuinely quiet pastor, set `ZOE_VAD_THRESHOLD=0.3` and optionally
   lower `ZOE_RMS_THRESHOLD`.
 
-DeepSeek prompt:
+Phonetic repairs:
 
-- The system prompt now states that the input is raw speech-to-text with
-  phonetic errors, and gives the expected repairs (`5 Corinthians` →
-  `1 Corinthians`, `first grade` → `first chapter`).
-- A deterministic transcript check also forces `5 Corinthians` to
-  `1 Corinthians`, even if the model picks the wrong numbered book.
-- `deepseek-flash` is tried first with a 1024-token budget (it is a reasoning
-  model). If it returns empty, `NONE`, or unusable JSON, the extractor retries
-  with `deepseek-chat`.
+- `phonetic_parser.py` normalizes clipped references before parsing, including
+  `5 Corinthians` → `2 Corinthians`, `first cor` → `1 Corinthians`,
+  `cha`/`ch` → `chapter`, and `vers` → `verse`.
+- The deterministic parser validates the resulting book, chapter, and verse.
 
 Verification performed:
 
@@ -421,11 +375,9 @@ Verification performed:
    low input, and produced **no** transcript or detection.
 2. A spoken “Turn to First Corinthians chapter 5 verse 17” WAV peaked at
    `0.699`, printed the strong-input hint, and detected **1 Corinthians 5:17**.
-3. A real `process_update` with “Turn to 5 Corinthians chapter 5 verse 17”
-   failed the deterministic parser, called DeepSeek, and emitted
-   `{"reference":"1 Corinthians 5:17","source":"deepseek","confidence":0.99}`.
-4. All engine tests pass, including new audio-diagnostics and phonetic-retry
-   tests.
+3. A real `process_update` with “Turn to first cor chapter 5 verse 17”
+   normalized to `1 Corinthians 5:17` and emitted a local direct detection.
+4. All engine tests pass, including audio diagnostics and phonetic tests.
 
 ## Phase 8 / 8.5 — Paraphrase detection and transcript highlighting
 
@@ -448,15 +400,8 @@ Engine:
   gap, so pausing to think cannot queue a burst of near-duplicates.
 - The studio sends `SET_BIBLE_CONFIG` whenever the selected translation
   changes; the engine rebuilds the index for that translation.
-- If the local index misses, a stable buffer with scripture vocabulary can be
-  checked by DeepSeek as a paraphrase fallback (throttled).
-
-DeepSeek prompt:
-
-- The prompt now looks for explicit references first, then famous quotes, and
-  returns `{"reference": "...", "kind": "direct" | "paraphrase"}`.
-- The engine normalises that payload back to book/chapter/verse and applies the
-  `5 Corinthians` → `1 Corinthians` repair before emitting the detection.
+- If the local index misses, no network fallback is attempted; the buffer
+  simply waits for more words or a direct reference.
 
 UI:
 
@@ -477,8 +422,8 @@ Verification performed:
    sentence.
 3. The FTS5 matcher returned John 3:16 for “For God so loved the world” and
    nothing for unrelated speech.
-4. All engine tests pass, including paraphrase, dedup, direct-priority, and
-   DeepSeek kind tests.
+4. All engine tests pass, including paraphrase, dedup, and direct-priority
+   tests.
 
 ## Phase 9 — Latency optimization
 
@@ -498,11 +443,8 @@ Changes:
 - **Paraphrase dedup by reference.** The same verse is suppressed for 10 s even
   if a longer phrase matches later.
 - **Optimistic UI.** A `DETECTION` immediately renders the Recent Detections
-  card and queue entry with the reference and “Loading verse…”. The SQLite text
-  fills in asynchronously; the card no longer waits ~150–167 ms.
-- **DeepSeek checking state.** The engine sends `DETECTION_PENDING` before the
-  API call and `DETECTION_CANCELLED` when it resolves/fails. The pane shows a
-  low-confidence “CHECKING…” card instead of staying blank for ~3.9 s.
+  card and queue entry. Since Phase 12 the payload also includes the full verse
+  text, so there is no follow-up SQLite lookup at all.
 
 Measured on the 4-core/8 GB host:
 

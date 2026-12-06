@@ -8,7 +8,6 @@ import {
   HardDrive,
   Loader2,
   Search,
-  Sparkles,
   Tags,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -48,9 +47,7 @@ type ScriptureBrowserPanelProps = {
   searching: boolean;
   source: "sqlite" | "local";
   keywordSearch: boolean;
-  aiSearch: boolean;
   onToggleKeyword: () => void;
-  onToggleAi: () => void;
   onPrevious: () => void;
   onNext: () => void;
   onSelectVerse: (verse: Verse) => void;
@@ -74,9 +71,7 @@ export function ScriptureBrowserPanel({
   searching,
   source,
   keywordSearch,
-  aiSearch,
   onToggleKeyword,
-  onToggleAi,
   onPrevious,
   onNext,
   onSelectVerse,
@@ -152,19 +147,6 @@ export function ScriptureBrowserPanel({
           >
             <Tags className="size-3" />
             Keyword
-          </button>
-          <button
-            type="button"
-            onClick={onToggleAi}
-            className={cn(
-              "flex h-7 items-center gap-1 rounded px-2 text-[11px] font-medium transition-colors",
-              aiSearch
-                ? "bg-orange-500/15 text-orange-300"
-                : "text-zinc-500 hover:text-zinc-300",
-            )}
-          >
-            <Sparkles className="size-3" />
-            AI search
           </button>
         </div>
 

@@ -42,7 +42,6 @@ from config import (
     DEDUP_WINDOW_SECONDS,
     HTTP_DISABLED,
     MIN_REFERENCE_CONFIDENCE,
-    PARAPHRASE_MIN_WORDS,
     SAMPLE_RATE,
     SENSEVOICE_MODEL_DIR,
     SENSEVOICE_LANGUAGE,
@@ -61,8 +60,8 @@ from scripture_parser import (
     extract_reference_with_metadata,
     format_reference,
 )
-import deepseek_extractor
 import paraphrase_matcher
+import phonetic_parser
 import streaming_asr
 import config
 from auto_trigger import AutoTrigger
@@ -356,13 +355,7 @@ class EngineState:
     sent: int = 0
     rejected_confidence: int = 0
     rejected_duplicate: int = 0
-    # DeepSeek fallback guards: a newer transcript supersedes an in-flight
-    # request, and the same messy segment is never sent twice.
-    llm_sequence: int = 0
-    llm_last_text: str = ""
     last_direct_time: float = 0.0
-    llm_paraphrase_last: float = 0.0
-    llm_paraphrase_text: str = ""
     paraphrase_scanner: Optional[Any] = None
     # References already emitted from a partial, so the final segment does not
     # broadcast/queue them a second time.
@@ -412,6 +405,40 @@ def _send_live_transcript(update, state: EngineState) -> None:
         bridge.broadcast({"type": "TRANSCRIPT_SETTLED", "text": settled})
 
 
+_DISPLAY_REFERENCE_RE = re.compile(r"^(.+?)\s+(\d+)(?::(\d+))?$")
+
+
+def _detection_verse_fields(reference: Optional[str]) -> dict:
+    """Build the full-verse fields sent alongside a DETECTION.
+
+    The engine already holds the active translation's verses in memory for the
+    FTS index, so the UI gets the reference and text in one WebSocket message
+    instead of issuing its own SQLite lookup.
+    """
+    if not reference:
+        return {}
+    match = _DISPLAY_REFERENCE_RE.match(reference.strip())
+    if match is None:
+        return {}
+
+    book = match.group(1).strip()
+    chapter = int(match.group(2))
+    verse_group = match.group(3)
+    fields = {"book": book, "chapter": chapter}
+    if verse_group is None:
+        return fields
+
+    verse = int(verse_group)
+    fields["verse"] = verse
+    text = PARAPHRASE_MATCHER.verse_text(book, chapter, verse)
+    if text:
+        fields["text"] = text
+        status = PARAPHRASE_MATCHER.status()
+        if status.get("translation"):
+            fields["translation"] = status["translation"]
+    return fields
+
+
 def _emit_detection(
     state: EngineState,
     raw: str,
@@ -444,6 +471,7 @@ def _emit_detection(
                 "source": source,
                 "raw": raw,
                 "matched_text": (matched_text or raw).strip(),
+                **_detection_verse_fields(reference),
             }
         )
     send_detection_event(
@@ -455,124 +483,6 @@ def _emit_detection(
         key,
     )
     return True
-
-
-# ---------------------------------------------------------------------------
-# DeepSeek fallback
-# ---------------------------------------------------------------------------
-
-# Cheap pre-filter for the paid fallback.  A transcript is only sent when it
-# mentions a book or scripture vocabulary, so ordinary sermon sentences never
-# cost an API call.  This is deliberately broader than
-# ``_looks_like_reference``: ASR often mangles the book name ("June chapter
-# four verse five"), and the LLM is what recovers it.
-_LLM_HINTS: Tuple[str, ...] = (
-    "chapter",
-    "verse",
-    "scripture",
-    "passage",
-    "book of",
-    "gospel",
-)
-
-
-def _llm_candidate(text: str) -> bool:
-    lower = text.lower()
-    if any(book.lower() in lower for book in CANONICAL_BOOKS):
-        return True
-    return any(hint in lower for hint in _BOOK_HINTS + _LLM_HINTS)
-
-
-def _format_llm_reference(reference: dict) -> Optional[str]:
-    book = reference.get("book")
-    chapter = reference.get("chapter")
-    if not isinstance(book, str) or not book or chapter is None:
-        return None
-    verse = reference.get("verse")
-    if verse is None:
-        return f"{book} {int(chapter)}"
-    return f"{book} {int(chapter)}:{int(verse)}"
-
-
-def _apply_llm_detection(
-    state: EngineState, raw: str, reference: dict
-) -> None:
-    """Turn a DeepSeek result into a DETECTION event for the studio."""
-    formatted = _format_llm_reference(reference)
-    if not formatted:
-        return
-
-    now = time.monotonic()
-    verse = reference.get("verse")
-    kind = str(reference.get("kind") or "direct").lower()
-
-    # Match the deterministic parser: chapter-only matches are surfaced for
-    # context but never auto-queued.
-    if verse is None:
-        _emit_detection(
-            state,
-            raw,
-            formatted,
-            0.99,
-            False,
-            "reference",
-            now,
-            source="deepseek",
-            matched_text=raw,
-        )
-        return
-
-    if not state.dedup.should_send(formatted, now):
-        LOGGER.debug("Duplicate DeepSeek reference suppressed: %r", formatted)
-        return
-
-    state.dedup.mark_sent(formatted, raw, raw, now)
-    state.detected += 1
-
-    if kind == "paraphrase":
-        confidence = 0.86
-        emit_kind = "paraphrase"
-    else:
-        confidence = 0.99
-        emit_kind = "direct"
-
-    emitted = _emit_detection(
-        state,
-        raw,
-        formatted,
-        confidence,
-        True,
-        emit_kind,
-        now,
-        source="deepseek",
-        matched_text=raw,
-    )
-    if emitted:
-        LOGGER.info("DeepSeek %s %r from %r", emit_kind, formatted, raw)
-
-
-def _apply_deepseek_message(message: dict) -> dict:
-    """Apply a SET_DEEPSEEK_CONFIG payload and return the new status.
-
-    An empty ``apiKey`` means "leave the current key unchanged", so a key
-    supplied through the ``DEEPSEEK_API_KEY`` environment variable is not
-    cleared by the studio's config push on every connection. Send
-    ``{"clearApiKey": true}`` to remove a key deliberately.
-    """
-    api_key = message.get("apiKey")
-    clear_key = bool(message.get("clearApiKey"))
-    enabled = message.get("useLlmFallback")
-
-    updates = {}
-    if clear_key:
-        updates["api_key"] = ""
-    elif isinstance(api_key, str) and api_key.strip():
-        updates["api_key"] = api_key
-    if enabled is not None:
-        updates["enabled"] = bool(enabled)
-
-    deepseek_extractor.configure(**updates)
-    return deepseek_extractor.status()
 
 
 def _partial_reference_candidate(text: str) -> bool:
@@ -587,6 +497,7 @@ def _maybe_emit_partial_reference(
     state: EngineState, text: str, now: float, source: str = "sensevoice"
 ) -> None:
     """Parse a partial immediately and broadcast a direct detection."""
+    text = phonetic_parser.normalize_text(text)
     if not _partial_reference_candidate(text):
         return
 
@@ -702,82 +613,6 @@ def _maybe_emit_partial_reference(
     LOGGER.info("Partial reference: %r (min %.2f)", reference, minimum)
 
 
-def _maybe_run_llm_fallback(state: EngineState, raw: str) -> None:
-    """Extract a reference off the audio thread when the parser fails."""
-    if not _llm_candidate(raw):
-        return
-    if not deepseek_extractor.is_available():
-        LOGGER.debug("DeepSeek fallback skipped (disabled or missing key)")
-        return
-
-    normalized = _normalize(raw)
-    if not normalized or normalized == state.llm_last_text:
-        return
-
-    state.llm_last_text = normalized
-    state.llm_sequence += 1
-    sequence = state.llm_sequence
-
-    # Tell the studio a slow AI check is in progress instead of leaving the
-    # pane blank for the duration of the API call.
-    bridge.broadcast(
-        {"type": "DETECTION_PENDING", "raw": raw, "source": "deepseek"}
-    )
-
-    def run() -> None:
-        try:
-            reference = deepseek_extractor.extract_reference_with_deepseek(raw)
-        except Exception:  # pragma: no cover - defensive
-            LOGGER.exception("DeepSeek fallback crashed")
-            bridge.broadcast(
-                {"type": "DETECTION_CANCELLED", "raw": raw}
-            )
-            return
-
-        if not reference:
-            bridge.broadcast(
-                {"type": "DETECTION_CANCELLED", "raw": raw}
-            )
-            return
-        if sequence != state.llm_sequence:
-            LOGGER.debug("Dropping stale DeepSeek result for %r", raw)
-            bridge.broadcast(
-                {"type": "DETECTION_CANCELLED", "raw": raw}
-            )
-            return
-
-        _apply_llm_detection(state, raw, reference)
-        # The real DETECTION (if any) is already in flight; remove the
-        # "Checking..." card either way.
-        bridge.broadcast({"type": "DETECTION_CANCELLED", "raw": raw})
-
-    threading.Thread(
-        target=run, name="zoe-deepseek", daemon=True
-    ).start()
-
-
-# Broad scripture vocabulary used to decide whether an unmatched buffer is
-# worth a paid paraphrase check. The local FTS index handles verbatim quotes;
-# this is only the fallback for paraphrases it cannot find.
-_PARAPHRASE_HINTS: Tuple[str, ...] = (
-    "lord",
-    "jesus",
-    "christ",
-    "shepherd",
-    "salvation",
-    "righteous",
-    "gospel",
-    "psalm",
-    "scripture",
-    "bible",
-    "heaven",
-    "kingdom",
-    "faith",
-    "grace",
-    "mercy",
-)
-
-
 def _apply_paraphrase_match(state: EngineState, match: dict) -> None:
     """Broadcast a local FTS5 paraphrase hit."""
     now = time.monotonic()
@@ -813,65 +648,6 @@ def _apply_paraphrase_match(state: EngineState, match: dict) -> None:
         )
 
 
-def _maybe_run_llm_paraphrase(state: EngineState, text: str) -> None:
-    """Ask DeepSeek about a quote the local index could not match."""
-    if not deepseek_extractor.is_available():
-        return
-    words = text.split()
-    if len(words) < PARAPHRASE_MIN_WORDS:
-        return
-
-    lower = text.lower()
-    if not any(hint in lower for hint in _PARAPHRASE_HINTS):
-        return
-
-    now = time.monotonic()
-    if now - state.llm_paraphrase_last < 6.0:
-        return
-
-    normalized = _normalize(text)
-    if not normalized:
-        return
-    if normalized in {state.llm_paraphrase_text, state.llm_last_text}:
-        return
-
-    state.llm_paraphrase_last = now
-    state.llm_paraphrase_text = normalized
-    state.llm_sequence += 1
-    sequence = state.llm_sequence
-
-    bridge.broadcast(
-        {"type": "DETECTION_PENDING", "raw": text, "source": "deepseek"}
-    )
-
-    def run() -> None:
-        try:
-            reference = deepseek_extractor.extract_reference_with_deepseek(text)
-        except Exception:  # pragma: no cover - defensive
-            LOGGER.exception("DeepSeek paraphrase check crashed")
-            bridge.broadcast(
-                {"type": "DETECTION_CANCELLED", "raw": text}
-            )
-            return
-        if not reference:
-            bridge.broadcast(
-                {"type": "DETECTION_CANCELLED", "raw": text}
-            )
-            return
-        if sequence != state.llm_sequence:
-            LOGGER.debug("Dropping stale DeepSeek paraphrase for %r", text)
-            bridge.broadcast(
-                {"type": "DETECTION_CANCELLED", "raw": text}
-            )
-            return
-        _apply_llm_detection(state, text, reference)
-        bridge.broadcast({"type": "DETECTION_CANCELLED", "raw": text})
-
-    threading.Thread(
-        target=run, name="zoe-deepseek-paraphrase", daemon=True
-    ).start()
-
-
 def _emit_detection_correction(
     state: EngineState,
     previous: str,
@@ -894,6 +670,7 @@ def _emit_detection_correction(
             "source": source,
             "matched_text": raw or reference or "",
             "raw": raw,
+            **_detection_verse_fields(reference),
         }
     )
     send_detection_event(
@@ -946,7 +723,9 @@ def process_update(update, state: EngineState) -> None:
     # Parse every finalized segment.  The VAD has already endpointed it, so
     # there is no per-80ms churn to suppress here.
     tail = words[-TAIL_WORDS:]
-    tail_text = " ".join(word for word, _ in tail)
+    tail_text = phonetic_parser.normalize_text(
+        " ".join(word for word, _ in tail)
+    )
     state.dedup.observe(tail_text)
 
     now = time.monotonic()
@@ -978,10 +757,6 @@ def process_update(update, state: EngineState) -> None:
             _emit_detection(
                 state, raw, None, confidence, False, "rejected", now
             )
-        # The fast parser gave up.  Let DeepSeek recover the reference from
-        # the messy transcript (unless the user turned the fallback off).
-        if raw:
-            _maybe_run_llm_fallback(state, raw)
         return
 
     matched_words, confidences = _reference_words(
@@ -1620,17 +1395,9 @@ def _log_paraphrase_status() -> None:
 
 def _make_callbacks(state: EngineState, broadcast_partials: bool = True):
     if state.paraphrase_scanner is None:
-        # The LLM paraphrase check is only useful when the local FTS index is
-        # available; this also keeps unit tests fully offline.
-        on_no_match = (
-            (lambda text: _maybe_run_llm_paraphrase(state, text))
-            if PARAPHRASE_MATCHER.is_ready()
-            else None
-        )
         state.paraphrase_scanner = paraphrase_matcher.ParaphraseScanner(
             PARAPHRASE_MATCHER,
             on_match=lambda match: _apply_paraphrase_match(state, match),
-            on_no_match=on_no_match,
         )
     scanner = state.paraphrase_scanner
 
@@ -1641,7 +1408,7 @@ def _make_callbacks(state: EngineState, broadcast_partials: bool = True):
         return bool(re.search(r"[A-Za-z]", text))
 
     def on_partial(text: str) -> None:
-        text = text.strip()
+        text = phonetic_parser.normalize_text(text.strip())
         if not text or not useful(text):
             return
         if _debug_asr_enabled():
@@ -1654,7 +1421,7 @@ def _make_callbacks(state: EngineState, broadcast_partials: bool = True):
         scanner.feed_partial(text)
 
     def on_streaming_text(text: str) -> None:
-        text = text.strip()
+        text = phonetic_parser.normalize_text(text.strip())
         if not text or not useful(text):
             return
         bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": text})
@@ -1665,7 +1432,7 @@ def _make_callbacks(state: EngineState, broadcast_partials: bool = True):
         )
 
     def on_final(text: str) -> None:
-        text = text.strip()
+        text = phonetic_parser.normalize_text(text.strip())
         if not text or not useful(text):
             return
         update = _final_update(text)
@@ -2151,8 +1918,6 @@ def run_headless(
         else:
             # Config commands are handled below, which receives the payload.
             if command not in {
-                "SET_DEEPSEEK_CONFIG",
-                "GET_DEEPSEEK_CONFIG",
                 "SET_BIBLE_CONFIG",
                 "GET_BIBLE_CONFIG",
             }:
@@ -2160,22 +1925,7 @@ def run_headless(
 
     def handle_config(message: dict) -> None:
         command = str(message.get("command", "")).strip().upper()
-        if command == "SET_DEEPSEEK_CONFIG":
-            status = _apply_deepseek_message(message)
-            LOGGER.info(
-                "DeepSeek settings updated: enabled=%s key_set=%s model=%s",
-                status["enabled"],
-                status["hasKey"],
-                status["model"],
-            )
-            bridge.broadcast(
-                {"type": "DEEPSEEK_CONFIG", **status}
-            )
-        elif command == "GET_DEEPSEEK_CONFIG":
-            bridge.broadcast(
-                {"type": "DEEPSEEK_CONFIG", **deepseek_extractor.status()}
-            )
-        elif command == "SET_BIBLE_CONFIG":
+        if command == "SET_BIBLE_CONFIG":
             translation = message.get("translationId") or message.get(
                 "translation"
             )

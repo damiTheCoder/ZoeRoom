@@ -6,18 +6,15 @@ import {
   Check,
   CircleHelp,
   Clapperboard,
+  Cpu,
   ExternalLink,
-  Eye,
-  EyeOff,
   Keyboard,
-  KeyRound,
   Layers,
   Monitor,
   MonitorPlay,
   Music2,
   Palette,
   Settings,
-  Sparkles,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -55,11 +52,6 @@ type TopNavProps = {
   onClear: () => void;
   versionsPanel?: ReactNode;
   installedTranslationCount?: number;
-  deepseekEnabled: boolean;
-  deepseekApiKey: string;
-  deepseekKeyReady?: boolean;
-  onDeepseekEnabledChange: (enabled: boolean) => void;
-  onDeepseekApiKeyChange: (apiKey: string) => void;
 };
 
 const tabs: { label: StudioTab; icon: typeof BookOpen }[] = [
@@ -86,19 +78,13 @@ export function TopNav({
   onClear,
   versionsPanel,
   installedTranslationCount = 0,
-  deepseekEnabled,
-  deepseekApiKey,
-  deepseekKeyReady = false,
-  onDeepseekEnabledChange,
-  onDeepseekApiKeyChange,
 }: TopNavProps) {
   const [theme, setTheme] = useState("midnight");
   const [helpOpen, setHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<"general" | "versions" | "ai">(
-    "general",
-  );
-  const [showApiKey, setShowApiKey] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<
+    "general" | "versions" | "detection"
+  >("general");
   const [projector, setProjector] = useState(true);
   const [stageDisplay, setStageDisplay] = useState(true);
 
@@ -477,24 +463,22 @@ export function TopNav({
             </button>
             <button
               type="button"
-              onClick={() => setSettingsTab("ai")}
+              onClick={() => setSettingsTab("detection")}
               className={cn(
                 "flex h-7 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition-colors",
-                settingsTab === "ai"
+                settingsTab === "detection"
                   ? "brand-gradient text-white"
                   : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200",
               )}
             >
-              <Sparkles className="size-3" />
-              AI
-              {deepseekEnabled && deepseekKeyReady ? (
-                <span
-                  className={cn(
-                    "size-1.5 rounded-full",
-                    settingsTab === "ai" ? "bg-white" : "bg-emerald-400",
-                  )}
-                />
-              ) : null}
+              <Cpu className="size-3" />
+              Detection
+              <span
+                className={cn(
+                  "size-1.5 rounded-full",
+                  settingsTab === "detection" ? "bg-white" : "bg-emerald-400",
+                )}
+              />
             </button>
           </div>
 
@@ -554,107 +538,36 @@ export function TopNav({
           ) : (
             <div className="space-y-2">
               <div className="flex items-start gap-3 rounded-lg border border-[#27272a] bg-[#0f0f11] p-3">
-                <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-orange-500/20 bg-orange-500/10">
-                  <Sparkles className="size-4 text-orange-400" />
+                <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-emerald-500/20 bg-emerald-500/10">
+                  <Cpu className="size-4 text-emerald-400" />
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="text-[13px] font-medium text-zinc-200">
-                    AI Correction (DeepSeek)
+                    100% local detection
                   </div>
                   <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
-                    When the fast offline parser cannot understand a messy
-                    transcript, ask DeepSeek to recover the scripture
-                    reference. Turn this off for fully offline processing.
+                    References are parsed, phonetically normalized, and matched
+                    against SQLite FTS5 on this computer. No API key and no
+                    network request are used.
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={deepseekEnabled}
-                  aria-label="AI Correction (DeepSeek)"
-                  onClick={() => onDeepseekEnabledChange(!deepseekEnabled)}
-                  className={cn(
-                    "relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors",
-                    deepseekEnabled
-                      ? "border-orange-500/40 bg-orange-500/80"
-                      : "border-zinc-700 bg-zinc-800",
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "inline-block size-4 rounded-full bg-white shadow transition-transform",
-                      deepseekEnabled ? "translate-x-6" : "translate-x-1",
-                    )}
-                  />
-                </button>
+                <span className="mt-0.5 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 py-1 text-[10px] font-bold uppercase tracking-[0.1em] text-emerald-300">
+                  Offline
+                </span>
               </div>
-
-              <label
-                htmlFor="deepseek-api-key"
-                className="block rounded-lg border border-[#27272a] bg-[#0f0f11] p-3"
-              >
-                <span className="flex items-center gap-1.5 text-[13px] font-medium text-zinc-200">
-                  <KeyRound className="size-3.5 text-zinc-500" />
-                  DeepSeek API key
-                  {deepseekKeyReady ? (
-                    <span className="ml-auto flex items-center gap-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-emerald-400">
-                      <Check className="size-3" strokeWidth={3} />
-                      Configured
-                    </span>
-                  ) : (
-                    <span className="ml-auto text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-600">
-                      Not set
-                    </span>
-                  )}
-                </span>
-                <div className="relative mt-2">
-                  <input
-                    id="deepseek-api-key"
-                    type={showApiKey ? "text" : "password"}
-                    value={deepseekApiKey}
-                    onChange={(event) =>
-                      onDeepseekApiKeyChange(event.target.value)
-                    }
-                    placeholder={
-                      deepseekKeyReady && !deepseekApiKey
-                        ? "Configured — paste a new key to replace"
-                        : "sk-…"
-                    }
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="h-9 w-full rounded-md border border-[#2b2b2f] bg-[#0a0a0b] px-3 pr-10 font-mono text-[12px] text-zinc-200 outline-none transition-colors placeholder:text-zinc-700 focus:border-orange-500/50 focus:ring-1 focus:ring-orange-500/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowApiKey((current) => !current)}
-                    aria-label={showApiKey ? "Hide API key" : "Show API key"}
-                    className="absolute right-1 top-1 flex size-7 items-center justify-center rounded text-zinc-500 transition-colors hover:bg-white/[0.05] hover:text-zinc-200"
-                  >
-                    {showApiKey ? (
-                      <EyeOff className="size-3.5" />
-                    ) : (
-                      <Eye className="size-3.5" />
-                    )}
-                  </button>
-                </div>
-                <span className="mt-2 block text-[11px] leading-relaxed text-zinc-600">
-                  Stored locally on this computer and sent only to the engine
-                  over the local WebSocket. The engine never writes it to disk.
-                </span>
-              </label>
 
               <div className="flex items-center justify-between rounded-lg border border-[#27272a] bg-[#0f0f11] p-3">
                 <div>
                   <div className="text-[13px] font-medium text-zinc-200">
-                    Detection source
+                    Retrieval pipeline
                   </div>
                   <div className="mt-0.5 text-[12px] text-zinc-500">
-                    Faithful references are parsed offline first. DeepSeek is
-                    only used as a fallback.
+                    Deterministic parser → phonetic normalizer → FTS5
+                    paraphrase search.
                   </div>
                 </div>
                 <span className="rounded-md border border-[#2b2b2f] bg-zinc-900 px-2 py-1 font-mono text-[11px] text-zinc-400">
-                  deepseek-flash
+                  SQLite
                 </span>
               </div>
             </div>

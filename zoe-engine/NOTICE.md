@@ -45,19 +45,11 @@ applications.
 
 - Source: <https://pyinstaller.org/>
 
-## OpenAI Python SDK
-
-The optional DeepSeek fallback uses the official **OpenAI Python SDK** with a
-custom `base_url` pointing at DeepSeek's OpenAI-compatible endpoint.
-
-- Source: <https://github.com/openai/openai-python>
-- License: Apache License 2.0
-
 ## Python dependencies
 
-`numpy`, `sounddevice`, `requests`, `websockets`, `soundfile`, `sherpa-onnx`,
-`openai` and `pytest` retain their own licenses. See the installed package
-metadata for details.
+`numpy`, `sounddevice`, `requests`, `websockets`, `soundfile`, `sherpa-onnx`
+and `pytest` retain their own licenses. See the installed package metadata for
+details.
 
 ## Historical Earlybird code
 

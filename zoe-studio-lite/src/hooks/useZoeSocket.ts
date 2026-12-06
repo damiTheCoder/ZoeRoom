@@ -16,6 +16,12 @@ export type ZoeDetectionMessage = {
   kind?: string;
   source?: string;
   matched_text?: string;
+  /** Full verse payload from the local engine; avoids a UI SQLite lookup. */
+  book?: string;
+  chapter?: number;
+  verse?: number;
+  text?: string;
+  translation?: string;
 };
 
 export type BibleConfigMessage = {
@@ -23,24 +29,6 @@ export type BibleConfigMessage = {
   translation?: string;
   ready?: boolean;
   verses?: number;
-};
-
-export type DeepseekConfigMessage = {
-  type: "DEEPSEEK_CONFIG";
-  enabled?: boolean;
-  hasKey?: boolean;
-  model?: string;
-};
-
-export type ZoeDetectionPendingMessage = {
-  type: "DETECTION_PENDING";
-  raw?: string;
-  source?: string;
-};
-
-export type ZoeDetectionCancelledMessage = {
-  type: "DETECTION_CANCELLED";
-  raw?: string;
 };
 
 export type ZoeDetectionCorrectionMessage = {
@@ -53,28 +41,25 @@ export type ZoeDetectionCorrectionMessage = {
   source?: string;
   matched_text?: string;
   raw?: string;
+  book?: string;
+  chapter?: number;
+  verse?: number;
+  text?: string;
+  translation?: string;
 };
 
 type ZoeSocketMessage =
   | { type: "TRANSCRIPT_LIVE"; text?: string }
   | { type: "TRANSCRIPT_SETTLED"; text?: string }
   | ZoeDetectionMessage
-  | ZoeDetectionPendingMessage
-  | ZoeDetectionCancelledMessage
   | ZoeDetectionCorrectionMessage
-  | DeepseekConfigMessage
   | BibleConfigMessage
   | { type: "AI_STATE"; listening?: boolean };
 
 type UseZoeSocketOptions = {
   url?: string;
   onDetection?: (message: ZoeDetectionMessage) => void;
-  onDetectionPending?: (message: ZoeDetectionPendingMessage) => void;
-  onDetectionCancelled?: (message: ZoeDetectionCancelledMessage) => void;
   onDetectionCorrection?: (message: ZoeDetectionCorrectionMessage) => void;
-  deepseekApiKey?: string;
-  deepseekEnabled?: boolean;
-  deepseekClearKey?: boolean;
   translationId?: string;
 };
 
@@ -85,14 +70,8 @@ type UseZoeSocketResult = {
   chunks: TranscriptChunk[];
   liveText: string;
   settledCount: number;
-  deepseekStatus: DeepseekConfigMessage | null;
   bibleStatus: BibleConfigMessage | null;
   sendCommand: (command: "START_LISTENING" | "STOP_LISTENING") => boolean;
-  sendDeepseekConfig: (
-    apiKey: string,
-    enabled: boolean,
-    clearKey?: boolean,
-  ) => boolean;
   sendBibleConfig: (translationId: string) => boolean;
   clearTranscript: () => void;
 };
@@ -108,12 +87,7 @@ const clockTime = () =>
 export function useZoeSocket({
   url = ZOE_SOCKET_URL,
   onDetection,
-  onDetectionPending,
-  onDetectionCancelled,
   onDetectionCorrection,
-  deepseekApiKey = "",
-  deepseekEnabled = true,
-  deepseekClearKey = false,
   translationId = "",
 }: UseZoeSocketOptions = {}): UseZoeSocketResult {
   const [status, setStatus] = useState<ZoeSocketStatus>("connecting");
@@ -121,8 +95,6 @@ export function useZoeSocket({
   const [settled, setSettled] = useState<TranscriptChunk[]>([]);
   const [liveText, setLiveText] = useState("");
   const [liveTime, setLiveTime] = useState(clockTime);
-  const [deepseekStatus, setDeepseekStatus] =
-    useState<DeepseekConfigMessage | null>(null);
   const [bibleStatus, setBibleStatus] = useState<BibleConfigMessage | null>(
     null,
   );
@@ -132,21 +104,12 @@ export function useZoeSocket({
   const mountedRef = useRef(true);
   const sequenceRef = useRef(0);
   const onDetectionRef = useRef(onDetection);
-  const onDetectionPendingRef = useRef(onDetectionPending);
-  const onDetectionCancelledRef = useRef(onDetectionCancelled);
   const onDetectionCorrectionRef = useRef(onDetectionCorrection);
 
   useEffect(() => {
     onDetectionRef.current = onDetection;
-    onDetectionPendingRef.current = onDetectionPending;
-    onDetectionCancelledRef.current = onDetectionCancelled;
     onDetectionCorrectionRef.current = onDetectionCorrection;
-  }, [
-    onDetection,
-    onDetectionCancelled,
-    onDetectionCorrection,
-    onDetectionPending,
-  ]);
+  }, [onDetection, onDetectionCorrection]);
 
   const handleMessage = useCallback((raw: string) => {
     let message: ZoeSocketMessage | null = null;
@@ -184,24 +147,12 @@ export function useZoeSocket({
         onDetectionRef.current?.(message);
         return;
       }
-      case "DETECTION_PENDING": {
-        onDetectionPendingRef.current?.(message);
-        return;
-      }
-      case "DETECTION_CANCELLED": {
-        onDetectionCancelledRef.current?.(message);
-        return;
-      }
       case "DETECTION_CORRECTION": {
         onDetectionCorrectionRef.current?.(message);
         return;
       }
       case "AI_STATE": {
         setListening(Boolean(message.listening));
-        return;
-      }
-      case "DEEPSEEK_CONFIG": {
-        setDeepseekStatus(message);
         return;
       }
       case "BIBLE_CONFIG": {
@@ -306,44 +257,6 @@ export function useZoeSocket({
     [],
   );
 
-  const sendDeepseekConfig = useCallback(
-    (apiKey: string, enabled: boolean, clearKey = false) => {
-      const socket = socketRef.current;
-      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-
-      const payload: Record<string, unknown> = {
-        command: "SET_DEEPSEEK_CONFIG",
-        useLlmFallback: enabled,
-      };
-      // An empty field with no explicit clear means "leave the engine's
-      // current key alone", so a DEEPSEEK_API_KEY from the environment is
-      // not wiped out on every connect.
-      if (apiKey) payload.apiKey = apiKey;
-      if (clearKey) payload.clearApiKey = true;
-
-      try {
-        socket.send(JSON.stringify(payload));
-      } catch {
-        return false;
-      }
-      return true;
-    },
-    [],
-  );
-
-  // Send changes immediately while connected. The onopen handler covers the
-  // initial connection, so this only matters when the user edits settings.
-  useEffect(() => {
-    if (status !== "open") return;
-    sendDeepseekConfig(deepseekApiKey, deepseekEnabled, deepseekClearKey);
-  }, [
-    deepseekApiKey,
-    deepseekEnabled,
-    deepseekClearKey,
-    sendDeepseekConfig,
-    status,
-  ]);
-
   const sendBibleConfig = useCallback((translation: string) => {
     const socket = socketRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -393,10 +306,8 @@ export function useZoeSocket({
     chunks,
     liveText,
     settledCount: settled.length,
-    deepseekStatus,
     bibleStatus,
     sendCommand,
-    sendDeepseekConfig,
     sendBibleConfig,
     clearTranscript,
   };

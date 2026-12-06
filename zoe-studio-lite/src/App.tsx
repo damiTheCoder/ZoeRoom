@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
 import { TopNav, type StudioTab } from "@/components/top-nav";
 import { LiveTranscriptPanel } from "@/components/panels/live-transcript-panel";
 import { RecentDetectionsPanel } from "@/components/panels/recent-detections-panel";
@@ -24,10 +23,8 @@ import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useVersions } from "@/hooks/use-versions";
 import {
   useZoeSocket,
-  type ZoeDetectionCancelledMessage,
   type ZoeDetectionCorrectionMessage,
   type ZoeDetectionMessage,
-  type ZoeDetectionPendingMessage,
 } from "@/hooks/useZoeSocket";
 import {
   blackProjector,
@@ -50,33 +47,6 @@ const LOADING_VERSE: Verse = {
   text: "Loading scripture…",
 };
 
-// DeepSeek settings live in the browser so they survive restarts. The key is
-// only forwarded to the local engine over the WebSocket; it is never written
-// to disk by the engine.
-const DEEPSEEK_STORAGE_KEY = "zoe.deepseek.settings";
-
-type DeepseekSettings = {
-  enabled: boolean;
-  apiKey: string;
-};
-
-function loadDeepseekSettings(): DeepseekSettings {
-  const fallback: DeepseekSettings = { enabled: true, apiKey: "" };
-  if (typeof window === "undefined") return fallback;
-
-  try {
-    const raw = window.localStorage.getItem(DEEPSEEK_STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<DeepseekSettings>;
-    return {
-      enabled: parsed.enabled !== false,
-      apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
-    };
-  } catch {
-    return fallback;
-  }
-}
-
 function App() {
   const [activeTab, setActiveTab] = useState<StudioTab>("Scriptures");
   const [live, setLive] = useState(true);
@@ -98,7 +68,6 @@ function App() {
     source,
     loadChapter,
     loadChapterForTranslation,
-    findVerseForTranslation,
     search: searchBible,
   } = useBible("Genesis", 1, selectedTranslationId);
 
@@ -107,8 +76,6 @@ function App() {
   const [history, setHistory] = useState<Verse[]>([]);
   const [queue, setQueue] = useState<Verse[]>([]);
   const [detections, setDetections] = useState<Detection[]>([]);
-  const [deepseek, setDeepseek] = useState<DeepseekSettings>(loadDeepseekSettings);
-  const [deepseekClearKey, setDeepseekClearKey] = useState(false);
   const [highlights, setHighlights] = useState<TranscriptHighlight[]>([]);
 
   const [search, setSearch] = useState("");
@@ -125,40 +92,6 @@ function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [keywordSearch, setKeywordSearch] = useState(true);
-  const [aiSearch, setAiSearch] = useState(false);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        DEEPSEEK_STORAGE_KEY,
-        JSON.stringify(deepseek),
-      );
-    } catch {
-      // Storage can be unavailable (private mode); settings still work for
-      // this session because the engine receives them over the socket.
-    }
-  }, [deepseek]);
-
-  // On first launch, seed the key from the machine's provisioned secret so the
-  // Settings field and the engine both have it without retyping. A key the
-  // user already saved in localStorage wins.
-  useEffect(() => {
-    if (!isTauri()) return;
-    let cancelled = false;
-    void invoke<string | null>("read_deepseek_key")
-      .then((key) => {
-        if (cancelled || !key) return;
-        setDeepseek((current) =>
-          current.apiKey ? current : { ...current, apiKey: key },
-        );
-      })
-      .catch(() => {
-        // No provisioned key; the user can paste one in Settings.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
   // Transcript highlights expire after six seconds (the CSS also fades them
   // out during the last quarter of that window).
@@ -249,9 +182,7 @@ function App() {
       confidence,
       detectedAt: "now",
       source:
-        source === "deepseek" ||
-        source === "paraphrase" ||
-        source === "streaming"
+        source === "paraphrase" || source === "streaming"
           ? source
           : "sensevoice",
       kind: kind || "direct",
@@ -279,39 +210,22 @@ function App() {
     // Manual queue: never auto-present or arm a timer here.
   };
 
-  const updateDetectionVerse = (id: string, verse: Verse) => {
-    setDetections((current) =>
-      current.map((item) =>
-        item.id === id ? { ...item, ...verse, id, loading: false } : item,
-      ),
-    );
-  };
-
-  const markDetectionUnavailable = (id: string, message: string) => {
-    setDetections((current) =>
-      current.map((item) =>
-        item.id === id ? { ...item, text: message, loading: false } : item,
-      ),
-    );
-  };
-
   const handleDetection = (message: ZoeDetectionMessage) => {
     const reference = message.reference?.trim();
     if (!reference) return;
-
-    // Remove the DeepSeek "Checking..." placeholder for this transcript.
-    if (message.raw) {
-      setDetections((current) =>
-        current.filter(
-          (item) => !(item.pending && item.raw === message.raw),
-        ),
-      );
-    }
 
     // The engine can report a range ("John 3:16-17"); resolve its first verse.
     const single = reference.replace(/(\d+)\s*[-–]\s*\d+/, "$1");
     const parsed = parseReference(single);
     if (!parsed || parsed.verse == null) return;
+
+    const book = message.book?.trim() || parsed.book;
+    const chapter =
+      typeof message.chapter === "number" ? message.chapter : parsed.chapter;
+    const verse =
+      typeof message.verse === "number" ? message.verse : parsed.verse;
+    const text = typeof message.text === "string" ? message.text.trim() : "";
+    const hasText = text.length > 0;
 
     const rawConfidence =
       typeof message.confidence === "number" ? message.confidence : 0;
@@ -322,49 +236,27 @@ function App() {
       pushHighlight(message.matched_text ?? reference, highlightKind);
     }
 
-    // Manual queue: the card appears immediately, but nothing is queued or
-    // presented until the operator clicks Add to queue / Present.
-    const pendingId = `det-${parsed.book}-${parsed.chapter}-${parsed.verse}`;
-    const pendingVerse: Verse = {
-      id: pendingId,
-      book: parsed.book,
-      chapter: parsed.chapter,
-      verse: parsed.verse,
-      text: "Loading verse…",
-      loading: true,
+    // The local engine sends the full verse in the detection payload, so the
+    // card renders immediately. A missing verse means the reference does not
+    // exist in the active translation (for example 1 Corinthians 5:17).
+    const detectionId = `det-${book}-${chapter}-${verse}`;
+    const detectionVerse: Verse = {
+      id: detectionId,
+      book,
+      chapter,
+      verse,
+      text: hasText ? text : "Verse not found in this translation",
+      loading: false,
     };
 
     registerDetection(
-      pendingVerse,
+      detectionVerse,
       rawConfidence,
       message.source,
       message.kind,
       message.matched_text,
-      true,
+      false,
     );
-
-    void findVerseForTranslation(
-      selectedTranslationId,
-      parsed.book,
-      parsed.chapter,
-      parsed.verse,
-    )
-      .then((verse) => {
-        if (!verse) {
-          markDetectionUnavailable(
-            pendingId,
-            "Verse not found in this translation",
-          );
-          return;
-        }
-        updateDetectionVerse(pendingId, verse);
-      })
-      .catch(() => {
-        markDetectionUnavailable(
-          pendingId,
-          "Could not load the verse text",
-        );
-      });
   };
 
   const handleDetectionCorrection = (
@@ -398,56 +290,22 @@ function App() {
       source: message.source,
       matched_text: message.matched_text,
       raw: message.raw,
+      book: message.book,
+      chapter: message.chapter,
+      verse: message.verse,
+      text: message.text,
+      translation: message.translation,
     });
-  };
-
-  const handleDetectionPending = (
-    message: ZoeDetectionPendingMessage,
-  ) => {    const raw = message.raw?.trim();
-    if (!raw) return;
-    const id = `checking-${raw.toLowerCase()}`;
-    const pending: Detection = {
-      id,
-      book: "",
-      chapter: 0,
-      verse: 0,
-      text: "",
-      confidence: 0,
-      detectedAt: "now",
-      source: "deepseek",
-      kind: "checking",
-      pending: true,
-      raw,
-    };
-    setDetections((current) =>
-      [pending, ...current.filter((item) => item.id !== id)].slice(0, 8),
-    );
-  };
-
-  const handleDetectionCancelled = (
-    message: ZoeDetectionCancelledMessage,
-  ) => {
-    const raw = message.raw?.trim();
-    if (!raw) return;
-    setDetections((current) =>
-      current.filter((item) => !(item.pending && item.raw === raw)),
-    );
   };
 
   const {
     chunks: transcriptChunks,
     listening,
     connected: engineConnected,
-    deepseekStatus,
     sendCommand,
   } = useZoeSocket({
     onDetection: handleDetection,
-    onDetectionPending: handleDetectionPending,
-    onDetectionCancelled: handleDetectionCancelled,
     onDetectionCorrection: handleDetectionCorrection,
-    deepseekApiKey: deepseek.apiKey,
-    deepseekEnabled: deepseek.enabled,
-    deepseekClearKey,
     translationId: selectedTranslationId,
   });
 
@@ -796,20 +654,6 @@ function App() {
         onToggleBlackout={handleToggleBlackout}
         onClear={clearOutput}
         installedTranslationCount={versions.installed.length}
-        deepseekEnabled={deepseek.enabled}
-        deepseekApiKey={deepseek.apiKey}
-        deepseekKeyReady={
-          deepseekStatus?.hasKey ?? deepseek.apiKey.trim().length > 0
-        }
-        onDeepseekEnabledChange={(enabled) =>
-          setDeepseek((current) => ({ ...current, enabled }))
-        }
-        onDeepseekApiKeyChange={(apiKey) => {
-          const clearing =
-            deepseek.apiKey.length > 0 && apiKey.length === 0;
-          setDeepseekClearKey(clearing);
-          setDeepseek((current) => ({ ...current, apiKey }));
-        }}
         versionsPanel={
           <VersionManager
             installed={versions.installed}
@@ -886,9 +730,7 @@ function App() {
             searching={searching}
             source={source}
             keywordSearch={keywordSearch}
-            aiSearch={aiSearch}
             onToggleKeyword={() => setKeywordSearch((value) => !value)}
-            onToggleAi={() => setAiSearch((value) => !value)}
             onPrevious={() => moveSelection(-1)}
             onNext={() => moveSelection(1)}
             onSelectVerse={selectVerse}

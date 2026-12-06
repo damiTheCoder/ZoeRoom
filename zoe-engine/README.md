@@ -235,11 +235,6 @@ short noisy segments. If no updates appear, check the microphone device,
 | `DEDUP_WINDOW_SECONDS` | `30` | Duplicate suppression window |
 | `TAIL_WORDS` | `24` | Recent words considered for a reference |
 | `HTTP_TIMEOUT_SECONDS` | `3.0` | Queue POST timeout |
-| `DEEPSEEK_API_KEY` | `""` | DeepSeek key (optional; can be pushed at runtime) |
-| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | OpenAI-compatible endpoint |
-| `DEEPSEEK_MODEL` | `deepseek-flash` | Model used for the fallback |
-| `USE_LLM_FALLBACK` | `true` | Enable the DeepSeek correction layer |
-| `DEEPSEEK_TIMEOUT` | `10.0` | Per-request timeout in seconds |
 | `ZOE_BIBLE_DB` | app's `bible.db` | SQLite library used for paraphrase FTS |
 | `ZOE_BIBLE_TRANSLATION` | `eng-kjv2006` | Initial paraphrase translation |
 | `ZOE_PARAPHRASE_MIN_WORDS` | `5` | Shortest quote phrase checked |
@@ -252,9 +247,8 @@ Environment overrides include `ZOE_QUEUE_ENDPOINT`, `ZOE_TRIGGER_ENDPOINT`,
 `ZOE_DETECTION_ENDPOINT`, `ZOE_TRANSCRIPT_ENDPOINT`, `ZOE_SENSEVOICE_MODEL_DIR`,
 `ZOE_ASR_LANGUAGE`, `ZOE_ASR_THREADS`, `ZOE_PARTIAL_INTERVAL`, `ZOE_VAD_*`,
 `ZOE_RMS_THRESHOLD`, `ZOE_AUDIO_*`, `ZOE_HTTP_TIMEOUT`, `ZOE_DEBUG_ASR`,
-`ZOE_AUTO_TRIGGER_DELAY`, `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL`,
-`DEEPSEEK_MODEL`, `USE_LLM_FALLBACK`, `DEEPSEEK_TIMEOUT`, `ZOE_BIBLE_*`,
-`ZOE_PARAPHRASE_*`, `USE_STREAMING_PARTIALS` and `ZOE_STREAMING_*`.
+`ZOE_AUTO_TRIGGER_DELAY`, `ZOE_BIBLE_*`, `ZOE_PARAPHRASE_*`,
+`USE_STREAMING_PARTIALS` and `ZOE_STREAMING_*`.
 
 ### Audio diagnostics and VAD
 
@@ -304,9 +298,9 @@ Direct references no longer wait for the VAD final segment:
   **reference** for 10 s, so a longer phrase for the same verse cannot queue it
   twice.
 
-DeepSeek now announces a slow check with `DETECTION_PENDING`, then emits the
-real `DETECTION` or a `DETECTION_CANCELLED`. The studio renders a low-confidence
-"Checking…" card while the API call runs.
+There is no network fallback in Phase 12. Every reference, including messy
+phonetic input, is resolved locally by the deterministic parser, the phonetic
+normalizer, and the SQLite FTS5 paraphrase index.
 
 **Measured limit:** on this 4-core/8 GB host, decoding a 2.5 s SenseVoice
 partial still takes about 1.3 s under load. The audio-thread backlog is gone
@@ -358,13 +352,34 @@ disable it and the Phase 9 partial path remains available.
 
 `paraphrase_matcher.py` handles quotes that do not cite a reference ("The Lord
 is my shepherd"). It opens the same `bible.db` the studio uses (passed through
-`ZOE_BIBLE_DB`) and builds an **in-memory FTS5 index** for the selected
-translation. For the KJV that is about 31k verses and takes roughly 0.3 s. The
-source database is opened read-only and is never modified.
+`ZOE_BIBLE_DB`) and builds an in-memory FTS5 table for the selected translation:
+
+```sql
+CREATE VIRTUAL TABLE verses_fts USING fts5(
+  text,
+  translation UNINDEXED,
+  book UNINDEXED,
+  chapter UNINDEXED,
+  verse UNINDEXED
+);
+```
+
+For the KJV that is about 31k verses and takes roughly 1.2 s at startup. The
+source database is opened read-only and is never modified; the FTS table is
+rebuilt when the studio changes translation. Queries use the requested shape:
+
+```sql
+SELECT book, chapter, verse, text FROM verses_fts
+WHERE verses_fts MATCH ? AND translation = ?
+ORDER BY rank LIMIT 1;
+```
+
+Measured query latency on this host is **2–8 ms** for a five-to-seven word
+phrase, so a paraphrase detection is ready well under the 50 ms target.
 
 - A `RollingBuffer` keeps the last 15 words. Both `TRANSCRIPT_LIVE` partials and
   finalized segments feed it, without duplicating the in-progress segment.
-- The scanner only queries after the buffer has been stable for **500 ms**.
+- The scanner only queries after the buffer has been stable for **0.2 s**.
 - It tries the longest 5-7 word windows first and requires an exact FTS5 phrase
   match. Confidence is `0.86` for five words, up to `0.92` for seven.
 - A direct reference found in the rolling buffer wins: the paraphrase scanner
@@ -373,57 +388,37 @@ source database is opened read-only and is never modified.
   between paraphrase detections.
 - The studio sends `SET_BIBLE_CONFIG` with the selected `translationId`; the
   engine rebuilds the in-memory index when it changes.
+- While the index is built, the engine also keeps a `(book, chapter, verse)`
+  text map. Every `DETECTION` includes the full verse text, so the React studio
+  renders the card without a second SQLite query.
 
 Example event:
 
 ```json
-{"type":"DETECTION","reference":"Psalms 23:1","confidence":0.89,
+{"type":"DETECTION","reference":"John 3:16","book":"John","chapter":3,
+ "verse":16,"translation":"eng-kjv2006","confidence":0.92,
  "kind":"paraphrase","source":"paraphrase",
- "matched_text":"the lord is my shepherd","passed":true}
+ "text":"For God so loved the world, that he gave his only begotten Son, …",
+ "matched_text":"god so loved the world that he","passed":true}
 ```
 
-When the local index finds nothing, a stable buffer of at least five words with
-scripture vocabulary (Lord, Jesus, shepherd, grace, …) can be sent to DeepSeek
-as a paraphrase check. That call is throttled to at most once every six seconds
-and skipped when the local match already succeeded.
+### Phonetic reference normalization
 
-### DeepSeek correction layer
+`phonetic_parser.py` is a small, word-bounded dictionary applied before every
+streaming partial, SenseVoice partial, and final transcript reaches the parser:
 
-`deepseek_extractor.py` uses the official OpenAI Python SDK with
-`base_url=https://api.deepseek.com`. When a settled transcript cannot be parsed
-deterministically, and a cheap scripture-vocabulary pre-filter passes, the
-engine asks DeepSeek for `{book, chapter, verse}` using
-`response_format={"type":"json_object"}`. The request runs on a daemon thread,
-so it never blocks audio processing, and a sequence guard drops results that a
-newer transcript has superseded.
+| Spoken / ASR text | Normalized |
+| --- | --- |
+| `5 Corinthians` | `2 Corinthians` |
+| `first cor` / `1st cor` | `1 Corinthians` |
+| `second cor` / `2nd cor` | `2 Corinthians` |
+| `cha` / `ch` | `chapter` |
+| `vers` / `vrs` | `verse` |
 
-The system prompt tells the model that the input is raw speech-to-text and may
-contain phonetic errors, with the expected repairs (`5 Corinthians` →
-`1 Corinthians`, `first grade` → `first chapter`). A deterministic transcript
-pre-check also forces the `5 Corinthians` repair even if the model chooses the
-wrong numbered book. `deepseek-flash` is tried first; because it is a reasoning
-model, it gets a 1024-token completion budget, and the extractor retries with
-`deepseek-chat` when the flash response is empty, `NONE`, or unusable. Both
-models use the same JSON-object response format.
-
-The Studio can push runtime settings over the WebSocket, so the key never has
-to be baked into the binary:
-
-```json
-{"command":"SET_DEEPSEEK_CONFIG","apiKey":"sk-…","useLlmFallback":true}
-{"command":"GET_DEEPSEEK_CONFIG"}
-```
-
-The engine replies with
-`{"type":"DEEPSEEK_CONFIG","enabled":true,"hasKey":true,"model":"deepseek-flash"}`.
-
-An empty `apiKey` leaves the current key unchanged (so an environment key is
-not wiped on every connect); send `"clearApiKey": true` to remove it.
-
-For a provisioned machine, the key may instead live in
-`~/.zoe/deepseek.key` (mode `600`). `config.py` reads that file when
-`DEEPSEEK_API_KEY` is not set, and the Tauri shell exposes it to the studio so
-Settings → AI is pre-filled on first launch.
+The replacements are case-aware, so uppercase streaming text stays uppercase.
+Ordinary words such as “which” and “Christ” are untouched. The deterministic
+parser still owns book/chapter/verse validation; the normalizer only repairs
+the words ASR commonly clips.
 
 
 SenseVoice is CTC-only and does not expose per-word confidence. Final segments
@@ -447,12 +442,9 @@ Zoe Studio exposes the React bridge at `ws://127.0.0.1:17891`:
 | `TRANSCRIPT_LIVE` | `{"type":"TRANSCRIPT_LIVE","text":"sixteen","settled":"John three"}` |
 | `AI_STATE` | `{"type":"AI_STATE","listening":true}` |
 | `QUEUE_UPDATE` | `{"type":"QUEUE_UPDATE","title":"John 3:16","has_pending":true}` |
-| `DETECTION` | `{"type":"DETECTION","raw":"John three sixteen","reference":"John 3:16","confidence":0.95,"passed":true,"kind":"direct","source":"sensevoice","matched_text":"John three sixteen"}` |
-| `DETECTION` (paraphrase) | `{"type":"DETECTION","reference":"Psalms 23:1","confidence":0.89,"passed":true,"kind":"paraphrase","source":"paraphrase","matched_text":"the lord is my shepherd"}` |
-| `DETECTION_PENDING` | `{"type":"DETECTION_PENDING","raw":"Turn to 5 Corinthians…","source":"deepseek"}` |
-| `DETECTION_CANCELLED` | `{"type":"DETECTION_CANCELLED","raw":"Turn to 5 Corinthians…"}` |
-| `DETECTION_CORRECTION` | `{"type":"DETECTION_CORRECTION","previous":"John 3:6","reference":"John 3:16","confidence":0.95,"passed":true,"kind":"direct","source":"streaming","matched_text":"JOHN CHAPTER THREE VERSE SIXTEEN"}` |
-| `DEEPSEEK_CONFIG` | `{"type":"DEEPSEEK_CONFIG","enabled":true,"hasKey":true,"model":"deepseek-flash"}` |
+| `DETECTION` | `{"type":"DETECTION","raw":"John three sixteen","reference":"John 3:16","book":"John","chapter":3,"verse":16,"translation":"eng-kjv2006","text":"For God so loved…","confidence":0.95,"passed":true,"kind":"direct","source":"sensevoice","matched_text":"John three sixteen"}` |
+| `DETECTION` (paraphrase) | `{"type":"DETECTION","reference":"Psalms 23:1","book":"Psalms","chapter":23,"verse":1,"text":"The LORD is my shepherd…","confidence":0.89,"passed":true,"kind":"paraphrase","source":"paraphrase","matched_text":"the lord is my shepherd"}` |
+| `DETECTION_CORRECTION` | `{"type":"DETECTION_CORRECTION","previous":"John 3:6","reference":"John 3:16","book":"John","chapter":3,"verse":16,"text":"For God so loved…","confidence":0.95,"passed":true,"kind":"direct","source":"streaming","matched_text":"JOHN CHAPTER THREE VERSE SIXTEEN"}` |
 | `BIBLE_CONFIG` | `{"type":"BIBLE_CONFIG","translation":"eng-kjv2006","ready":true,"verses":31102}` |
 | `ERROR` | `{"type":"ERROR","error":"Unknown command"}` |
 
@@ -464,7 +456,6 @@ Commands from React:
 { "command": "TOGGLE_LISTEN", "state": true }
 { "command": "SEARCH_VERSE", "reference": "John 3:16" }
 { "command": "SET_BIBLE_CONFIG", "translationId": "eng-kjv2006" }
-{ "command": "SET_DEEPSEEK_CONFIG", "apiKey": "sk-…", "useLlmFallback": true }
 ```
 
 ## Standalone binary / Tauri sidecar
@@ -476,10 +467,10 @@ cd zoe-engine
 .venv/bin/python -m PyInstaller --noconfirm zoe-engine-bin.spec
 ```
 
-The spec bundles sherpa-onnx, sounddevice and the OpenAI SDK (used by the
-DeepSeek fallback). The output is `zoe-engine/dist/zoe-engine-bin` (about
-55 MB). Models stay as separate resources so the onefile does not have to
-extract a 228 MB model on every launch.
+The spec bundles sherpa-onnx and sounddevice. The output is
+`zoe-engine/dist/zoe-engine-bin` (about 53 MB). Models stay as separate
+resources so the onefile does not have to extract a 228 MB model on every
+launch.
 
 `zoe-ui/scripts/prepare-sensevoice.mjs` performs this build and stages:
 
@@ -514,8 +505,11 @@ python -m unittest -v test_scripture_parser
 # detection telemetry / gate classification
 python -m unittest -v test_detection_events
 
-# DeepSeek fallback parsing and DETECTION wiring (no network)
-python -m unittest -v test_deepseek_fallback
+# phonetic normalization and direct-reference integration
+python -m unittest -v test_phonetic_parser
+
+# FTS5 latency, full-verse payloads, and no-network detection
+python -m unittest -v test_local_retrieval
 
 # audio diagnostics and VAD defaults
 python -m unittest -v test_audio_diagnostics
@@ -551,8 +545,8 @@ zoe-engine/
 ├── config.py                 # tunables and endpoints
 ├── main.py                   # VAD + SenseVoice loop, headless stdin control
 ├── scripture_parser.py       # deterministic parser (unchanged)
-├── deepseek_extractor.py     # optional DeepSeek fallback (OpenAI SDK)
-├── paraphrase_matcher.py     # in-memory FTS5 paraphrase detection
+├── phonetic_parser.py        # word-bounded ASR reference normalization
+├── paraphrase_matcher.py     # in-memory FTS5 paraphrase + verse text
 ├── streaming_asr.py          # streaming Zipformer direct-reference path
 ├── ws_bridge.py              # WebSocket bridge for the React studio
 ├── zoe_client.py             # queue, trigger, detection, transcript clients
@@ -562,7 +556,8 @@ zoe-engine/
 ├── dist/zoe-engine-bin       # PyInstaller output
 ├── test_scripture_parser.py
 ├── test_detection_events.py
-├── test_deepseek_fallback.py
+├── test_phonetic_parser.py
+├── test_local_retrieval.py
 ├── test_audio_diagnostics.py
 ├── test_paraphrase_matcher.py
 ├── test_partial_reference.py

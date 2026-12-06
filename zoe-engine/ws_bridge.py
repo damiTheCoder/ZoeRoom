@@ -59,7 +59,7 @@ class WebSocketBridge:
 
         ``on_command`` receives the upper-cased command string, while
         ``on_message`` receives the full decoded JSON object so callers can
-        read command arguments (for example a DeepSeek API key).
+        read command arguments (for example a Bible translation id).
         """
         self._on_command = on_command
         self._on_message = on_message

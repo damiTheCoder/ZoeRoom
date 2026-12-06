@@ -304,23 +304,6 @@ fn prepare_bible_database(app: tauri::AppHandle) -> Result<String, String> {
     copy_bible_database(&app).map(|path| path.to_string_lossy().into_owned())
 }
 
-/// Return the DeepSeek key provisioned in ``~/.zoe/deepseek.key``.
-///
-/// The studio uses this once to seed Settings → AI on first launch, so the
-/// key never has to be checked into the frontend or the sidecar binary.
-#[tauri::command]
-fn read_deepseek_key() -> Option<String> {
-    let home = std::env::var("HOME").ok()?;
-    let path = PathBuf::from(home).join(".zoe").join("deepseek.key");
-    let key = std::fs::read_to_string(path).ok()?;
-    let key = key.trim().to_string();
-    if key.is_empty() {
-        None
-    } else {
-        Some(key)
-    }
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -329,8 +312,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
             prepare_bible_database,
-            list_installed_translations,
-            read_deepseek_key
+            list_installed_translations
         ])
         .setup(|app| {
             // Keep the borderless projector hidden until Present explicitly
