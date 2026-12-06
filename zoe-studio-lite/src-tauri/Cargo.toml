@@ -1,7 +1,7 @@
 [package]
 name = "zoe-studio-lite"
-version = "0.1.0"
-description = "Zoe Room — live scripture presentation studio"
+version = "1.0.0"
+description = "Zoe Studio Lite — live scripture presentation studio"
 authors = ["Zoe Room"]
 edition = "2024"
 

@@ -1,0 +1,158 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: "22"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  build-macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: zoe-studio-lite/package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Download bundled runtime assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zoe-assets"
+          gh release download runtime-assets \
+            --pattern "zoe-runtime-assets.tar.gz" \
+            --dir "$RUNNER_TEMP/zoe-assets" \
+            --clobber
+          mkdir -p zoe-studio-lite/src-tauri/resources
+          tar -xzf "$RUNNER_TEMP/zoe-assets/zoe-runtime-assets.tar.gz" \
+            -C zoe-studio-lite/src-tauri/resources
+
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r zoe-engine/requirements.txt
+
+      - name: Build engine sidecar
+        run: |
+          set -euo pipefail
+          cd zoe-engine
+          python -m PyInstaller --noconfirm zoe-engine-bin.spec
+          mkdir -p ../zoe-studio-lite/src-tauri/binaries
+          cp dist/zoe-engine-bin \
+            ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-aarch64-apple-darwin
+          chmod +x \
+            ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-aarch64-apple-darwin
+
+      - name: Install JavaScript dependencies
+        working-directory: zoe-studio-lite
+        run: npm ci
+
+      - name: Build Zoe Studio Lite
+        working-directory: zoe-studio-lite
+        run: npm run tauri build -- --target aarch64-apple-darwin --bundles dmg
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoe-studio-lite-macos-aarch64
+          path: zoe-studio-lite/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  build-windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: zoe-studio-lite/package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Download bundled runtime assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/zoe-assets"
+          gh release download runtime-assets \
+            --pattern "zoe-runtime-assets.tar.gz" \
+            --dir "$RUNNER_TEMP/zoe-assets" \
+            --clobber
+          mkdir -p zoe-studio-lite/src-tauri/resources
+          tar -xzf "$RUNNER_TEMP/zoe-assets/zoe-runtime-assets.tar.gz" \
+            -C zoe-studio-lite/src-tauri/resources
+
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r zoe-engine/requirements.txt
+
+      - name: Build engine sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd zoe-engine
+          python -m PyInstaller --noconfirm zoe-engine-bin.spec
+          mkdir -p ../zoe-studio-lite/src-tauri/binaries
+          cp dist/zoe-engine-bin.exe \
+            ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-x86_64-pc-windows-msvc.exe
+
+      - name: Install JavaScript dependencies
+        working-directory: zoe-studio-lite
+        run: npm ci
+
+      - name: Build Zoe Studio Lite
+        working-directory: zoe-studio-lite
+        run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles msi,nsis
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoe-studio-lite-windows-x64
+          path: |
+            zoe-studio-lite/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            zoe-studio-lite/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error

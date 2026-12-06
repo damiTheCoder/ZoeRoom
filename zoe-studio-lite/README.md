@@ -1,11 +1,14 @@
-# Zoe Room
+# Zoe Studio Lite
 
 A premium, desktop-first live scripture presentation studio built with Tauri 2,
-React, TypeScript, Vite, Tailwind CSS v4, shadcn/ui, Lucide, and SQLite.
+React, TypeScript, Vite, Tailwind CSS v4, shadcn/ui, Lucide, and SQLite. The
+on-screen congregation brand is **Zoe Room**.
 
 ## Brand
 
-- Product name: **Zoe Room**.
+- Product and installer name: **Zoe Studio Lite**
+  (`com.zoestudio.lite`).
+- On-screen brand: **Zoe Room**.
 - Logo: `src/assets/zoe-room-logo.png` (white background removed; transparent
   outside the circular mark), also used for the app icons and favicon.
 - Typeface: **Glacial Indifference** (SIL Open Font License) is bundled in
@@ -759,6 +762,60 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - Vite serves `src-tauri/splash.html` at `/splash.html` in development and
   emits it into `dist/splash.html` for production.
 
+## Phase 24 — Production release
+
+- Product name: **Zoe Studio Lite**; version `1.0.0`; identifier
+  `com.zoestudio.lite`.
+- The Windows MSI uses the `en-US` WiX language.
+- `NSMicrophoneUsageDescription` is present in `src-tauri/Info.plist`.
+- `.github/workflows/release.yml` builds on `v*` tags:
+  - macOS Apple Silicon: sidecar + `npm run tauri build` → `.dmg`.
+  - Windows x64: sidecar `.exe` + `npm run tauri build` → `.msi` and `.exe`.
+- The large Bible database and ASR models are not committed. The workflow
+  downloads them from the `runtime-assets` GitHub release before building.
+- On first launch, the app migrates slides, songs, media, and the warm Bible
+  database from the old development identifier
+  `com.daminathan.zoe-studio-lite` into `com.zoestudio.lite`.
+
+## Install
+
+### macOS
+
+1. Download the `.dmg` from the GitHub Actions artifact or release.
+2. Open the DMG and drag **Zoe Studio Lite** into **Applications**.
+3. For an ad-hoc/local build, right-click the app and choose **Open**, or use
+   **System Settings → Privacy & Security → Open Anyway**.
+4. On first launch, click **Record** and allow microphone access when macOS
+   asks. If it was denied, enable **Zoe Studio Lite** under
+   **System Settings → Privacy & Security → Microphone**.
+5. App data lives in
+   `~/Library/Application Support/com.zoestudio.lite` (`bible.db`,
+   `studio.db`, and `media/`).
+
+### Windows
+
+1. Download the `.msi` or NSIS setup `.exe` from the GitHub Actions artifact or
+   release.
+2. Run the installer. If SmartScreen appears, choose **More info → Run anyway**.
+3. Allow microphone access under
+   **Settings → Privacy & security → Microphone** and enable
+   **Let desktop apps access your microphone**.
+4. If no input is detected, choose the correct microphone as the Windows
+   default input device, then restart the app.
+5. App data lives in `%APPDATA%\com.zoestudio.lite` (`bible.db`, `studio.db`,
+   and `media\`).
+
+### Microphone troubleshooting
+
+- Click **Record** once and wait for the macOS/Windows permission prompt.
+- macOS development builds also need microphone access for the terminal or
+  editor that launched `npm run tauri dev`.
+- Windows only exposes microphone permission to the packaged app after the
+  privacy setting above is enabled; a restart of the app is required after
+  changing it.
+- If the level meter stays flat, confirm the correct input device in the OS
+  sound settings and check that no other app is holding the microphone.
+
 ## Run
 
 ```bash
@@ -778,6 +835,35 @@ Build the frontend and check the Rust side:
 npm run build
 cd src-tauri && cargo check
 ```
+
+### Production build
+
+The packaged app needs the engine sidecar and the large runtime resources
+(`bible.db`, `models/`). For a local build, place them in
+`src-tauri/binaries/` and `src-tauri/resources/` before running:
+
+```bash
+# macOS Intel example
+cd zoe-engine
+.venv/bin/python -m PyInstaller --noconfirm zoe-engine-bin.spec
+cp dist/zoe-engine-bin \
+   ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-x86_64-apple-darwin
+
+cd ../zoe-studio-lite
+npm run tauri build
+
+# Ad-hoc sign the resulting app
+codesign --force --deep --sign - \
+  "src-tauri/target/release/bundle/macos/Zoe Studio Lite.app"
+```
+
+For Apple Silicon, use the `aarch64-apple-darwin` sidecar suffix. On Windows,
+build with PyInstaller and copy `zoe-engine-bin.exe` to
+`src-tauri/binaries/zoe-engine-bin-x86_64-pc-windows-msvc.exe`, then run
+`npm run tauri build -- --bundles msi,nsis`.
+
+The GitHub Actions workflow handles the sidecar and runtime assets
+automatically when a `v*` tag is pushed.
 
 ## Structure
 

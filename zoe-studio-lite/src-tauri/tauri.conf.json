@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Zoe Room",
-  "version": "0.1.0",
-  "identifier": "com.daminathan.zoe-studio-lite",
+  "productName": "Zoe Studio Lite",
+  "version": "1.0.0",
+  "identifier": "com.zoestudio.lite",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Zoe Room",
+        "title": "Zoe Studio Lite",
         "width": 1280,
         "height": 760,
         "minWidth": 1180,
@@ -26,7 +26,7 @@
       },
       {
         "label": "splash",
-        "title": "Zoe Studio",
+        "title": "Zoe Studio Lite",
         "url": "/splash.html",
         "width": 1000,
         "height": 600,
@@ -87,6 +87,11 @@
     "macOS": {
       "infoPlist": "Info.plist",
       "entitlements": "entitlements.plist"
+    },
+    "windows": {
+      "wix": {
+        "language": "en-US"
+      }
     },
     "icon": [
       "icons/32x32.png",
