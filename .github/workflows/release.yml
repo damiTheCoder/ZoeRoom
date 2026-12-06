@@ -142,7 +142,7 @@ jobs:
 
       - name: Install JavaScript dependencies
         working-directory: zoe-studio-lite
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Build Zoe Studio Lite
         working-directory: zoe-studio-lite
