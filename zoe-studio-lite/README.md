@@ -741,6 +741,24 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - `Space`, `Escape`, and `ArrowUp` / `ArrowDown` work in all three tabs.
   Switching tabs resets the active selection to the first item in that tab.
 
+## Phase 23 — Premium splash screen
+
+- `src-tauri/splash.html` is a 1000 × 600 undecorated startup window with a
+  60/40 split, the Zoe Room mark, a bold welcome headline, and a thin orange
+  loading bar along the bottom of the left panel.
+- The right panel uses `public/splash-mountain.jpg` as its full-height image.
+  Replace that file with another image to customise the splash.
+- The main React window loads hidden behind the splash. React emits
+  `app_ready` once the installed translations, the Bible database, and the
+  Python engine socket are ready.
+- Rust waits for `app_ready`, keeps the splash visible for at least two
+  seconds, runs the CSS finish animation, closes the splash, and reveals the
+  main window.
+- A 15-second Rust fallback and a 12-second React fallback reveal the main
+  window if a dependency fails, so the app never stays stuck on the splash.
+- Vite serves `src-tauri/splash.html` at `/splash.html` in development and
+  emits it into `dist/splash.html` for production.
+
 ## Run
 
 ```bash

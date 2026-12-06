@@ -20,8 +20,28 @@
         "minHeight": 720,
         "center": true,
         "resizable": true,
+        "visible": false,
         "theme": "Dark",
         "backgroundColor": "#0a0a0b"
+      },
+      {
+        "label": "splash",
+        "title": "Zoe Studio",
+        "url": "/splash.html",
+        "width": 1000,
+        "height": 600,
+        "minWidth": 1000,
+        "minHeight": 600,
+        "maxWidth": 1000,
+        "maxHeight": 600,
+        "center": true,
+        "resizable": false,
+        "decorations": false,
+        "visible": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "theme": "Light",
+        "backgroundColor": "#f7f5f1"
       },
       {
         "label": "projector",

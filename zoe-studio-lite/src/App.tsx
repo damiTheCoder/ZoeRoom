@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { TopNav, type StudioTab } from "@/components/top-nav";
 import { AudioCapturePanel } from "@/components/panels/audio-capture-panel";
@@ -152,6 +153,7 @@ function App() {
   // Shared with the scripture browser so Cmd/Ctrl+K can focus the search.
   const searchInputRef = useRef<HTMLInputElement>(null);
   const hadSearchRef = useRef(false);
+  const appReadyRef = useRef(false);
   const searchErrorTimerRef = useRef<number | null>(null);
   const presentVerseRef = useRef<(verse: Verse) => void>(() => {});
 
@@ -460,6 +462,33 @@ function App() {
     },
     translationId: selectedTranslationId,
   });
+
+  // The native shell keeps the splash window on top until React confirms that
+  // the local database and Python engine are ready.
+  useEffect(() => {
+    if (!isTauri() || appReadyRef.current) return;
+    const databaseReady =
+      !versions.loading && (status === "ready" || status === "error");
+    if (!databaseReady || !engineConnected) return;
+
+    appReadyRef.current = true;
+    void emit("app_ready").catch(() => {});
+    // A second emit covers the tiny race where the native listener is still
+    // being registered while the first event is sent.
+    window.setTimeout(() => {
+      void emit("app_ready").catch(() => {});
+    }, 750);
+  }, [engineConnected, status, versions.loading]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    const timer = window.setTimeout(() => {
+      if (appReadyRef.current) return;
+      appReadyRef.current = true;
+      void emit("app_ready").catch(() => {});
+    }, 12000);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const handleToggleRecording = () => {
     sendCommand(recording ? "STOP_RECORDING" : "START_RECORDING");

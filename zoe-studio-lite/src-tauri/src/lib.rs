@@ -1,20 +1,25 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Connection, Row};
 use tokio::sync::Mutex as AsyncMutex;
 use tauri::path::BaseDirectory;
-use tauri::{Manager, RunEvent};
+use tauri::{Listener, Manager, RunEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 const AI_SIDECAR: &str = "zoe-engine-bin";
 const AI_WS_PORT: &str = "17893";
+const SPLASH_MIN_VISIBLE: Duration = Duration::from_millis(2000);
+const SPLASH_FADE_MS: u64 = 420;
 
 static BIBLE_DB_INSTALL_LOCK: Mutex<()> = Mutex::new(());
+static SPLASH_STARTED: OnceLock<Instant> = OnceLock::new();
+static APP_READY_HANDLED: AtomicBool = AtomicBool::new(false);
 
 struct SidecarState {
     child: Mutex<Option<CommandChild>>,
@@ -1629,6 +1634,34 @@ fn prepare_bible_database(app: tauri::AppHandle) -> Result<String, String> {
     copy_bible_database(&app).map(|path| path.to_string_lossy().into_owned())
 }
 
+fn reveal_main_window(app: &tauri::AppHandle) {
+    if let Some(main) = app.get_webview_window("main") {
+        let _ = main.show();
+        let _ = main.set_focus();
+    }
+}
+
+fn finish_splash(app: &tauri::AppHandle) {
+    if let Some(splash) = app.get_webview_window("splash") {
+        // Let the splash finish its orange progress bar and fade out before
+        // the native window is closed.
+        let _ = splash.eval("window.finishSplash && window.finishSplash()");
+    }
+
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(SPLASH_FADE_MS));
+
+        let app_for_main = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if let Some(splash) = app_for_main.get_webview_window("splash") {
+                let _ = splash.close();
+            }
+            reveal_main_window(&app_for_main);
+        });
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -1652,6 +1685,54 @@ pub fn run() {
             delete_song
         ])
         .setup(|app| {
+            SPLASH_STARTED.set(Instant::now()).ok();
+
+            // The main React window loads behind the splash. The splash stays
+            // on top until React reports that the database and engine are
+            // ready, or until the fallback timer fires.
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.hide();
+            }
+            if let Some(splash) = app.get_webview_window("splash") {
+                let _ = splash.show();
+                let _ = splash.set_focus();
+            }
+
+            let ready_app = app.handle().clone();
+            app.listen("app_ready", move |_| {
+                if APP_READY_HANDLED.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+
+                let app = ready_app.clone();
+                let elapsed = SPLASH_STARTED
+                    .get()
+                    .map(|started| started.elapsed())
+                    .unwrap_or_default();
+                let wait = SPLASH_MIN_VISIBLE.saturating_sub(elapsed);
+
+                tauri::async_runtime::spawn(async move {
+                    if !wait.is_zero() {
+                        tokio::time::sleep(wait).await;
+                    }
+                    finish_splash(&app);
+                });
+            });
+
+            // Never leave the operator staring at a splash screen if React
+            // fails before it can emit app_ready.
+            let fallback_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                if APP_READY_HANDLED.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(splash) = fallback_app.get_webview_window("splash") {
+                    let _ = splash.close();
+                }
+                reveal_main_window(&fallback_app);
+            });
+
             // Keep the borderless projector hidden until Present explicitly
             // shows it; it is switched to fullscreen at that point.
             if let Some(projector) = app.get_webview_window("projector") {
