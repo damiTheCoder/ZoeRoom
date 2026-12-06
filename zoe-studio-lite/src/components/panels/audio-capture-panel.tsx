@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { AudioLines, Mic, Square, Waves } from "lucide-react";
+import { AudioLines, Mic, Square } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Panel, PanelHeader, StatusDot } from "@/components/studio-panel";
+import { Panel, StatusDot } from "@/components/studio-panel";
 import { useAudioLevel } from "@/hooks/useAudioVisualizer";
 
 type AudioCapturePanelProps = {
@@ -46,15 +46,34 @@ function Visualizer({
           active ? "bg-white/[0.055]" : "bg-white/[0.015]",
         )}
       />
-      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between px-4 pt-3 text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-600">
-        <span className="flex items-center gap-1.5">
-          <Waves className="size-3 text-zinc-500" />
-          Live signal
+      <div className="relative flex shrink-0 items-center gap-2 px-4 pt-3">
+        <AudioLines
+          className="size-4 shrink-0 text-zinc-500"
+          strokeWidth={1.9}
+        />
+        <h2 className="truncate text-[14px] font-semibold tracking-[-0.01em] text-zinc-100">
+          Audio Capture
+        </h2>
+        <span
+          className={cn(
+            "ml-0.5 flex items-center gap-1.5 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em]",
+            active
+              ? "border-emerald-500/15 bg-emerald-500/[0.07] text-emerald-400"
+              : "border-zinc-700/60 bg-zinc-800/30 text-zinc-500",
+          )}
+        >
+          <StatusDot
+            className={active ? "text-emerald-400" : "text-zinc-600"}
+            pulse={active}
+          />
+          {active ? "Listening" : "Standby"}
         </span>
-        <span>{active ? "Input active" : "Input idle"}</span>
+        <span className="ml-auto text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-600">
+          {active ? "Live signal" : "Input idle"}
+        </span>
       </div>
 
-      <div className="relative flex min-h-0 flex-1 items-center justify-center px-6 pb-2 pt-8">
+      <div className="relative flex min-h-0 flex-1 items-center justify-center px-6 pb-2 pt-2">
         <div className="flex h-full max-h-[118px] min-h-[40px] w-full items-center justify-center gap-[3px]">
           {Array.from({ length: BAR_COUNT }).map((_, index) => {
             const position = (index + 0.5) / BAR_COUNT;
@@ -107,27 +126,6 @@ export function AudioCapturePanel({
         className,
       )}
     >
-      <PanelHeader
-        title="Audio Capture"
-        icon={AudioLines}
-        badge={
-          <span
-            className={cn(
-              "ml-0.5 flex items-center gap-1.5 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.14em]",
-              transcribing
-                ? "border-emerald-500/15 bg-emerald-500/[0.07] text-emerald-400"
-                : "border-zinc-700/60 bg-zinc-800/30 text-zinc-500",
-            )}
-          >
-            <StatusDot
-              className={transcribing ? "text-emerald-400" : "text-zinc-600"}
-              pulse={transcribing}
-            />
-            {transcribing ? "Listening" : "Standby"}
-          </span>
-        }
-      />
-
       {/* No outer card: the visualizer and controls are separate surfaces. */}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
         <div className="min-h-0 flex-1">
@@ -141,8 +139,8 @@ export function AudioCapturePanel({
             className={cn(
               "h-12 w-full gap-2 rounded-full text-[14px] font-semibold transition-all",
               transcribing
-                ? "border border-red-500/40 bg-red-500/15 text-red-300 shadow-[0_0_28px_-12px_rgba(239,68,68,0.8)] hover:bg-red-500/25"
-                : "bg-emerald-500 text-emerald-950 shadow-[0_0_30px_-8px_rgba(16,185,129,0.85)] hover:bg-emerald-400",
+                ? "border border-red-500/40 bg-red-500/15 text-red-300 hover:bg-red-500/25"
+                : "bg-emerald-500 text-emerald-950 hover:bg-emerald-400",
             )}
           >
             {transcribing ? (

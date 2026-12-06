@@ -641,8 +641,6 @@ function App() {
 
   return (
     <div className="relative flex h-screen min-h-[680px] flex-col overflow-hidden bg-[#0a0a0b] text-zinc-100">
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_-10%,rgba(77,153,255,0.06),transparent_52%)]" />
-
       <TopNav
         activeTab={activeTab}
         onTabChange={setActiveTab}
