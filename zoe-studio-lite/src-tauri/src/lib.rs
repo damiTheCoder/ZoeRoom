@@ -1,10 +1,11 @@
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::Serialize;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Connection, Row};
+use tokio::sync::Mutex as AsyncMutex;
 use tauri::path::BaseDirectory;
 use tauri::{Manager, RunEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
@@ -62,12 +63,15 @@ fn copy_bible_database(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         (Ok(source_meta), Ok(destination_meta)) => {
             let source_modified = source_meta.modified().ok();
             let destination_modified = destination_meta.modified().ok();
-            let changed_size = source_meta.len() != destination_meta.len();
+            // Do not use size alone: the smart-search FTS index is written
+            // into the installed copy, which grows the file. Re-copying on a
+            // size difference would overwrite that index (and can corrupt an
+            // open database).
             match (source_modified, destination_modified) {
                 (Some(source_time), Some(destination_time)) => {
-                    changed_size || source_time > destination_time
+                    source_time > destination_time
                 }
-                _ => changed_size,
+                _ => source_meta.len() != destination_meta.len(),
             }
         }
         (Ok(_), Err(_)) => true,
@@ -97,6 +101,549 @@ struct InstalledTranslation {
     language: String,
     verse_count: i64,
     installed_at: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VerseResult {
+    book: String,
+    chapter: i64,
+    verse: i64,
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SmartSearchResult {
+    kind: String,
+    book: String,
+    chapter: i64,
+    verse: Option<i64>,
+    reference: String,
+    verses: Vec<VerseResult>,
+    missing_verse: Option<i64>,
+}
+
+const CANONICAL_BOOKS: &[&str] = &[
+    "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy", "Joshua",
+    "Judges", "Ruth", "1 Samuel", "2 Samuel", "1 Kings", "2 Kings",
+    "1 Chronicles", "2 Chronicles", "Ezra", "Nehemiah", "Esther", "Job",
+    "Psalms", "Proverbs", "Ecclesiastes", "Song of Solomon", "Isaiah",
+    "Jeremiah", "Lamentations", "Ezekiel", "Daniel", "Hosea", "Joel", "Amos",
+    "Obadiah", "Jonah", "Micah", "Nahum", "Habakkuk", "Zephaniah", "Haggai",
+    "Zechariah", "Malachi", "Matthew", "Mark", "Luke", "John", "Acts",
+    "Romans", "1 Corinthians", "2 Corinthians", "Galatians", "Ephesians",
+    "Philippians", "Colossians", "1 Thessalonians", "2 Thessalonians",
+    "1 Timothy", "2 Timothy", "Titus", "Philemon", "Hebrews", "James",
+    "1 Peter", "2 Peter", "1 John", "2 John", "3 John", "Jude", "Revelation",
+];
+
+fn base_abbreviations(name: &str) -> &'static [&'static str] {
+    match name {
+        "genesis" => &["gen"],
+        "exodus" => &["ex", "exo"],
+        "leviticus" => &["lev"],
+        "numbers" => &["num"],
+        "deuteronomy" => &["deut", "dt"],
+        "joshua" => &["josh"],
+        "judges" => &["judg", "jdg"],
+        "samuel" => &["sam"],
+        "kings" => &["kgs", "ki"],
+        "chronicles" => &["chron", "chr"],
+        "ezra" => &["ezr"],
+        "nehemiah" => &["neh"],
+        "esther" => &["esth"],
+        "psalms" => &["ps", "psa", "psalm", "pslm", "salm", "psm", "pss"],
+        "proverbs" => &["prov", "pro"],
+        "ecclesiastes" => &["eccl", "eccles", "ec"],
+        "isaiah" => &["isa"],
+        "jeremiah" => &["jer"],
+        "lamentations" => &["lam"],
+        "ezekiel" => &["ezek", "eze"],
+        "daniel" => &["dan"],
+        "hosea" => &["hos"],
+        "obadiah" => &["obad"],
+        "jonah" => &["jon"],
+        "micah" => &["mic"],
+        "nahum" => &["nah"],
+        "habakkuk" => &["hab"],
+        "zephaniah" => &["zeph"],
+        "haggai" => &["hag"],
+        "zechariah" => &["zech"],
+        "malachi" => &["mal"],
+        "matthew" => &["matt", "mt", "mat"],
+        "mark" => &["mk"],
+        "luke" => &["lk"],
+        "john" => &["jn", "jhn"],
+        "acts" => &["act"],
+        "romans" => &["rom"],
+        "corinthians" => &["cor", "corinth"],
+        "galatians" => &["gal"],
+        "ephesians" => &["eph"],
+        "philippians" => &["phil"],
+        "colossians" => &["col"],
+        "thessalonians" => &["thess"],
+        "timothy" => &["tim"],
+        "titus" => &["tit"],
+        "philemon" => &["phlm", "philem"],
+        "hebrews" => &["heb"],
+        "james" => &["jas"],
+        "peter" => &["pet"],
+        "jude" => &["jud"],
+        "revelation" => &["rev", "revelations"],
+        _ => &[],
+    }
+}
+
+fn numeric_prefixes(number: &str) -> &'static [&'static str] {
+    match number {
+        "1" => &["1", "first", "1st", "one", "i"],
+        "2" => &["2", "second", "2nd", "two", "ii"],
+        "3" => &["3", "third", "3rd", "three", "iii"],
+        _ => &[],
+    }
+}
+
+fn book_aliases() -> &'static Vec<(Vec<String>, &'static str)> {
+    static ALIASES: OnceLock<Vec<(Vec<String>, &'static str)>> = OnceLock::new();
+    ALIASES.get_or_init(|| {
+        let mut aliases: Vec<(Vec<String>, &'static str)> = Vec::new();
+        let mut add = |alias: &str, book: &'static str| {
+            let tokens: Vec<String> = alias
+                .split_whitespace()
+                .map(|token| token.to_string())
+                .collect();
+            if !tokens.is_empty() {
+                aliases.push((tokens, book));
+            }
+        };
+
+        for book in CANONICAL_BOOKS {
+            let lower = book.to_lowercase();
+            add(&lower, book);
+
+            if let Some((number, base)) = lower.split_once(' ') {
+                let variants = std::iter::once(base).chain(
+                    base_abbreviations(base).iter().copied(),
+                );
+                for variant in variants {
+                    for prefix in numeric_prefixes(number) {
+                        add(&format!("{prefix} {variant}"), book);
+                    }
+                }
+            } else {
+                for abbreviation in base_abbreviations(&lower) {
+                    add(abbreviation, book);
+                }
+            }
+        }
+
+        // Spoken/printed variants that are not simple abbreviations.
+        add("psalm", "Psalms");
+        add("song of songs", "Song of Solomon");
+        add("acts of the apostles", "Acts");
+        add("revelation of john", "Revelation");
+        add("the revelation", "Revelation");
+
+        aliases.sort_by(|a, b| {
+            b.0.len()
+                .cmp(&a.0.len())
+                .then_with(|| b.0.join(" ").len().cmp(&a.0.join(" ").len()))
+        });
+        aliases
+    })
+}
+
+fn normalize_tokens(input: &str) -> Vec<String> {
+    let lower = input.to_lowercase().replace(['–', '—'], " - ");
+    let mut spaced = String::with_capacity(lower.len() + 8);
+    for character in lower.chars() {
+        if character == ':' || character == '-' {
+            spaced.push(' ');
+            spaced.push(character);
+            spaced.push(' ');
+        } else if character.is_alphanumeric() || character.is_whitespace() {
+            spaced.push(character);
+        } else {
+            spaced.push(' ');
+        }
+    }
+
+    let mut tokens: Vec<String> = Vec::new();
+    for raw in spaced.split_whitespace() {
+        if raw == ":" || raw == "-" {
+            continue;
+        }
+        let token = match raw {
+            "first" | "1st" | "i" => "1",
+            "second" | "2nd" | "ii" => "2",
+            "third" | "3rd" | "iii" => "3",
+            "cor" | "corinth" => "corinthians",
+            "cha" | "ch" => "chapter",
+            "vers" | "vrs" => "verse",
+            _ => raw,
+        };
+        tokens.push(token.to_string());
+    }
+
+    // The common ASR error "5 Corinthians" is almost always "Second
+    // Corinthians"; 2 Corinthians 5:17 is a real verse.
+    for index in 0..tokens.len().saturating_sub(1) {
+        if (tokens[index] == "5" || tokens[index] == "five")
+            && tokens[index + 1] == "corinthians"
+        {
+            tokens[index] = "2".to_string();
+        }
+    }
+    tokens
+}
+
+fn word_number(token: &str) -> Option<i64> {
+    Some(match token {
+        "zero" | "oh" | "o" => 0,
+        "one" => 1,
+        "two" => 2,
+        "three" => 3,
+        "four" => 4,
+        "five" => 5,
+        "six" => 6,
+        "seven" => 7,
+        "eight" => 8,
+        "nine" => 9,
+        "ten" => 10,
+        "eleven" => 11,
+        "twelve" => 12,
+        "thirteen" => 13,
+        "fourteen" => 14,
+        "fifteen" => 15,
+        "sixteen" => 16,
+        "seventeen" => 17,
+        "eighteen" => 18,
+        "nineteen" => 19,
+        "twenty" => 20,
+        "thirty" => 30,
+        "forty" => 40,
+        "fifty" => 50,
+        "sixty" => 60,
+        "seventy" => 70,
+        "eighty" => 80,
+        "ninety" => 90,
+        _ => return None,
+    })
+}
+
+fn extract_numbers(tokens: &[String]) -> Vec<i64> {
+    let mut numbers = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        if let Ok(value) = tokens[index].parse::<i64>() {
+            numbers.push(value);
+            index += 1;
+            continue;
+        }
+        if let Some(value) = word_number(&tokens[index]) {
+            let mut total = value;
+            if (20..100).contains(&value) {
+                if let Some(next) = tokens.get(index + 1) {
+                    if let Some(unit) = word_number(next) {
+                        if (1..10).contains(&unit) {
+                            total += unit;
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            numbers.push(total);
+        }
+        index += 1;
+    }
+    numbers
+}
+
+struct ParsedReference {
+    book: String,
+    chapter: i64,
+    verse: Option<i64>,
+}
+
+fn parse_reference(input: &str) -> Option<ParsedReference> {
+    let mut tokens = normalize_tokens(input);
+    const LEADING_FILLERS: &[&str] = &[
+        "the", "book", "of", "please", "turn", "open", "go", "read", "find",
+        "show", "me", "to", "at",
+    ];
+    while tokens
+        .first()
+        .map(|token| LEADING_FILLERS.contains(&token.as_str()))
+        .unwrap_or(false)
+    {
+        tokens.remove(0);
+    }
+
+    for (alias, book) in book_aliases() {
+        if tokens.len() < alias.len() {
+            continue;
+        }
+        if tokens[..alias.len()]
+            .iter()
+            .zip(alias.iter())
+            .all(|(left, right)| left == right)
+        {
+            let rest = &tokens[alias.len()..];
+            let numbers = extract_numbers(rest);
+            let chapter = numbers.first().copied().unwrap_or(1);
+            return Some(ParsedReference {
+                book: (*book).to_string(),
+                chapter,
+                verse: numbers.get(1).copied(),
+            });
+        }
+    }
+    None
+}
+
+fn reference_label(book: &str, chapter: i64, verse: Option<i64>) -> String {
+    match verse {
+        Some(verse) => format!("{book} {chapter}:{verse}"),
+        None => format!("{book} {chapter}"),
+    }
+}
+
+async fn fetch_chapter(
+    conn: &mut SqliteConnection,
+    translation: &str,
+    book: &str,
+    chapter: i64,
+) -> Result<Vec<VerseResult>, String> {
+    let rows = sqlx::query(
+        "SELECT book, chapter, verse, text FROM verses
+          WHERE translation = ? AND book = ? AND chapter = ?
+          ORDER BY verse",
+    )
+    .bind(translation)
+    .bind(book)
+    .bind(chapter)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|error| format!("Could not read chapter: {error}"))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| VerseResult {
+            book: row.get::<String, _>("book"),
+            chapter: row.get::<i64, _>("chapter"),
+            verse: row.get::<i64, _>("verse"),
+            text: row.get::<String, _>("text"),
+        })
+        .collect())
+}
+
+static FTS_INIT_LOCK: AsyncMutex<()> = AsyncMutex::const_new(());
+
+async fn ensure_fts(
+    conn: &mut SqliteConnection,
+    translation: &str,
+) -> Result<(), String> {
+    let _guard = FTS_INIT_LOCK.lock().await;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS verses_fts_meta (
+            translation TEXT PRIMARY KEY,
+            indexed_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| format!("Could not create FTS metadata: {error}"))?;
+
+    let indexed: Option<String> = sqlx::query_scalar(
+        "SELECT translation FROM verses_fts_meta WHERE translation = ?",
+    )
+    .bind(translation)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(|error| format!("Could not read FTS metadata: {error}"))?;
+
+    if indexed.is_some() {
+        return Ok(());
+    }
+
+    sqlx::query(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS verses_fts USING fts5(
+            text,
+            translation UNINDEXED,
+            book UNINDEXED,
+            chapter UNINDEXED,
+            verse UNINDEXED
+        )",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| format!("Could not create verses_fts: {error}"))?;
+
+    let mut transaction = conn
+        .begin()
+        .await
+        .map_err(|error| format!("Could not start FTS build: {error}"))?;
+
+    sqlx::query("DELETE FROM verses_fts WHERE translation = ?")
+        .bind(translation)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| format!("Could not reset FTS rows: {error}"))?;
+
+    sqlx::query(
+        "INSERT INTO verses_fts(text, translation, book, chapter, verse)
+         SELECT text, translation, book, chapter, verse
+           FROM verses WHERE translation = ?",
+    )
+    .bind(translation)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| format!("Could not index translation: {error}"))?;
+
+    sqlx::query(
+        "INSERT OR REPLACE INTO verses_fts_meta(translation) VALUES(?)",
+    )
+    .bind(translation)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| format!("Could not mark FTS indexed: {error}"))?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(|error| format!("Could not commit FTS build: {error}"))?;
+    Ok(())
+}
+
+async fn search_verse_text(
+    conn: &mut SqliteConnection,
+    translation: &str,
+    query: &str,
+) -> Result<Option<VerseResult>, String> {
+    ensure_fts(conn, translation).await?;
+
+    let lower = query.to_lowercase();
+    let words: Vec<String> = lower
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| word.to_string())
+        .collect();
+    if words.is_empty() {
+        return Ok(None);
+    }
+
+    let phrase = format!("\"{}\"", words.join(" "));
+    let mut candidates = vec![phrase, words.join(" ")];
+    candidates.dedup();
+
+    for candidate in candidates {
+        let row = sqlx::query(
+            "SELECT book, chapter, verse, text FROM verses_fts
+              WHERE verses_fts MATCH ? AND translation = ?
+              ORDER BY rank LIMIT 1",
+        )
+        .bind(candidate)
+        .bind(translation)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|error| format!("FTS search failed: {error}"))?;
+
+        if let Some(row) = row {
+            return Ok(Some(VerseResult {
+                book: row.get::<String, _>("book"),
+                chapter: row.get::<i64, _>("chapter"),
+                verse: row.get::<i64, _>("verse"),
+                text: row.get::<String, _>("text"),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+async fn smart_search(
+    app: tauri::AppHandle,
+    query: String,
+    translation: String,
+) -> Result<SmartSearchResult, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(SmartSearchResult {
+            kind: "empty".to_string(),
+            book: String::new(),
+            chapter: 0,
+            verse: None,
+            reference: String::new(),
+            verses: Vec::new(),
+            missing_verse: None,
+        });
+    }
+
+    let mut conn = connect_bible_db(&app).await?;
+
+    if let Some(parsed) = parse_reference(trimmed) {
+        let verses = fetch_chapter(
+            &mut conn,
+            &translation,
+            &parsed.book,
+            parsed.chapter,
+        )
+        .await?;
+        let selected = parsed.verse.and_then(|verse| {
+            verses
+                .iter()
+                .any(|row| row.verse == verse)
+                .then_some(verse)
+        });
+        let missing_verse = parsed.verse.filter(|verse| Some(*verse) != selected);
+        let reference =
+            reference_label(&parsed.book, parsed.chapter, parsed.verse);
+        return Ok(SmartSearchResult {
+            kind: if verses.is_empty() {
+                "empty".to_string()
+            } else {
+                "direct".to_string()
+            },
+            book: parsed.book,
+            chapter: parsed.chapter,
+            verse: selected,
+            reference,
+            verses,
+            missing_verse,
+        });
+    }
+
+    if let Some(best) = search_verse_text(&mut conn, &translation, trimmed).await? {
+        let verses = fetch_chapter(
+            &mut conn,
+            &translation,
+            &best.book,
+            best.chapter,
+        )
+        .await?;
+        let reference = reference_label(&best.book, best.chapter, Some(best.verse));
+        return Ok(SmartSearchResult {
+            kind: "semantic".to_string(),
+            book: best.book,
+            chapter: best.chapter,
+            verse: Some(best.verse),
+            reference,
+            verses,
+            missing_verse: None,
+        });
+    }
+
+    Ok(SmartSearchResult {
+        kind: "empty".to_string(),
+        book: String::new(),
+        chapter: 0,
+        verse: None,
+        reference: String::new(),
+        verses: Vec::new(),
+        missing_verse: None,
+    })
 }
 
 async fn connect_bible_db(app: &tauri::AppHandle) -> Result<SqliteConnection, String> {
@@ -312,7 +859,8 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
             prepare_bible_database,
-            list_installed_translations
+            list_installed_translations,
+            smart_search
         ])
         .setup(|app| {
             // Keep the borderless projector hidden until Present explicitly
@@ -331,6 +879,17 @@ pub fn run() {
 
             app.manage(SidecarState {
                 child: Mutex::new(None),
+            });
+
+            // Warm the FTS index for the default translation in the
+            // background so the first semantic search is already fast.
+            let search_app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(mut conn) = connect_bible_db(&search_app).await {
+                    if let Err(error) = ensure_fts(&mut conn, "eng-kjv2006").await {
+                        eprintln!("[smart-search] {error}");
+                    }
+                }
             });
 
             match start_ai_engine(app.handle()) {
@@ -355,4 +914,122 @@ pub fn run() {
             stop_ai_engine(app_handle);
         }
     });
+}
+
+#[cfg(test)]
+mod smart_search_tests {
+    use super::parse_reference;
+
+    #[test]
+    fn parses_abbreviated_corinthians() {
+        let parsed = parse_reference("1 cor 5 17").expect("reference");
+        assert_eq!(parsed.book, "1 Corinthians");
+        assert_eq!(parsed.chapter, 5);
+        assert_eq!(parsed.verse, Some(17));
+    }
+
+    #[test]
+    fn parses_written_reference() {
+        let parsed = parse_reference("Genesis 1:9").expect("reference");
+        assert_eq!(parsed.book, "Genesis");
+        assert_eq!(parsed.chapter, 1);
+        assert_eq!(parsed.verse, Some(9));
+    }
+
+    #[test]
+    fn bare_book_defaults_to_chapter_one() {
+        let parsed = parse_reference("genesis").expect("reference");
+        assert_eq!(parsed.book, "Genesis");
+        assert_eq!(parsed.chapter, 1);
+        assert_eq!(parsed.verse, None);
+    }
+
+    #[test]
+    fn repairs_five_corinthians() {
+        let parsed = parse_reference("5 cor 5 17").expect("reference");
+        assert_eq!(parsed.book, "2 Corinthians");
+        assert_eq!(parsed.verse, Some(17));
+    }
+
+    #[test]
+    fn quote_is_not_a_reference() {
+        assert!(parse_reference("the lord is my shepherd").is_none());
+    }
+
+    #[test]
+    fn parses_multi_word_book_alias() {
+        let parsed = parse_reference("song of songs 2:1").expect("reference");
+        assert_eq!(parsed.book, "Song of Solomon");
+    }
+}
+
+#[cfg(test)]
+mod smart_search_fts_tests {
+    use super::search_verse_text;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+    use sqlx::Connection;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn fts5_search_returns_best_verse() {
+        tauri::async_runtime::block_on(async {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "zoe-smart-search-{}-{stamp}.db",
+                std::process::id()
+            ));
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            let mut conn = SqliteConnection::connect_with(&options)
+                .await
+                .expect("open temp db");
+
+            sqlx::query(
+                "CREATE TABLE verses (
+                    translation TEXT, book TEXT, chapter INTEGER,
+                    verse INTEGER, text TEXT
+                )",
+            )
+            .execute(&mut conn)
+            .await
+            .expect("create verses");
+
+            for (book, chapter, verse, text) in [
+                ("Psalms", 23, 1, "The LORD is my shepherd; I shall not want."),
+                ("John", 3, 16, "For God so loved the world, that he gave his only begotten Son."),
+                ("Genesis", 1, 1, "In the beginning God created the heaven and the earth."),
+            ] {
+                sqlx::query(
+                    "INSERT INTO verses(translation, book, chapter, verse, text)
+                     VALUES('eng-kjv2006', ?, ?, ?, ?)",
+                )
+                .bind(book)
+                .bind(chapter)
+                .bind(verse)
+                .bind(text)
+                .execute(&mut conn)
+                .await
+                .expect("insert verse");
+            }
+
+            let best = search_verse_text(
+                &mut conn,
+                "eng-kjv2006",
+                "the lord is my shepherd",
+            )
+            .await
+            .expect("fts search")
+            .expect("match");
+            assert_eq!(best.book, "Psalms");
+            assert_eq!(best.chapter, 23);
+            assert_eq!(best.verse, 1);
+
+            let _ = conn.close().await;
+            let _ = std::fs::remove_file(path);
+        });
+    }
 }

@@ -25,6 +25,22 @@ export type SearchOutcome = {
   reference: ParsedReference | null;
 };
 
+export type SmartSearchMatchKind = "direct" | "semantic" | "empty";
+
+export type SmartSearchResult = {
+  kind: SmartSearchMatchKind;
+  book: string;
+  chapter: number;
+  verse: number | null;
+  reference: string;
+  verses: Verse[];
+  missingVerse: number | null;
+};
+
+type RawSmartSearchResult = Omit<SmartSearchResult, "verses"> & {
+  verses: VerseRow[];
+};
+
 const DB_URL = "sqlite:bible.db";
 
 let connection: Promise<Database> | null = null;
@@ -226,6 +242,29 @@ export function useBible(
     [translationId, findVerseForTranslation],
   );
 
+  const smartSearch = useCallback(
+    async (input: string): Promise<SmartSearchResult | null> => {
+      const query = input.trim();
+      if (!query) return null;
+      if (!isTauri()) return null;
+
+      try {
+        const result = await invoke<RawSmartSearchResult>("smart_search", {
+          query,
+          translation: translationId,
+        });
+        return {
+          ...result,
+          verses: result.verses.map(toVerse),
+        };
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : String(reason));
+        return null;
+      }
+    },
+    [translationId],
+  );
+
   const search = useCallback(
     async (input: string): Promise<SearchOutcome> => {
       const query = input.trim();
@@ -291,5 +330,6 @@ export function useBible(
     findVerse,
     findVerseForTranslation,
     search,
+    smartSearch,
   };
 }

@@ -25,6 +25,7 @@ serde_json = "1"
 tauri-plugin-sql = { version = "2.7.0", features = ["sqlite"] }
 tauri-plugin-shell = "2"
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tokio = { version = "1", features = ["sync"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

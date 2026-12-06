@@ -565,6 +565,26 @@ heard “vers”, which truncated direct references to chapter-only matches. Set
 `ZOE_HOTWORDS_SCORE=1.2` if a future model starts inserting book names that
 were not spoken.
 
+## Phase 12.5 — Smart manual search
+
+The search bar now uses the same local retrieval rules as live detection:
+
+- A new Tauri command, `smart_search(query, translation)`, normalizes phonetic
+  abbreviations (`1 cor 5 17` → `1 Corinthians 5:17`, `5 cor` →
+  `2 Corinthians`, `cha`/`ch` → `chapter`, `vers` → `verse`) and parses the
+  reference in Rust.
+- A valid reference loads that chapter, selects the requested verse, and marks
+  the result **Direct Match**.
+- Text that is not a reference runs through SQLite FTS5 (`verses_fts`) and
+  selects the best matching verse/chapter, marked **Semantic Match**.
+- The React search is debounced by **150 ms**. Clearing the box returns to
+  Genesis 1.
+- `Enter` confirms the selected verse into Preview, `Arrow Down` moves focus
+  into the verse list, and `Cmd/Ctrl+K` focuses and selects the search text.
+
+The indexes are built lazily per translation the first time that translation is
+searched, then reused.
+
 ## Run
 
 ```bash

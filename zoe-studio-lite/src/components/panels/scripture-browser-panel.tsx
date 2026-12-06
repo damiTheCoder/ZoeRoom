@@ -44,6 +44,7 @@ type ScriptureBrowserPanelProps = {
   onSearchSubmit: () => void;
   searchInputRef?: RefObject<HTMLInputElement | null>;
   searchStatus: string | null;
+  searchMatchKind: "direct" | "semantic" | null;
   searching: boolean;
   source: "sqlite" | "local";
   keywordSearch: boolean;
@@ -68,6 +69,7 @@ export function ScriptureBrowserPanel({
   onSearchSubmit,
   searchInputRef,
   searchStatus,
+  searchMatchKind,
   searching,
   source,
   keywordSearch,
@@ -160,6 +162,11 @@ export function ScriptureBrowserPanel({
               if (event.key === "Enter") {
                 event.preventDefault();
                 onSearchSubmit();
+                return;
+              }
+              if (event.key === "ArrowDown" && verses.length > 0) {
+                event.preventDefault();
+                activeRowRef.current?.focus();
               }
             }}
             placeholder="Genesis 1:9"
@@ -205,6 +212,18 @@ export function ScriptureBrowserPanel({
         <span className="shrink-0 rounded border border-[#2e2e33] bg-[#1a1a1d] px-1 py-0.5 text-[10px] font-medium uppercase tracking-[0.1em] text-zinc-600">
           {verses.length} verses
         </span>
+        {searchMatchKind ? (
+          <span
+            className={cn(
+              "shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-[0.1em]",
+              searchMatchKind === "direct"
+                ? "border-emerald-500/20 bg-emerald-500/10 text-emerald-300"
+                : "border-yellow-500/20 bg-yellow-500/10 text-yellow-300",
+            )}
+          >
+            {searchMatchKind === "direct" ? "Direct Match" : "Semantic Match"}
+          </span>
+        ) : null}
         <div className="ml-auto flex shrink-0 items-center gap-2 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-600">
           <span
             className={cn(

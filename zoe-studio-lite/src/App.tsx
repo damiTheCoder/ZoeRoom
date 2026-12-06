@@ -66,9 +66,8 @@ function App() {
     verses: chapterVerses,
     status,
     source,
-    loadChapter,
     loadChapterForTranslation,
-    search: searchBible,
+    smartSearch,
   } = useBible("Genesis", 1, selectedTranslationId);
 
   const [activeVerse, setActiveVerse] = useState<Verse | null>(null);
@@ -81,6 +80,9 @@ function App() {
   const [search, setSearch] = useState("");
   const [searchResults, setSearchResults] = useState<Verse[] | null>(null);
   const [searchStatus, setSearchStatus] = useState<string | null>(null);
+  const [searchMatchKind, setSearchMatchKind] = useState<
+    "direct" | "semantic" | null
+  >(null);
   const [searching, setSearching] = useState(false);
   const [listTitle, setListTitle] = useState("Genesis 1");
   const [currentChapter, setCurrentChapter] = useState({
@@ -90,8 +92,96 @@ function App() {
 
   // Shared with the scripture browser so Cmd/Ctrl+K can focus the search.
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const hadSearchRef = useRef(false);
 
   const [keywordSearch, setKeywordSearch] = useState(true);
+
+  // Debounced live search: phonetic reference first, FTS5 paraphrase second.
+  useEffect(() => {
+    const query = search.trim();
+    let cancelled = false;
+
+    if (!query) {
+      // Do not reset the browser on first mount or when the translation
+      // changes; only an actual clear of a previous query returns to Genesis 1.
+      if (!hadSearchRef.current) {
+        return () => {
+          cancelled = true;
+        };
+      }
+      hadSearchRef.current = false;
+      setSearchMatchKind(null);
+      setSearchStatus(null);
+      setSearchResults(null);
+      setSearching(false);
+      setListTitle("Genesis 1");
+      setCurrentChapter({ book: "Genesis", chapter: 1 });
+      void loadChapterForTranslation(
+        selectedTranslationId,
+        "Genesis",
+        1,
+      ).then((rows) => {
+        if (cancelled) return;
+        if (rows[0]) setSelectedVerse(rows[0]);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    hadSearchRef.current = true;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setSearching(true);
+        const result = await smartSearch(query);
+        if (cancelled) return;
+        setSearching(false);
+
+        if (!result || result.kind === "empty" || result.verses.length === 0) {
+          setSearchResults([]);
+          setSearchMatchKind(null);
+          setListTitle(`Search · “${query}”`);
+          setSearchStatus(`No scripture found for “${query}”.`);
+          return;
+        }
+
+        setSearchResults(result.verses);
+        setCurrentChapter({
+          book: result.book,
+          chapter: result.chapter,
+        });
+        setListTitle(result.reference);
+        setSearchMatchKind(result.kind);
+
+        const selected =
+          result.verse == null
+            ? result.verses[0]
+            : result.verses.find((verse) => verse.verse === result.verse) ??
+              result.verses[0];
+        if (selected) setSelectedVerse(selected);
+
+        if (result.missingVerse != null) {
+          setSearchStatus(
+            `Direct match · ${result.reference} is not in this translation.`,
+          );
+        } else if (result.kind === "semantic") {
+          setSearchStatus(`Semantic match · ${result.reference}`);
+        } else {
+          setSearchStatus(`Direct match · ${result.reference}`);
+        }
+      })();
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    loadChapterForTranslation,
+    search,
+    selectedTranslationId,
+    smartSearch,
+  ]);
 
   // Transcript highlights expire after six seconds (the CSS also fades them
   // out during the last quarter of that window).
@@ -349,26 +439,10 @@ function App() {
     [],
   );
 
-  const filteredVerses = useMemo(() => {
-    if (searchResults) return searchResults;
-
-    const query = search.trim().toLowerCase();
-    if (!query) return chapterVerses;
-
-    // A reference query is resolved by Enter, so keep the chapter visible
-    // instead of filtering it down to zero rows while the user types.
-    if (parseReference(query)) return chapterVerses;
-
-    return chapterVerses.filter((verse) => {
-      const reference =
-        `${verse.book} ${verse.chapter}:${verse.verse}`.toLowerCase();
-      return (
-        reference.includes(query) ||
-        verse.text.toLowerCase().includes(query) ||
-        `${verse.chapter}:${verse.verse}`.includes(query)
-      );
-    });
-  }, [chapterVerses, search, searchResults]);
+  const filteredVerses = useMemo(
+    () => searchResults ?? chapterVerses,
+    [chapterVerses, searchResults],
+  );
 
   const navigationVerses =
     filteredVerses.length > 0 ? filteredVerses : chapterVerses;
@@ -479,9 +553,9 @@ function App() {
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
-    if (searchResults) setSearchResults(null);
     if (!value.trim()) {
       setSearchStatus(null);
+      setSearchMatchKind(null);
     }
   };
 
@@ -521,82 +595,12 @@ function App() {
     }
   };
 
-  const handleSearchSubmit = async () => {
-    const query = search.trim();
-
-    if (!query) {
-      setSearchResults(null);
-      setSearchStatus(null);
-      setListTitle("Genesis 1");
-      setCurrentChapter({ book: "Genesis", chapter: 1 });
-      await loadChapter("Genesis", 1);
-      return;
-    }
-
-    setSearching(true);
-    setSearchStatus(null);
-
-    try {
-      const outcome = await searchBible(query);
-
-      if (outcome.verses.length === 0) {
-        setSearchResults(null);
-        setSearchStatus(
-          `No scripture found for “${query}”. Try John 3:16 or Psalm 23.`,
-        );
-        return;
-      }
-
-      if (outcome.kind === "verse") {
-        const verse = outcome.verses[0];
-        setSearchResults(null);
-        setListTitle(chapterLabel(verse.book, verse.chapter));
-        setSelectedVerse(verse);
-
-        if (
-          currentChapter.book !== verse.book ||
-          currentChapter.chapter !== verse.chapter
-        ) {
-          setCurrentChapter({ book: verse.book, chapter: verse.chapter });
-          await loadChapter(verse.book, verse.chapter);
-        }
-
-        setSearchStatus(
-          `Found ${formatReference(verse)} — preview updated. Press Present to send it live.`,
-        );
-        return;
-      }
-
-      if (outcome.kind === "chapter" && outcome.reference) {
-        const label = chapterLabel(
-          outcome.reference.book,
-          outcome.reference.chapter,
-        );
-        setSearchResults(null);
-        setListTitle(label);
-        setCurrentChapter({
-          book: outcome.reference.book,
-          chapter: outcome.reference.chapter,
-        });
-        setSelectedVerse(outcome.verses[0]);
-        setSearchStatus(
-          `Loaded ${label} · ${outcome.verses.length} verses from ${
-            source === "sqlite" ? "SQLite" : "local data"
-          }.`,
-        );
-        return;
-      }
-
-      setSearchResults(outcome.verses);
-      setListTitle(`Search · “${query}”`);
-      setSelectedVerse(outcome.verses[0]);
-      setSearchStatus(
-        `${outcome.verses.length} matches for “${query}” from ${
-          source === "sqlite" ? "SQLite" : "local data"
-        }.`,
-      );
-    } finally {
-      setSearching(false);
+  // Enter in the search box confirms the currently selected verse into the
+  // Preview pane. The list result already updates live from the debounced
+  // smart search.
+  const handleSearchSubmit = () => {
+    if (selectedVerse.id !== LOADING_VERSE.id) {
+      selectVerse(selectedVerse);
     }
   };
 
@@ -727,6 +731,7 @@ function App() {
             onSearchSubmit={() => void handleSearchSubmit()}
             searchInputRef={searchInputRef}
             searchStatus={searchStatus}
+            searchMatchKind={searchMatchKind}
             searching={searching}
             source={source}
             keywordSearch={keywordSearch}

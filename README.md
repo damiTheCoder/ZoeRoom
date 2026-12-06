@@ -4,9 +4,10 @@ Live scripture detection and projection for church services.
 
 Zoe Room listens to the service through the microphone, transcribes it locally
 with SenseVoice, detects scripture references in real time, and lets the
-operator push a verse to the congregation display. Reference detection is
-100% local: a deterministic parser, phonetic normalization, and SQLite FTS5
-paraphrase search. No API key or network request is used.
+operator push a verse to the congregation display. Reference detection and
+manual search are 100% local: a deterministic parser, phonetic normalization,
+smart search, and SQLite FTS5 phrase search. No API key or network request is
+used.
 
 ## Repository layout
 
