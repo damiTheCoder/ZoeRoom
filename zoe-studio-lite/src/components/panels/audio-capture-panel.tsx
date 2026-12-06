@@ -39,7 +39,7 @@ function Visualizer({
   }, [active]);
 
   return (
-    <div className="relative flex h-full min-h-[140px] w-full flex-col overflow-hidden rounded-3xl border border-white/[0.045] bg-[#141416]">
+    <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded-2xl border border-white/[0.045] bg-[#141416]">
       <div
         className={cn(
           "pointer-events-none absolute left-1/2 top-1/2 h-44 w-[75%] -translate-x-1/2 -translate-y-1/2 rounded-full blur-3xl transition-opacity duration-700",
@@ -55,7 +55,7 @@ function Visualizer({
       </div>
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center px-6 pb-2 pt-8">
-        <div className="flex h-[118px] w-full items-center justify-center gap-[3px]">
+        <div className="flex h-full max-h-[118px] min-h-[40px] w-full items-center justify-center gap-[3px]">
           {Array.from({ length: BAR_COUNT }).map((_, index) => {
             const position = (index + 0.5) / BAR_COUNT;
             const envelope = Math.sin(Math.PI * position) ** 0.65;
@@ -101,7 +101,12 @@ export function AudioCapturePanel({
   const level = useAudioLevel(transcribing);
 
   return (
-    <Panel className={cn("flex flex-col", className)}>
+    <Panel
+      className={cn(
+        "flex flex-col bg-transparent shadow-none ring-0",
+        className,
+      )}
+    >
       <PanelHeader
         title="Audio Capture"
         icon={AudioLines}
@@ -123,12 +128,13 @@ export function AudioCapturePanel({
         }
       />
 
-      <div className="flex min-h-0 flex-1 flex-col gap-4 p-3">
+      {/* No outer card: the visualizer and controls are separate surfaces. */}
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
         <div className="min-h-0 flex-1">
           <Visualizer active={transcribing} level={level} />
         </div>
 
-        <div className="flex shrink-0 flex-col items-center justify-center gap-3 rounded-3xl border border-white/[0.045] bg-[#141416] p-4">
+        <div className="flex min-h-[116px] shrink-0 flex-col items-center justify-center gap-2.5 rounded-2xl border border-white/[0.045] bg-[#141416] p-3.5">
           <Button
             type="button"
             onClick={onToggleTranscribing}
