@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Zoe Studio Lite",
+        "title": "Zoe Room",
         "width": 1280,
         "height": 760,
         "minWidth": 1180,
@@ -26,7 +26,7 @@
       },
       {
         "label": "splash",
-        "title": "Zoe Studio Lite",
+        "title": "Zoe Room",
         "url": "/splash.html",
         "width": 900,
         "height": 600,
@@ -41,7 +41,7 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "theme": "Dark",
-        "backgroundColor": "#1a1a24"
+        "backgroundColor": "#0b1a2f"
       },
       {
         "label": "projector",

@@ -747,12 +747,12 @@ Septuagint, Tanakh-only, or New-Testament-only).
 ## Phase 23 — Premium splash screen
 
 - `src-tauri/splash.html` is a 900 × 600 undecorated startup window with a
-  40/60 split: a brand-blue gradient left panel (`#4d99ff → #2b21a2`, matching
-  the app buttons) and a mountain-image-only right panel, flush with no gap.
-- The left panel uses white and soft-gray type only — no red — with the Zoe
-  Studio wordmark, **Zoe Studio Lite**, **AI Presentation Engine**, a thin
-  divider, version/copyright, a blinking initialization status, and a thin
-  light-blue loading bar along the bottom edge.
+  40/60 split: a dark-blue mountain-matched left panel and a mountain-image-only
+  right panel, flush with no gap.
+- The left panel uses the Zoe Room logo and wordmark, **Zoe Room**, **AI
+  Presentation Engine**, a thin divider, version/copyright, a blinking
+  initialization status, and a thin light-blue loading bar along the bottom
+  edge.
 - The right panel uses `public/splash-mountain.jpg` full-bleed. Replace that
   file with another image to customise the splash.
 - The main React window loads hidden behind the splash. React emits
