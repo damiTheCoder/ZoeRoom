@@ -14,9 +14,59 @@ env:
   PYTHON_VERSION: "3.12"
 
 jobs:
+  # Build the Python engine once per macOS architecture.  The universal app
+  # bundles both engines as resources and picks the matching one at runtime;
+  # lipo cannot merge PyInstaller one-file executables safely.
+  build-macos-engine:
+    name: macOS engine (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: aarch64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Python dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r zoe-engine/requirements.txt
+
+      - name: Build engine sidecar
+        run: |
+          set -euo pipefail
+          cd zoe-engine
+          python -m PyInstaller --noconfirm zoe-engine-bin.spec
+          mkdir -p ../zoe-studio-lite/src-tauri/binaries
+          cp dist/zoe-engine-bin \
+            ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-${{ matrix.target }}
+          chmod +x \
+            ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-${{ matrix.target }}
+
+      - name: Upload engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: zoe-engine-${{ matrix.arch }}
+          path: zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-${{ matrix.target }}
+          if-no-files-found: error
+
   build-macos:
-    name: macOS (Apple Silicon)
-    runs-on: macos-latest
+    name: macOS (Universal)
+    runs-on: macos-15
+    needs: build-macos-engine
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -28,15 +78,10 @@ jobs:
           cache: npm
           cache-dependency-path: zoe-studio-lite/package-lock.json
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Download bundled runtime assets
         env:
@@ -52,36 +97,29 @@ jobs:
           tar -xzf zoe-assets/zoe-runtime-assets.tar.gz \
             -C zoe-studio-lite/src-tauri/resources
 
-      - name: Install Python dependencies
-        run: |
-          set -euo pipefail
-          python -m pip install --upgrade pip
-          python -m pip install -r zoe-engine/requirements.txt
+      - name: Download engine binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: zoe-engine-*
+          path: zoe-studio-lite/src-tauri/binaries
+          merge-multiple: true
 
-      - name: Build engine sidecar
-        run: |
-          set -euo pipefail
-          cd zoe-engine
-          python -m PyInstaller --noconfirm zoe-engine-bin.spec
-          mkdir -p ../zoe-studio-lite/src-tauri/binaries
-          cp dist/zoe-engine-bin \
-            ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-aarch64-apple-darwin
-          chmod +x \
-            ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-aarch64-apple-darwin
+      - name: Make engines executable
+        run: chmod +x zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-*
 
       - name: Install JavaScript dependencies
         working-directory: zoe-studio-lite
         run: npm ci
 
-      - name: Build Zoe Studio Lite
+      - name: Build universal Zoe Studio Lite
         working-directory: zoe-studio-lite
-        run: npm run tauri build -- --target aarch64-apple-darwin --bundles dmg
+        run: npm run tauri build -- --target universal-apple-darwin --bundles dmg
 
-      - name: Upload DMG
+      - name: Upload universal DMG
         uses: actions/upload-artifact@v4
         with:
-          name: zoe-studio-lite-macos-aarch64
-          path: zoe-studio-lite/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          name: zoe-studio-lite-macos-universal
+          path: zoe-studio-lite/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
   build-windows:

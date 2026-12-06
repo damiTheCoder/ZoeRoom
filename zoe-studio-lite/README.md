@@ -768,19 +768,24 @@ Septuagint, Tanakh-only, or New-Testament-only).
 
 ## Phase 24 — Production release
 
-- Product name: **Zoe Studio Lite**; version `1.0.0`; identifier
+- Product name: **Zoe Studio Lite**; version `1.0.1`; identifier
   `com.zoestudio.lite`.
 - The Windows MSI uses the `en-US` WiX language.
 - `NSMicrophoneUsageDescription` is present in `src-tauri/Info.plist`.
 - `.github/workflows/release.yml` builds on `v*` tags:
-  - macOS Apple Silicon: sidecar + `npm run tauri build` → `.dmg`.
+  - macOS Universal: builds the Python engine for Apple Silicon and Intel,
+    bundles both engines as resources, and produces one `.dmg` that runs
+    natively on both architectures.
   - Windows x64: sidecar `.exe` + `npm run tauri build` → `.msi` and `.exe`.
-- The `v1.0.0` workflow produces:
-  - `Zoe Studio Lite_1.0.0_aarch64.dmg`
-  - `Zoe Studio Lite_1.0.0_x64_en-US.msi`
-  - `Zoe Studio Lite_1.0.0_x64-setup.exe`
-  These are uploaded as the `zoe-studio-lite-macos-aarch64` and
+- The `v1.0.1` workflow produces:
+  - `Zoe Studio Lite_1.0.1_universal.dmg`
+  - `Zoe Studio Lite_1.0.1_x64_en-US.msi`
+  - `Zoe Studio Lite_1.0.1_x64-setup.exe`
+  These are uploaded as the `zoe-studio-lite-macos-universal` and
   `zoe-studio-lite-windows-x64` workflow artifacts.
+- Both macOS engines are packaged under `Contents/Resources/binaries/`; the
+  matching slice is selected at runtime from `target_arch`. This avoids
+  lipo-ing PyInstaller one-file executables, which cannot be merged safely.
 - The large Bible database and ASR models are not committed. The workflow
   downloads them from the `runtime-assets` GitHub release before building.
 - On first launch, the app migrates slides, songs, media, and the warm Bible
@@ -867,8 +872,18 @@ codesign --force --deep --sign - \
   "src-tauri/target/release/bundle/macos/Zoe Studio Lite.app"
 ```
 
-For Apple Silicon, use the `aarch64-apple-darwin` sidecar suffix. On Windows,
-build with PyInstaller and copy `zoe-engine-bin.exe` to
+For a universal macOS build, place both engine binaries in
+`src-tauri/binaries/` (`zoe-engine-bin-aarch64-apple-darwin` and
+`zoe-engine-bin-x86_64-apple-darwin`), then build with:
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npm run tauri build -- --target universal-apple-darwin
+```
+
+The app bundles both engines as resources and starts the one matching the
+running architecture. On Windows, build with PyInstaller and copy
+`zoe-engine-bin.exe` to
 `src-tauri/binaries/zoe-engine-bin-x86_64-pc-windows-msvc.exe`, then run
 `npm run tauri build -- --bundles msi,nsis`.
 

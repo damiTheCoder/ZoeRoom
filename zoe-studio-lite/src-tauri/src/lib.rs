@@ -12,7 +12,19 @@ use tauri::{Listener, Manager, RunEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
-const AI_SIDECAR: &str = "zoe-engine-bin";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const AI_ENGINE_BINARY: &str = "zoe-engine-bin-aarch64-apple-darwin";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const AI_ENGINE_BINARY: &str = "zoe-engine-bin-x86_64-apple-darwin";
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const AI_ENGINE_BINARY: &str = "zoe-engine-bin-x86_64-pc-windows-msvc.exe";
+#[cfg(not(any(
+    all(target_os = "macos", target_arch = "aarch64"),
+    all(target_os = "macos", target_arch = "x86_64"),
+    all(target_os = "windows", target_arch = "x86_64")
+)))]
+const AI_ENGINE_BINARY: &str = "zoe-engine-bin";
+
 const AI_WS_PORT: &str = "17893";
 const SPLASH_MIN_VISIBLE: Duration = Duration::from_millis(350);
 const SPLASH_FADE_MS: u64 = 220;
@@ -1549,6 +1561,30 @@ fn resolve_ai_models(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Err("Could not locate the bundled SenseVoice models".to_string())
 }
 
+/// Resolve the architecture-specific Python engine.  On a universal macOS
+/// build both engines are bundled as resources; each slice of the universal
+/// binary picks the matching one at runtime.
+fn resolve_ai_engine(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let relative = format!("binaries/{AI_ENGINE_BINARY}");
+    if let Ok(path) = app.path().resolve(&relative, BaseDirectory::Resource) {
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+
+    // Development builds do not copy resources into the target directory.
+    let dev_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("binaries")
+        .join(AI_ENGINE_BINARY);
+    if dev_path.is_file() {
+        return Ok(dev_path);
+    }
+
+    Err(format!(
+        "Could not locate the bundled AI engine ({relative})"
+    ))
+}
+
 /// Launch the packaged Python engine.  The engine builds its WebSocket bridge
 /// immediately and only touches the microphone after a START_LISTENING
 /// command, so app startup stays fast.
@@ -1559,12 +1595,11 @@ fn start_ai_engine(app: &tauri::AppHandle) -> Result<CommandChild, String> {
     // disabled but explicit reference detection keeps working.
     let bible_db = copy_bible_database(app).ok();
 
-    let shell = app
-        .shell()
-        .sidecar(AI_SIDECAR)
-        .map_err(|error| format!("Could not resolve the AI sidecar: {error}"))?;
+    let engine = resolve_ai_engine(app)?;
 
-    let mut command = shell
+    let mut command = app
+        .shell()
+        .command(engine)
         .args(["--headless", "--quiet"])
         .env("ZOE_SENSEVOICE_MODEL_DIR", &models)
         .env("ZOE_HTTP_DISABLED", "1")

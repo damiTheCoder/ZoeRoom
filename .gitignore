@@ -21,3 +21,4 @@ zoe-studio-lite/src-tauri/resources/models/
 *.log
 **/*.log
 .DS_Store
+zoe-landing/
