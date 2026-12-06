@@ -115,3 +115,85 @@ def test_transcribe_wav_rejects_wrong_sample_rate(tmp_path):
 
     with pytest.raises(ValueError, match="16 kHz mono PCM16"):
         engine.transcribe_wav(str(path))
+
+
+class _FakeSegment:
+    def __init__(self, samples):
+        self.samples = samples
+
+
+class _FakeVad:
+    def __init__(self, segments):
+        self._segments = list(segments)
+
+    def reset(self):
+        pass
+
+    def accept_waveform(self, samples):
+        pass
+
+    def flush(self):
+        pass
+
+    def empty(self):
+        return not self._segments
+
+    @property
+    def front(self):
+        return _FakeSegment(self._segments[0])
+
+    def pop(self):
+        self._segments.pop(0)
+
+
+def test_transcribe_vad_skips_silence_and_keeps_speech(monkeypatch):
+    engine = SenseVoiceEngine.__new__(SenseVoiceEngine)
+    engine._decode_lock = threading.Lock()
+    engine.vad = _FakeVad(
+        [
+            np.zeros(SAMPLE_RATE, dtype=np.float32),
+            np.full(SAMPLE_RATE, 0.1, dtype=np.float32),
+            np.full(SAMPLE_RATE, 0.1, dtype=np.float32),
+            np.zeros(SAMPLE_RATE, dtype=np.float32),
+        ]
+    )
+
+    calls = []
+
+    def fake_transcribe(samples):
+        calls.append(samples.size)
+        return "speech"
+
+    monkeypatch.setattr(engine, "transcribe", fake_transcribe)
+
+    text = engine.transcribe_vad(
+        np.zeros(4 * SAMPLE_RATE, dtype=np.float32), chunk_seconds=30.0
+    )
+
+    assert text == "speech speech"
+    assert calls == [SAMPLE_RATE, SAMPLE_RATE]
+
+
+def test_transcribe_vad_splits_long_speech_segment(monkeypatch):
+    engine = SenseVoiceEngine.__new__(SenseVoiceEngine)
+    engine._decode_lock = threading.Lock()
+    engine.vad = _FakeVad(
+        [np.full(40 * SAMPLE_RATE, 0.1, dtype=np.float32)]
+    )
+
+    calls = []
+
+    def fake_transcribe(samples):
+        calls.append(samples.size)
+        return "speech"
+
+    monkeypatch.setattr(engine, "transcribe", fake_transcribe)
+
+    text = engine.transcribe_vad(
+        np.zeros(40 * SAMPLE_RATE, dtype=np.float32), chunk_seconds=30.0
+    )
+
+    assert text == "speech speech"
+    assert len(calls) == 2
+    assert max(calls) <= 30 * SAMPLE_RATE
+    assert sum(calls) == 40 * SAMPLE_RATE

@@ -1347,6 +1347,7 @@ class SenseVoiceEngine:
 
         Audio is decoded in roughly 30-second windows. Each boundary is nudged
         to the quietest point within two seconds so a word is not cut in half.
+        This is the fallback used when the VAD is unavailable.
         """
         audio = np.asarray(samples, dtype=np.float32).reshape(-1)
         if audio.size == 0:
@@ -1372,7 +1373,7 @@ class SenseVoiceEngine:
 
             # Skip near-silent windows. SenseVoice otherwise invents a short
             # phrase from room noise on long pauses.
-            rms = float(np.sqrt(np.mean(np.square(chunk, dtype=np.float64))))
+            rms = _audio_rms(chunk)
             if rms < SENSEVOICE_TRANSCRIBE_MIN_RMS:
                 continue
 
@@ -1380,6 +1381,72 @@ class SenseVoiceEngine:
             if text:
                 texts.append(text)
 
+        return " ".join(texts).strip()
+
+    def transcribe_vad(
+        self,
+        samples: np.ndarray,
+        chunk_seconds: float = 30.0,
+    ) -> str:
+        """Transcribe only VAD-confirmed speech, capped at ~30 second chunks.
+
+        Silero discards room noise and long pauses, which prevents SenseVoice
+        from inventing text on silence. Each speech segment is then decoded
+        through the normal 30-second splitter so a long utterance can never be
+        handed to the offline recognizer as one huge array.
+        """
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+        if audio.size == 0:
+            return ""
+
+        vad = getattr(self, "vad", None)
+        if vad is None:
+            return self.transcribe_file(audio, chunk_seconds=chunk_seconds)
+
+        minimum_samples = int(0.2 * SAMPLE_RATE)
+        # Silero starts a segment a little after the first phoneme. Prepend the
+        # same gap from the original audio so the first word is not clipped.
+        prefix_samples = int(0.25 * SAMPLE_RATE)
+        texts: List[str] = []
+
+        def drain_segments() -> None:
+            while not vad.empty():
+                segment = vad.front
+                # The front reference is invalidated by pop().
+                segment_samples = np.asarray(
+                    segment.samples, dtype=np.float32
+                ).copy()
+                segment_start = int(getattr(segment, "start", 0) or 0)
+                vad.pop()
+                if segment_start > 0:
+                    prefix_start = max(0, segment_start - prefix_samples)
+                    prefix = audio[prefix_start:segment_start]
+                    if prefix.size:
+                        segment_samples = np.concatenate(
+                            [prefix, segment_samples]
+                        )
+                if segment_samples.size < minimum_samples:
+                    continue
+                if _audio_rms(segment_samples) < SENSEVOICE_TRANSCRIBE_MIN_RMS:
+                    continue
+                text = self.transcribe_file(
+                    segment_samples, chunk_seconds=chunk_seconds
+                ).strip()
+                if text:
+                    texts.append(text)
+
+        try:
+            vad.reset()
+        except Exception:
+            LOGGER.debug("Could not reset VAD for file transcription", exc_info=True)
+
+        block = max(int(0.5 * SAMPLE_RATE), 1)
+        for start in range(0, audio.size, block):
+            vad.accept_waveform(audio[start : start + block])
+            drain_segments()
+
+        vad.flush()
+        drain_segments()
         return " ".join(texts).strip()
 
     @staticmethod
@@ -1429,6 +1496,12 @@ class SenseVoiceEngine:
         samples = (
             np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
         )
+        # Short clips benefit from VAD filtering because they often contain
+        # only room noise. Long sermons use the bounded 30-second splitter so a
+        # single continuous VAD segment cannot grow into a huge Python list.
+        duration = samples.size / float(SAMPLE_RATE)
+        if duration <= 60.0 and getattr(self, "vad", None) is not None:
+            return self.transcribe_vad(samples, chunk_seconds=chunk_seconds)
         return self.transcribe_file(samples, chunk_seconds=chunk_seconds)
 
     def accept_audio(

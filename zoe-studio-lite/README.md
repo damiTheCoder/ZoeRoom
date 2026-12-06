@@ -700,11 +700,11 @@ Septuagint, Tanakh-only, or New-Testament-only).
   `ZOE_RECORDING_PATH`).
 - `STOP_RECORDING` flushes the final partial 80 ms chunk, closes the WAV, and
   sends `{"type":"AUDIO_SAVED","path":"…","duration":…,"frames":…}`.
-- `TRANSCRIBE_AUDIO` reads the saved WAV and decodes it in roughly 30-second
-  windows, nudging each boundary to the quietest point within two seconds so
-  words are not cut in half. Near-silent windows are skipped with
-  `ZOE_TRANSCRIBE_MIN_RMS` (default `0.003`) to stop SenseVoice inventing text
-  from room noise.
+- `TRANSCRIBE_AUDIO` filters clips up to 60 seconds with Silero VAD so room
+  noise cannot become text. Longer recordings are decoded in roughly
+  30-second windows, nudging each boundary to the quietest point within two
+  seconds so words are not cut in half. Near-silent windows are skipped with
+  `ZOE_TRANSCRIBE_MIN_RMS` (defaults to `ZOE_RMS_THRESHOLD`, `0.010`).
 - The full text is sent as `SESSION_SUMMARY`; React fills Sermon Notes and
   re-enables both buttons.
 - Recording a second time overwrites the previous WAV.
