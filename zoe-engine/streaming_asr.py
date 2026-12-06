@@ -57,7 +57,7 @@ class StreamingRecognizer:
                 "Streaming model is incomplete: " + ", ".join(missing)
             )
 
-        self.recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
+        common = dict(
             tokens=str(tokens),
             encoder=str(encoder),
             decoder=str(decoder),
@@ -70,12 +70,69 @@ class StreamingRecognizer:
             # the VAD/SenseVoice endpoint without waiting for a long pause.
             rule1_min_trailing_silence=0.5,
             rule2_min_trailing_silence=0.3,
-            decoding_method="greedy_search",
             provider="cpu",
         )
+
+        self.hotwords_enabled = False
+        self.decoding_method = "greedy_search"
+        hotwords = Path(
+            config.STREAMING_HOTWORDS_FILE or root / "hotwords.txt"
+        ).expanduser()
+        bpe_vocab = Path(
+            config.STREAMING_BPE_VOCAB or root / "bpe.vocab"
+        ).expanduser()
+
+        if config.STREAMING_HOTWORDS_ENABLED:
+            if hotwords.is_file() and bpe_vocab.is_file():
+                try:
+                    # Hotwords require modified_beam_search; greedy_search
+                    # rejects them. The BPE vocab must match tokens.txt casing.
+                    self.recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
+                        **common,
+                        decoding_method="modified_beam_search",
+                        max_active_paths=4,
+                        modeling_unit="bpe",
+                        bpe_vocab=str(bpe_vocab),
+                        hotwords_file=str(hotwords),
+                        hotwords_score=config.STREAMING_HOTWORDS_SCORE,
+                    )
+                    self.hotwords_enabled = True
+                    self.decoding_method = "modified_beam_search"
+                    LOGGER.info(
+                        "Streaming hotwords enabled: %s (score=%.2f)",
+                        hotwords,
+                        config.STREAMING_HOTWORDS_SCORE,
+                    )
+                except Exception as exc:
+                    LOGGER.warning(
+                        "Streaming hotwords unavailable (%s); "
+                        "falling back to greedy search.",
+                        exc,
+                    )
+            else:
+                missing = [
+                    str(path)
+                    for path in (hotwords, bpe_vocab)
+                    if not path.is_file()
+                ]
+                LOGGER.warning(
+                    "Streaming hotwords disabled; missing %s",
+                    ", ".join(missing),
+                )
+
+        if not self.hotwords_enabled:
+            self.recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(
+                **common,
+                decoding_method="greedy_search",
+            )
+
         self.stream = self.recognizer.create_stream()
         self.last_text = ""
-        LOGGER.info("Streaming Zipformer ready: %s", root)
+        LOGGER.info(
+            "Streaming Zipformer ready: %s (%s)",
+            root,
+            self.decoding_method,
+        )
 
     def accept(self, samples) -> str:
         """Feed 80 ms of audio and return the current streaming hypothesis."""

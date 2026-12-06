@@ -592,6 +592,37 @@ Verification performed:
 4. `Space` / **Present** pushes the verse live; **Add to queue** prepares it
    for the next manual present.
 
+## Phase 10.6 — Bible hotwords, ITN, and microphone diagnostics
+
+Accuracy work that leaves the ASR models unchanged:
+
+- **Streaming hotwords.** `zoe-engine/hotwords.txt` contains the 66 Bible books
+  plus spoken aliases (`FIRST CORINTHIANS`, `SECOND CORINTHIANS`,
+  `SONG OF SONGS`, `PSALM TWENTY THREE`) and `VERSE`. The file uses the
+  streaming model's uppercase BPE casing; numbered books are spoken ordinals.
+  `streaming_asr.py` loads it with `bpe.vocab` in `modified_beam_search` at
+  `hotwords_score=1.8`, and falls back to `greedy_search` with a warning if
+  hotwords are unavailable.
+- **SenseVoice ITN.** `use_itn=True` remains enabled, so final text keeps
+  digits (`John chapter 3 verse 16`, `1 Corinthians chapter 5 verse 17`).
+- **Microphone startup check.** The engine logs the selected input device, the
+  peak amplitude over the first three seconds, and an explicit warning when
+  that peak stays below `0.05`.
+
+Verification on the bundled `speech.wav`, `john316-rt.wav`, and
+`psalm23-rt.wav`:
+
+| Case | Streaming | Final SenseVoice |
+| --- | --- | --- |
+| First Corinthians | `RETURNED TO FIRST CORINTHIANS CHAPTER FIVE VERSE SE` → `1 Corinthians 5` | `To 1 Corinthians chapter 5 verse 17.` |
+| John 3:16 | `…JOHN CHAPTER THREE VERSE SIXTEEN` → `John 3:16` | `Turn to John chapter 3 verse 16.` |
+| Psalm 23 | `THE LORD IS MY SHEPHERD I SHALL NOT WANT` (no reference) | `The Lord is my shepherd, I shall not want.` |
+
+`VERSE` was added to the hotword list because the streaming model otherwise
+heard “vers”, which truncated direct references to chapter-only matches. Set
+`ZOE_HOTWORDS_SCORE=1.2` if a future model starts inserting book names that
+were not spoken.
+
 ## Run
 
 ```bash
@@ -637,7 +668,7 @@ src/
 scripts/fetch-ebible-list.js  Download and filter the eBible catalogue
 scripts/download-and-convert.js USFX zip → SQLite Bible conversion
 src-tauri/binaries/           Packaged SenseVoice engine sidecar
-src-tauri/resources/models/   SenseVoice + Silero VAD ONNX models
+src-tauri/resources/models/   SenseVoice, streaming Zipformer, hotwords, VAD
 src-tauri/resources/bible.db  53-translation SQLite Bible
 src-tauri/Info.plist          Microphone usage description
 src-tauri/entitlements.plist  Audio-input entitlement

@@ -36,6 +36,7 @@ from config import (
     AUDIO_DIAGNOSTIC_HIGH_THRESHOLD,
     AUDIO_DIAGNOSTIC_LOW_SECONDS,
     AUDIO_DIAGNOSTIC_LOW_THRESHOLD,
+    AUDIO_STARTUP_SECONDS,
     CHUNK_SAMPLES,
     CONFIDENCE_THRESHOLD,
     DEDUP_WINDOW_SECONDS,
@@ -1128,28 +1129,66 @@ def _audio_rms(samples) -> float:
     return float(np.sqrt(np.mean(np.square(audio))))
 
 
+def _log_input_device(sd, device: Optional[int] = None) -> None:
+    """Log the selected (or default) microphone so setup issues are visible."""
+    try:
+        if device is None:
+            info = sd.query_devices(kind="input")
+            label = "Default microphone"
+        else:
+            info = sd.query_devices(device, "input")
+            label = "Selected microphone"
+        name = info.get("name", "unknown")
+        channels = info.get("max_input_channels", 0)
+        samplerate = info.get("default_samplerate", 0)
+        LOGGER.info(
+            "%s: %s (device %s, %s input channel(s), %.0f Hz default).",
+            label,
+            name,
+            info.get("index", "default" if device is None else device),
+            channels,
+            samplerate,
+        )
+    except Exception as exc:  # pragma: no cover - depends on host audio setup
+        LOGGER.warning("Could not query microphone device: %s", exc)
+
+
 class AudioDiagnostics:
     """Print the microphone level once per second and flag input problems.
 
     A full second of audio is accumulated so the log is stable regardless of
-    the PortAudio block size. Three consecutive low windows usually mean the
-    operating system is muting/attenuating the input or the microphone is too
-    far away; a high window means gain is fine and any remaining nonsense is
-    more likely background noise or an accent.
+    the PortAudio block size. The peak over the first few seconds is reported
+    once at startup; three consecutive low windows usually mean the operating
+    system is muting/attenuating the input or the microphone is too far away.
+    A high window means gain is fine and any remaining nonsense is more likely
+    background noise or an accent.
     """
 
     def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        """Reset counters for a fresh microphone session."""
         self.window_max = 0.0
         self.window_square_sum = 0.0
         self.window_samples = 0
         self.low_windows = 0
         self.low_warning_printed = False
         self.high_hint_printed = False
+        self.startup_max = 0.0
+        self.startup_samples = 0
+        self.startup_reported = False
 
     def observe(self, samples) -> None:
         audio = np.asarray(samples, dtype=np.float32).reshape(-1)
         if audio.size == 0:
             return
+
+        if not self.startup_reported:
+            self.startup_max = max(
+                self.startup_max, float(np.max(np.abs(audio)))
+            )
+            self.startup_samples += audio.size
 
         self.window_max = max(self.window_max, float(np.max(np.abs(audio))))
         self.window_square_sum += float(np.sum(np.square(audio)))
@@ -1166,16 +1205,37 @@ class AudioDiagnostics:
             flush=True,
         )
 
+        if (
+            not self.startup_reported
+            and self.startup_samples
+            >= int(AUDIO_STARTUP_SECONDS * SAMPLE_RATE)
+        ):
+            self.startup_reported = True
+            print(
+                "[AUDIO] Startup peak amplitude over first "
+                f"{AUDIO_STARTUP_SECONDS:.1f}s: {self.startup_max:.3f}",
+                file=sys.stderr,
+                flush=True,
+            )
+            if self.startup_max < AUDIO_DIAGNOSTIC_LOW_THRESHOLD:
+                print(
+                    "[WARNING] Microphone volume is very low. Please check "
+                    "System Settings > Sound > Input, or use an external "
+                    "microphone.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self.low_warning_printed = True
+                self.low_windows = 0
+
         if self.window_max < AUDIO_DIAGNOSTIC_LOW_THRESHOLD:
             self.low_windows += 1
             required = max(1, int(round(AUDIO_DIAGNOSTIC_LOW_SECONDS)))
             if not self.low_warning_printed and self.low_windows >= required:
                 print(
-                    "[AUDIO] WARNING: microphone input stayed below "
-                    f"{AUDIO_DIAGNOSTIC_LOW_THRESHOLD:.2f} for "
-                    f"{AUDIO_DIAGNOSTIC_LOW_SECONDS:.0f}s. Check System "
-                    "Settings > Sound > Input, raise the input volume, or move "
-                    "closer to the microphone.",
+                    "[WARNING] Microphone volume is very low. Please check "
+                    "System Settings > Sound > Input, or use an external "
+                    "microphone.",
                     file=sys.stderr,
                     flush=True,
                 )
@@ -1635,6 +1695,8 @@ def run_microphone(
             "sounddevice is not installed. Run: pip install -r requirements.txt"
         ) from exc
 
+    _log_input_device(sd, device)
+
     engine = SenseVoiceEngine(model_dir)
     state = EngineState(quiet=quiet)
     streaming_enabled = getattr(engine, "streaming", None) is not None
@@ -1660,6 +1722,8 @@ def run_microphone(
         SAMPLE_RATE,
         CHUNK_SAMPLES * 1000 // SAMPLE_RATE,
     )
+
+    engine.audio_diagnostics.reset()
 
     started = time.monotonic()
     try:
@@ -1891,6 +1955,8 @@ class MicrophoneListener:
             )
             return
 
+        _log_input_device(sd, self.device)
+
         try:
             engine = self._get_engine()
         except SystemExit as exc:
@@ -1927,6 +1993,8 @@ class MicrophoneListener:
             # chunks regardless of the block size PortAudio chose.
             for chunk in chunker.push(indata.copy().reshape(-1)):
                 audio_queue.put(chunk)
+
+        engine.audio_diagnostics.reset()
 
         try:
             with sd.InputStream(

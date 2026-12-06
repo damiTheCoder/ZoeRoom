@@ -135,6 +135,16 @@ USE_STREAMING_PARTIALS = os.environ.get(
 STREAMING_MODEL_SUBDIR = "streaming-zipformer"
 STREAMING_MODEL_DIR = os.environ.get("ZOE_STREAMING_MODEL_DIR", "").strip()
 STREAMING_NUM_THREADS = int(os.environ.get("ZOE_STREAMING_THREADS", "2"))
+# Hotword biasing nudges the streaming transducer toward Bible book names.
+# It requires modified_beam_search plus a BPE vocabulary; the files live next to
+# tokens.txt in the streaming model directory. Set ZOE_STREAMING_HOTWORDS=false
+# to fall back to plain greedy decoding if a model does not support biasing.
+STREAMING_HOTWORDS_ENABLED = os.environ.get(
+    "ZOE_STREAMING_HOTWORDS", "true"
+).strip().lower() in {"1", "true", "yes", "on"}
+STREAMING_HOTWORDS_FILE = os.environ.get("ZOE_HOTWORDS_FILE", "").strip()
+STREAMING_BPE_VOCAB = os.environ.get("ZOE_STREAMING_BPE_VOCAB", "").strip()
+STREAMING_HOTWORDS_SCORE = float(os.environ.get("ZOE_HOTWORDS_SCORE", "1.8"))
 # Segments quieter than this RMS are treated as room noise and never sent to
 # SenseVoice. Raise it if the microphone picks up a lot of hiss; lower it for a
 # very quiet speaker.
@@ -169,6 +179,9 @@ AUDIO_DIAGNOSTIC_HIGH_THRESHOLD = float(
 AUDIO_DIAGNOSTIC_LOW_SECONDS = float(
     os.environ.get("ZOE_AUDIO_LOW_SECONDS", "3.0")
 )
+# Peak amplitude measured from microphone start; below the low threshold the
+# engine prints an explicit System Settings hint once.
+AUDIO_STARTUP_SECONDS = float(os.environ.get("ZOE_AUDIO_STARTUP_SECONDS", "3.0"))
 
 # --- Confidence -----------------------------------------------------------
 # Target confidence for a "clean" word.  Words between

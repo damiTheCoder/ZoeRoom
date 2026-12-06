@@ -81,7 +81,9 @@ zoe-engine/models/
 │   ├── encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx  # ~67 MB
 │   ├── decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx
 │   ├── joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx
-│   └── tokens.txt
+│   ├── tokens.txt
+│   ├── hotwords.txt       # Bible book names + spoken variants
+│   └── bpe.vocab          # SentencePiece vocabulary derived from bpe.model
 └── vad/
     └── silero_vad.onnx   # ~629 KB
 ```
@@ -98,9 +100,27 @@ cp sherpa-onnx-streaming-zipformer-en-2023-06-26/*.int8.onnx \
    models/streaming-zipformer/
 ```
 
+The Bible hotword list lives at `zoe-engine/hotwords.txt` and is copied next to
+`tokens.txt`. It must use the same **uppercase** word casing as the streaming
+model's BPE tokens, and numbered books are written as spoken ordinals
+(`FIRST CORINTHIANS`, not `1 CORINTHIANS`). Generate the matching text
+vocabulary from the archive's `bpe.model`:
+
+```bash
+.venv/bin/python - <<'PY'
+import sentencepiece as spm
+sp = spm.SentencePieceProcessor(model_file="bpe.model")
+with open("bpe.vocab", "w", encoding="utf-8") as f:
+    for i in range(sp.get_piece_size()):
+        f.write(f"{sp.id_to_piece(i)} {sp.get_score(i)}\n")
+PY
+cp hotwords.txt bpe.vocab models/streaming-zipformer/
+```
+
 If the directory is missing, the engine logs a warning and falls back to the
 Phase 9 SenseVoice partial path. Set `USE_STREAMING_PARTIALS=false` to disable
-the streaming model deliberately.
+the streaming model deliberately, or `ZOE_STREAMING_HOTWORDS=false` to keep the
+streaming model but skip hotword biasing.
 
 Download them with:
 
@@ -191,6 +211,10 @@ short noisy segments. If no updates appear, check the microphone device,
 | `USE_STREAMING_PARTIALS` | `true` | Enable the streaming Zipformer direct-reference path |
 | `ZOE_STREAMING_MODEL_DIR` | `models/streaming-zipformer` | Streaming transducer directory |
 | `ZOE_STREAMING_THREADS` | `2` | Streaming transducer compute threads |
+| `ZOE_STREAMING_HOTWORDS` | `true` | Enable Bible hotword biasing on the streaming model |
+| `ZOE_HOTWORDS_SCORE` | `1.8` | Hotword boost; lower to `1.2` if references are inserted unprompted |
+| `ZOE_HOTWORDS_FILE` | `hotwords.txt` in the streaming model dir | Override the hotword file |
+| `ZOE_STREAMING_BPE_VOCAB` | `bpe.vocab` in the streaming model dir | Override the BPE vocabulary |
 | `ZOE_PARTIAL_INTERVAL` | `0.35` | Seconds between partial VAD decodes |
 | `ZOE_PARTIAL_WINDOW` | `2.5` | Maximum seconds of audio per partial decode |
 | `ZOE_RMS_THRESHOLD` | `0.010` | Minimum segment RMS sent to SenseVoice (noise gate) |
@@ -200,6 +224,7 @@ short noisy segments. If no updates appear, check the microphone device,
 | `ZOE_AUDIO_LOW_THRESHOLD` | `0.05` | Peak amplitude that counts as low input |
 | `ZOE_AUDIO_HIGH_THRESHOLD` | `0.3` | Peak amplitude that counts as strong input |
 | `ZOE_AUDIO_LOW_SECONDS` | `3.0` | Consecutive low seconds before the microphone warning |
+| `ZOE_AUDIO_STARTUP_SECONDS` | `3.0` | Startup window used for the peak-amplitude diagnostic |
 | `ZOE_HTTP_TIMEOUT` | `15` | Seconds to wait for queue/trigger HTTP calls |
 | `ZOE_VAD_MAX_SPEECH` | `15.0` | Maximum single VAD segment |
 | `AUTO_TRIGGER_DELAY_SECONDS` | `2.0` | Quiet period before auto-display |
@@ -233,15 +258,21 @@ Environment overrides include `ZOE_QUEUE_ENDPOINT`, `ZOE_TRIGGER_ENDPOINT`,
 
 ### Audio diagnostics and VAD
 
-The engine prints one line per second of microphone audio:
+At session start the engine logs the selected input device, then prints one
+line per second of microphone audio:
 
 ```text
+Default microphone: MacBook Pro Microphone (device 0, 1 input channel(s), 48000 Hz default).
 [AUDIO] Max amplitude: 0.041 (RMS 0.0062)
+[AUDIO] Startup peak amplitude over first 3.0s: 0.041
 ```
 
-- If the peak stays below `0.05` for three consecutive seconds, it prints a
-  warning to check **System Settings → Sound → Input**, raise the input
-  volume, or move closer to the microphone.
+- If the startup peak or three consecutive seconds stay below `0.05`, it
+  prints:
+
+  ```text
+  [WARNING] Microphone volume is very low. Please check System Settings > Sound > Input, or use an external microphone.
+  ```
 - If the peak reaches `0.3` or more, it prints a one-time hint that strong
   input plus nonsense text points to background noise or an accent rather than
   low gain.
@@ -292,6 +323,10 @@ A small streaming transducer runs alongside SenseVoice on every 80 ms chunk:
   `streaming-zipformer/encoder-…int8.onnx`, `decoder-…int8.onnx`,
   `joiner-…int8.onnx`, and `tokens.txt` with
   `sherpa_onnx.OnlineRecognizer.from_transducer`.
+- When `hotwords.txt` and `bpe.vocab` are present, it switches to
+  `modified_beam_search` with the Bible book/alias list and
+  `hotwords_score=1.8`. If the model or files reject hotwords, it logs a
+  warning and falls back to `greedy_search`.
 - The streaming text is used for the live transcript and immediate direct
   reference parsing (`source: "streaming"`). It does **not** feed the
   paraphrase FTS index; SenseVoice remains the high-quality text for that.

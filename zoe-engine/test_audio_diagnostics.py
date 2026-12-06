@@ -37,8 +37,16 @@ class AudioDiagnosticsTests(unittest.TestCase):
         output = buffer.getvalue()
         self.assertEqual(output.count("[AUDIO] Max amplitude:"), 3, output)
         self.assertIn("[AUDIO] Max amplitude: 0.010", output)
-        self.assertIn("microphone input stayed below", output)
-        self.assertIn("move closer to the microphone", output)
+        self.assertIn("[AUDIO] Startup peak amplitude over first", output)
+        self.assertEqual(
+            output.count(
+                "[WARNING] Microphone volume is very low. Please check "
+                "System Settings > Sound > Input, or use an external "
+                "microphone."
+            ),
+            1,
+            output,
+        )
 
     def test_high_input_prints_hint_once(self):
         diagnostics = main.AudioDiagnostics()
@@ -52,6 +60,29 @@ class AudioDiagnosticsTests(unittest.TestCase):
         output = buffer.getvalue()
         self.assertEqual(output.count("[AUDIO] Strong input detected."), 1, output)
         self.assertIn("background noise or an accent", output)
+        self.assertIn("[AUDIO] Startup peak amplitude over first", output)
+        self.assertNotIn("[WARNING] Microphone volume is very low.", output)
+
+    def test_reset_starts_a_new_startup_window(self):
+        diagnostics = main.AudioDiagnostics()
+        with redirect_stderr(io.StringIO()):
+            for _ in range(3):
+                diagnostics.observe(
+                    np.full(config.SAMPLE_RATE, 0.01, dtype=np.float32)
+                )
+        self.assertTrue(diagnostics.startup_reported)
+
+        diagnostics.reset()
+        self.assertFalse(diagnostics.startup_reported)
+        self.assertEqual(diagnostics.startup_samples, 0)
+        buffer = io.StringIO()
+        with redirect_stderr(buffer):
+            for _ in range(3):
+                diagnostics.observe(
+                    np.full(config.SAMPLE_RATE, 0.4, dtype=np.float32)
+                )
+        self.assertIn("[AUDIO] Startup peak amplitude over first", buffer.getvalue())
+        self.assertNotIn("[WARNING] Microphone volume is very low.", buffer.getvalue())
 
     def test_rms_helper(self):
         silence = np.zeros(100, dtype=np.float32)

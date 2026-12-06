@@ -47,7 +47,7 @@ committed:
 | --- | --- | --- |
 | Bible database (~288 MB) | `zoe-studio-lite/src-tauri/resources/bible.db` | `npm run bible:build` |
 | SenseVoice + Silero VAD models (~229 MB) | `zoe-studio-lite/src-tauri/resources/models/` | Download from the sherpa-onnx releases, as described in `zoe-engine/README.md` |
-| Streaming Zipformer (~68 MB) | `zoe-studio-lite/src-tauri/resources/models/streaming-zipformer/` | Download `sherpa-onnx-streaming-zipformer-en-2023-06-26` from the sherpa-onnx releases |
+| Streaming Zipformer (~68 MB) | `zoe-studio-lite/src-tauri/resources/models/streaming-zipformer/` | Download `sherpa-onnx-streaming-zipformer-en-2023-06-26` from the sherpa-onnx releases, then copy `zoe-engine/hotwords.txt` and `zoe-engine/bpe.vocab` beside `tokens.txt` |
 | Packaged sidecar (~53 MB) | `zoe-studio-lite/src-tauri/binaries/` | Build with PyInstaller (above) |
 
 ## DeepSeek API key
