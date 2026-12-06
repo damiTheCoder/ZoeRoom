@@ -9,6 +9,7 @@ import {
   Loader2,
   Search,
   Tags,
+  Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
@@ -45,10 +46,13 @@ type ScriptureBrowserPanelProps = {
   searchInputRef?: RefObject<HTMLInputElement | null>;
   searchStatus: string | null;
   searchMatchKind: "direct" | "semantic" | null;
+  searchError: boolean;
   searching: boolean;
   source: "sqlite" | "local";
   keywordSearch: boolean;
+  autoPresent: boolean;
   onToggleKeyword: () => void;
+  onToggleAutoPresent: () => void;
   onPrevious: () => void;
   onNext: () => void;
   onSelectVerse: (verse: Verse) => void;
@@ -70,10 +74,13 @@ export function ScriptureBrowserPanel({
   searchInputRef,
   searchStatus,
   searchMatchKind,
+  searchError,
   searching,
   source,
   keywordSearch,
+  autoPresent,
   onToggleKeyword,
+  onToggleAutoPresent,
   onPrevious,
   onNext,
   onSelectVerse,
@@ -152,6 +159,26 @@ export function ScriptureBrowserPanel({
           </button>
         </div>
 
+        <button
+          type="button"
+          aria-pressed={autoPresent}
+          aria-label="Auto-Present"
+          title="Type a reference and push it live automatically after 200 ms"
+          onClick={onToggleAutoPresent}
+          className={cn(
+            "flex h-8 shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition-colors",
+            autoPresent
+              ? "border-orange-500/50 bg-orange-500/15 text-orange-300 shadow-[0_0_12px_rgba(249,115,22,0.18)]"
+              : "border-[#2e2e33] bg-[#18181b] text-zinc-500 hover:text-zinc-300",
+          )}
+        >
+          <Zap
+            className={cn("size-3", autoPresent && "fill-current")}
+            strokeWidth={2.2}
+          />
+          Auto-Present
+        </button>
+
         <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-zinc-600" />
           <Input
@@ -169,8 +196,15 @@ export function ScriptureBrowserPanel({
                 activeRowRef.current?.focus();
               }
             }}
-            placeholder="Genesis 1:9"
-            className="h-8 border-[#2e2e33] bg-[#18181b] pl-7 pr-12 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus-visible:border-orange-500/40 focus-visible:ring-orange-500/15"
+            placeholder="Genesis 1:9 or jn316"
+            title={searchError ? "Verse not found" : undefined}
+            className={cn(
+              "h-8 border-[#2e2e33] bg-[#18181b] pl-7 pr-12 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus-visible:border-orange-500/40 focus-visible:ring-orange-500/15",
+              autoPresent &&
+                "border-orange-500/70 shadow-[0_0_14px_rgba(249,115,22,0.28)] focus-visible:border-orange-400 focus-visible:ring-orange-500/30",
+              searchError &&
+                "border-red-500/80 bg-red-500/[0.06] text-red-200 shadow-[0_0_14px_rgba(239,68,68,0.25)] focus-visible:border-red-400 focus-visible:ring-red-500/30",
+            )}
           />
           {searching ? (
             <Loader2 className="pointer-events-none absolute right-2 top-1/2 size-3.5 -translate-y-1/2 animate-spin text-orange-400" />
@@ -179,6 +213,11 @@ export function ScriptureBrowserPanel({
               ⌘K
             </span>
           )}
+          {searchError ? (
+            <span className="pointer-events-none absolute left-0 top-9 z-30 whitespace-nowrap rounded-md border border-red-500/30 bg-[#1a0d0f] px-2 py-1 text-[11px] font-medium text-red-300 shadow-lg">
+              Verse not found
+            </span>
+          ) : null}
         </div>
 
         <div className="flex shrink-0 items-center rounded-md border border-[#2e2e33] bg-[#18181b]">

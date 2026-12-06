@@ -25,7 +25,11 @@ export type SearchOutcome = {
   reference: ParsedReference | null;
 };
 
-export type SmartSearchMatchKind = "direct" | "semantic" | "empty";
+export type SmartSearchMatchKind =
+  | "direct"
+  | "semantic"
+  | "missing"
+  | "empty";
 
 export type SmartSearchResult = {
   kind: SmartSearchMatchKind;

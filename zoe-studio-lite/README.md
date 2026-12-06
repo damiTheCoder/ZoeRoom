@@ -585,6 +585,29 @@ The search bar now uses the same local retrieval rules as live detection:
 The indexes are built lazily per translation the first time that translation is
 searched, then reused.
 
+## Phase 14 — Type-to-Live search
+
+Operators can now type ultra-compressed references and broadcast them
+automatically:
+
+- Supported forms include `jn316` → John 3:16, `exo38` → Exodus 3:8,
+  `rev2210` → Revelation 22:10, and `1cor517` → 1 Corinthians 5:17.
+- The Rust parser extracts an optional numeric book prefix, a book
+  abbreviation, and a compressed digit string. It tries the valid
+  chapter/verse splits against the database, so `2210` resolves to 22:10 and
+  `316` to 3:16.
+- A search is only executed after **200 ms** without typing. Intermediate
+  strings such as `rev2` or `rev22` never fire.
+- **Auto-Present** (lightning toggle by the search bar) pushes a resolved verse
+  straight to Live Display and the projector. When it is off, the search only
+  updates Preview as before.
+- Auto-Present only broadcasts an existing verse from a direct reference. It
+  does not fire on chapter-only or semantic results.
+- A missing verse (for example `1cor517`, since 1 Corinthians 5 has 13 verses)
+  leaves the projector unchanged, flashes the input red, and shows
+  **Verse not found**.
+- While Auto-Present is enabled the search input has an orange glow.
+
 ## Run
 
 ```bash

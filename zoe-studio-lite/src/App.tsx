@@ -93,8 +93,12 @@ function App() {
   // Shared with the scripture browser so Cmd/Ctrl+K can focus the search.
   const searchInputRef = useRef<HTMLInputElement>(null);
   const hadSearchRef = useRef(false);
+  const searchErrorTimerRef = useRef<number | null>(null);
+  const presentVerseRef = useRef<(verse: Verse) => void>(() => {});
 
   const [keywordSearch, setKeywordSearch] = useState(true);
+  const [autoPresent, setAutoPresent] = useState(false);
+  const [searchError, setSearchError] = useState(false);
 
   // Debounced live search: phonetic reference first, FTS5 paraphrase second.
   useEffect(() => {
@@ -137,7 +141,22 @@ function App() {
         if (cancelled) return;
         setSearching(false);
 
+        if (result?.kind === "missing") {
+          setSearchError(true);
+          setSearchMatchKind(null);
+          setSearchStatus(`Verse not found · ${result.reference}`);
+          if (searchErrorTimerRef.current !== null) {
+            window.clearTimeout(searchErrorTimerRef.current);
+          }
+          searchErrorTimerRef.current = window.setTimeout(() => {
+            setSearchError(false);
+            searchErrorTimerRef.current = null;
+          }, 1600);
+          return;
+        }
+
         if (!result || result.kind === "empty" || result.verses.length === 0) {
+          setSearchError(false);
           setSearchResults([]);
           setSearchMatchKind(null);
           setListTitle(`Search · “${query}”`);
@@ -145,6 +164,7 @@ function App() {
           return;
         }
 
+        setSearchError(false);
         setSearchResults(result.verses);
         setCurrentChapter({
           book: result.book,
@@ -160,28 +180,45 @@ function App() {
               result.verses[0];
         if (selected) setSelectedVerse(selected);
 
-        if (result.missingVerse != null) {
-          setSearchStatus(
-            `Direct match · ${result.reference} is not in this translation.`,
-          );
-        } else if (result.kind === "semantic") {
+        if (result.kind === "semantic") {
           setSearchStatus(`Semantic match · ${result.reference}`);
         } else {
           setSearchStatus(`Direct match · ${result.reference}`);
         }
+
+        // Type-to-live: only an explicit, existing verse is broadcast. A
+        // chapter-only or semantic result still requires an operator action.
+        if (
+          autoPresent &&
+          result.kind === "direct" &&
+          result.verse != null &&
+          selected
+        ) {
+          presentVerseRef.current(selected);
+        }
       })();
-    }, 150);
+    }, 200);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
   }, [
+    autoPresent,
     loadChapterForTranslation,
     search,
     selectedTranslationId,
     smartSearch,
   ]);
+
+  useEffect(
+    () => () => {
+      if (searchErrorTimerRef.current !== null) {
+        window.clearTimeout(searchErrorTimerRef.current);
+      }
+    },
+    [],
+  );
 
   // Transcript highlights expire after six seconds (the CSS also fades them
   // out during the last quarter of that window).
@@ -474,6 +511,10 @@ function App() {
     setQueue((current) => current.filter((item) => item.id !== verse.id));
   };
 
+  // The debounced search effect runs before this function is declared, so it
+  // reaches the latest presenter through a ref.
+  presentVerseRef.current = presentVerse;
+
   const addToQueue = (verse: Verse) => {
     setSelectedVerse(verse);
     setQueue((current) => [
@@ -732,9 +773,12 @@ function App() {
             searchInputRef={searchInputRef}
             searchStatus={searchStatus}
             searchMatchKind={searchMatchKind}
+            searchError={searchError}
             searching={searching}
             source={source}
             keywordSearch={keywordSearch}
+            autoPresent={autoPresent}
+            onToggleAutoPresent={() => setAutoPresent((value) => !value)}
             onToggleKeyword={() => setKeywordSearch((value) => !value)}
             onPrevious={() => moveSelection(-1)}
             onNext={() => moveSelection(1)}

@@ -366,6 +366,102 @@ struct ParsedReference {
     verse: Option<i64>,
 }
 
+struct CompactReference {
+    book: &'static str,
+    digits: String,
+}
+
+fn book_for_alias(tokens: &[String]) -> Option<&'static str> {
+    for (alias, book) in book_aliases() {
+        if alias.len() != tokens.len() {
+            continue;
+        }
+        if alias
+            .iter()
+            .zip(tokens.iter())
+            .all(|(left, right)| left == right)
+        {
+            return Some(book);
+        }
+    }
+    None
+}
+
+fn parse_compact_reference(input: &str) -> Option<CompactReference> {
+    let compact = input.trim().to_lowercase();
+    if compact.is_empty()
+        || compact
+            .chars()
+            .any(|character| character.is_whitespace() || ":.-".contains(character))
+    {
+        return None;
+    }
+
+    let characters: Vec<char> = compact.chars().collect();
+    let mut index = 0;
+    let mut prefix: Option<char> = None;
+    if characters.len() >= 2
+        && characters[0].is_ascii_digit()
+        && characters[1].is_ascii_alphabetic()
+    {
+        prefix = Some(characters[0]);
+        index = 1;
+    }
+
+    let letters_start = index;
+    while index < characters.len() && characters[index].is_ascii_alphabetic() {
+        index += 1;
+    }
+    if index == letters_start {
+        return None;
+    }
+    let letters: String = characters[letters_start..index].iter().collect();
+    let digits: String = characters[index..].iter().collect();
+    if digits.len() < 2 || !digits.chars().all(|character| character.is_ascii_digit()) {
+        return None;
+    }
+
+    let alias_tokens: Vec<String> = match prefix {
+        Some(number) => vec![number.to_string(), letters],
+        None => vec![letters],
+    };
+    let book = book_for_alias(&alias_tokens)?;
+    Some(CompactReference { book, digits })
+}
+
+fn compact_digit_candidates(digits: &str) -> Vec<(i64, Option<i64>)> {
+    if digits.len() == 1 {
+        return digits
+            .parse::<i64>()
+            .map(|chapter| vec![(chapter, None)])
+            .unwrap_or_default();
+    }
+
+    let split_order: Vec<usize> = match digits.len() {
+        2 => vec![1],
+        3 => vec![1, 2],
+        4 => vec![2, 1, 3],
+        5 => vec![2, 3, 1, 4],
+        6 => vec![3, 2, 4, 1, 5],
+        _ => (1..digits.len()).collect(),
+    };
+
+    let mut candidates = Vec::new();
+    for split in split_order {
+        if split == 0 || split >= digits.len() {
+            continue;
+        }
+        let chapter = digits[..split].parse::<i64>().ok();
+        let verse = digits[split..].parse::<i64>().ok();
+        if let (Some(chapter), Some(verse)) = (chapter, verse) {
+            if chapter > 0 && verse > 0 {
+                candidates.push((chapter, Some(verse)));
+            }
+        }
+    }
+    candidates
+}
+
 fn parse_reference(input: &str) -> Option<ParsedReference> {
     let mut tokens = normalize_tokens(input);
     const LEADING_FILLERS: &[&str] = &[
@@ -562,6 +658,60 @@ async fn search_verse_text(
     Ok(None)
 }
 
+async fn resolve_compact_reference(
+    conn: &mut SqliteConnection,
+    translation: &str,
+    compact: CompactReference,
+) -> Result<SmartSearchResult, String> {
+        let candidates = compact_digit_candidates(&compact.digits);
+        for (chapter, verse) in &candidates {
+            let verses =
+                fetch_chapter(conn, translation, compact.book, *chapter).await?;
+            match verse {
+                Some(verse) if verses.iter().any(|row| row.verse == *verse) => {
+                    let reference =
+                        reference_label(compact.book, *chapter, Some(*verse));
+                    return Ok(SmartSearchResult {
+                        kind: "direct".to_string(),
+                        book: compact.book.to_string(),
+                        chapter: *chapter,
+                        verse: Some(*verse),
+                        reference,
+                        verses,
+                        missing_verse: None,
+                    });
+                }
+                None if !verses.is_empty() => {
+                    let reference = reference_label(compact.book, *chapter, None);
+                    return Ok(SmartSearchResult {
+                        kind: "direct".to_string(),
+                        book: compact.book.to_string(),
+                        chapter: *chapter,
+                        verse: None,
+                        reference,
+                        verses,
+                        missing_verse: None,
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        let (chapter, verse) = candidates
+            .first()
+            .copied()
+            .unwrap_or((0, None));
+        return Ok(SmartSearchResult {
+            kind: "missing".to_string(),
+            book: compact.book.to_string(),
+            chapter,
+            verse,
+            reference: reference_label(compact.book, chapter, verse),
+            verses: Vec::new(),
+            missing_verse: verse,
+        });
+}
+
 #[tauri::command]
 async fn smart_search(
     app: tauri::AppHandle,
@@ -583,6 +733,11 @@ async fn smart_search(
 
     let mut conn = connect_bible_db(&app).await?;
 
+    // Type-to-live formats such as "jn316", "exo38" and "rev2210".
+    if let Some(compact) = parse_compact_reference(trimmed) {
+        return resolve_compact_reference(&mut conn, &translation, compact).await;
+    }
+
     if let Some(parsed) = parse_reference(trimmed) {
         let verses = fetch_chapter(
             &mut conn,
@@ -600,12 +755,15 @@ async fn smart_search(
         let missing_verse = parsed.verse.filter(|verse| Some(*verse) != selected);
         let reference =
             reference_label(&parsed.book, parsed.chapter, parsed.verse);
+        let kind = if missing_verse.is_some() {
+            "missing"
+        } else if verses.is_empty() {
+            "empty"
+        } else {
+            "direct"
+        };
         return Ok(SmartSearchResult {
-            kind: if verses.is_empty() {
-                "empty".to_string()
-            } else {
-                "direct".to_string()
-            },
+            kind: kind.to_string(),
             book: parsed.book,
             chapter: parsed.chapter,
             verse: selected,
@@ -918,7 +1076,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod smart_search_tests {
-    use super::parse_reference;
+    use super::{compact_digit_candidates, parse_compact_reference, parse_reference};
 
     #[test]
     fn parses_abbreviated_corinthians() {
@@ -949,6 +1107,25 @@ mod smart_search_tests {
         let parsed = parse_reference("5 cor 5 17").expect("reference");
         assert_eq!(parsed.book, "2 Corinthians");
         assert_eq!(parsed.verse, Some(17));
+    }
+
+    #[test]
+    fn parses_compact_references() {
+        let parsed = parse_compact_reference("jn316").expect("compact");
+        assert_eq!(parsed.book, "John");
+        let candidates = compact_digit_candidates(&parsed.digits);
+        assert_eq!(candidates[0], (3, Some(16)));
+
+        let parsed = parse_compact_reference("exo38").expect("compact");
+        assert_eq!(parsed.book, "Exodus");
+        assert_eq!(compact_digit_candidates(&parsed.digits)[0], (3, Some(8)));
+
+        let parsed = parse_compact_reference("rev2210").expect("compact");
+        assert_eq!(parsed.book, "Revelation");
+        assert_eq!(compact_digit_candidates(&parsed.digits)[0], (22, Some(10)));
+
+        let parsed = parse_compact_reference("1cor5117").expect("compact");
+        assert_eq!(parsed.book, "1 Corinthians");
     }
 
     #[test]
@@ -1028,6 +1205,95 @@ mod smart_search_fts_tests {
             assert_eq!(best.chapter, 23);
             assert_eq!(best.verse, 1);
 
+            let _ = conn.close().await;
+            let _ = std::fs::remove_file(path);
+        });
+    }
+}
+
+#[cfg(test)]
+mod compact_search_tests {
+    use super::{
+        parse_compact_reference, resolve_compact_reference, SmartSearchResult,
+    };
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+    use sqlx::Connection;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    async fn temp_db() -> (SqliteConnection, std::path::PathBuf) {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "zoe-compact-search-{}-{stamp}.db",
+            std::process::id()
+        ));
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
+        let mut conn = SqliteConnection::connect_with(&options)
+            .await
+            .expect("open temp db");
+
+        sqlx::query(
+            "CREATE TABLE verses (
+                translation TEXT, book TEXT, chapter INTEGER,
+                verse INTEGER, text TEXT
+            )",
+        )
+        .execute(&mut conn)
+        .await
+        .expect("create verses");
+
+        for (book, chapter, verse, text) in [
+            ("John", 3, 16, "For God so loved the world."),
+            ("Exodus", 3, 8, "And he said, Draw not nigh hither."),
+            ("Revelation", 22, 10, "Seal not the sayings of the prophecy."),
+            ("1 Corinthians", 5, 13, "Therefore put away from among yourselves."),
+        ] {
+            sqlx::query(
+                "INSERT INTO verses(translation, book, chapter, verse, text)
+                 VALUES('eng-kjv2006', ?, ?, ?, ?)",
+            )
+            .bind(book)
+            .bind(chapter)
+            .bind(verse)
+            .bind(text)
+            .execute(&mut conn)
+            .await
+            .expect("insert verse");
+        }
+        (conn, path)
+    }
+
+    async fn resolve(
+        conn: &mut SqliteConnection,
+        query: &str,
+    ) -> SmartSearchResult {
+        let compact = parse_compact_reference(query).expect("compact reference");
+        resolve_compact_reference(conn, "eng-kjv2006", compact)
+            .await
+            .expect("resolve")
+    }
+
+    #[test]
+    fn resolves_type_to_live_references() {
+        tauri::async_runtime::block_on(async {
+            let (mut conn, path) = temp_db().await;
+            for (query, reference) in [
+                ("jn316", "John 3:16"),
+                ("exo38", "Exodus 3:8"),
+                ("rev2210", "Revelation 22:10"),
+            ] {
+                let result = resolve(&mut conn, query).await;
+                assert_eq!(result.kind, "direct", "{query}");
+                assert_eq!(result.reference, reference);
+                assert!(result.verse.is_some(), "{query}");
+            }
+
+            let missing = resolve(&mut conn, "1cor517").await;
+            assert_eq!(missing.kind, "missing");
             let _ = conn.close().await;
             let _ = std::fs::remove_file(path);
         });
