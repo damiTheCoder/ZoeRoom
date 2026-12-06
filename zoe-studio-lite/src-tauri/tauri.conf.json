@@ -28,11 +28,11 @@
         "label": "splash",
         "title": "Zoe Studio Lite",
         "url": "/splash.html",
-        "width": 1000,
+        "width": 900,
         "height": 600,
-        "minWidth": 1000,
+        "minWidth": 900,
         "minHeight": 600,
-        "maxWidth": 1000,
+        "maxWidth": 900,
         "maxHeight": 600,
         "center": true,
         "resizable": false,
@@ -40,8 +40,8 @@
         "visible": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "theme": "Light",
-        "backgroundColor": "#f7f5f1"
+        "theme": "Dark",
+        "backgroundColor": "#1a1a24"
       },
       {
         "label": "projector",

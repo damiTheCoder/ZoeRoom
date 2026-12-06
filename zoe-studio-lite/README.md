@@ -746,11 +746,15 @@ Septuagint, Tanakh-only, or New-Testament-only).
 
 ## Phase 23 — Premium splash screen
 
-- `src-tauri/splash.html` is a 1000 × 600 undecorated startup window with a
-  60/40 split, the Zoe Room mark, a bold welcome headline, and a thin orange
-  loading bar along the bottom of the left panel.
-- The right panel uses `public/splash-mountain.jpg` as its full-height image.
-  Replace that file with another image to customise the splash.
+- `src-tauri/splash.html` is a 900 × 600 undecorated startup window with a
+  40/60 split: a dark navy left panel and a mountain-image-only right panel,
+  flush with no gap.
+- The left panel uses white and soft-gray type only — no red — with the Zoe
+  Studio wordmark, **Zoe Studio Lite**, **AI Presentation Engine**, a thin
+  divider, version/copyright, a blinking initialization status, and a thin
+  light-blue loading bar along the bottom edge.
+- The right panel uses `public/splash-mountain.jpg` full-bleed. Replace that
+  file with another image to customise the splash.
 - The main React window loads hidden behind the splash. React emits
   `app_ready` once the installed translations, the Bible database, and the
   Python engine socket are ready.
