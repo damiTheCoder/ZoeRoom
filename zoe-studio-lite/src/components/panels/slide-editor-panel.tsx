@@ -86,6 +86,7 @@ export function SlideEditorPanel({
             type="button"
             size="xs"
             onClick={onPresent}
+            title="Present this slide (or press Space when not typing in the editor)"
             className="gap-1 rounded-md bg-orange-500/15 px-2 text-[11px] font-semibold text-orange-300 hover:bg-orange-500/25"
           >
             <Play className="size-3 fill-current" />
