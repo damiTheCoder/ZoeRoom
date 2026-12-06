@@ -22,14 +22,14 @@
 
       :root {
         --body: #1a1a24;
-        --panel: #1e1e2f;
-        --panel-deep: #191927;
         --white: #f7f8fb;
-        --soft: #9a9cab;
-        --muted: #777986;
-        --line: #333340;
-        --bar-track: #2a2b38;
-        --bar-fill: #cfe3ff;
+        --soft: rgba(228, 240, 255, 0.78);
+        --muted: rgba(222, 236, 255, 0.56);
+        --line: rgba(255, 255, 255, 0.22);
+        --bar-track: rgba(15, 20, 55, 0.38);
+        --bar-fill: #eaf4ff;
+        --brand-top: #4d99ff;
+        --brand-bottom: #2b21a2;
       }
 
       * {
@@ -77,10 +77,14 @@
         background:
           radial-gradient(
             120% 80% at 0% 105%,
-            rgba(64, 74, 118, 0.28),
+            rgba(255, 255, 255, 0.14),
             transparent 58%
           ),
-          linear-gradient(180deg, var(--panel) 0%, var(--panel-deep) 100%);
+          linear-gradient(
+            180deg,
+            var(--brand-top) 0%,
+            var(--brand-bottom) 100%
+          );
         -webkit-app-region: drag;
         user-select: none;
       }
