@@ -1,4 +1,11 @@
-import { History, MonitorOff, MonitorPlay, Radio } from "lucide-react";
+import {
+  History,
+  Layers,
+  MonitorOff,
+  MonitorPlay,
+  Music2,
+  Radio,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Panel, PanelHeader, StatusDot } from "@/components/studio-panel";
@@ -7,9 +14,11 @@ import {
   type Translation,
   type Verse,
 } from "@/data/bible";
+import { readableTextColor } from "@/data/media";
+import type { ProjectorPayload } from "@/lib/projector";
 
 type LiveDisplayPanelProps = {
-  activeVerse: Verse | null;
+  payload: ProjectorPayload | null;
   history: Verse[];
   translation: Translation;
   live: boolean;
@@ -18,8 +27,15 @@ type LiveDisplayPanelProps = {
   className?: string;
 };
 
+function payloadTypeLabel(payload: ProjectorPayload | null) {
+  if (!payload) return null;
+  if (payload.type === "VERSE") return "VERSE";
+  if (payload.type === "SLIDE") return "SLIDE";
+  return "SONG";
+}
+
 export function LiveDisplayPanel({
-  activeVerse,
+  payload,
   history,
   translation,
   live,
@@ -27,17 +43,19 @@ export function LiveDisplayPanel({
   onSelectHistory,
   className,
 }: LiveDisplayPanelProps) {
-  const hidden = blackout || !live || !activeVerse;
+  const hidden = blackout || !live || !payload;
   const statusTitle = blackout
     ? "Output blacked out"
     : !live
       ? "Output paused"
-      : "No verse on screen";
+      : "No content on screen";
   const statusCopy = blackout
     ? "The projector is hidden. Toggle BLACK in the top bar to restore the live slide."
     : !live
       ? "Live output is paused. Press LIVE in the top bar to resume the projector."
-      : "Present a detection or choose a verse to send it to the live display.";
+      : "Present a verse, custom slide, or song to send it to the live display.";
+
+  const typeLabel = payloadTypeLabel(payload);
 
   return (
     <Panel className={cn("flex flex-col", className)}>
@@ -45,7 +63,7 @@ export function LiveDisplayPanel({
         title="Live display"
         icon={MonitorPlay}
         badge={
-          live && activeVerse && !blackout ? (
+          live && payload && !blackout ? (
             <Badge className="ml-0.5 h-4 gap-1 rounded-md border border-orange-500/20 bg-orange-500/10 px-1.5 text-[10px] font-bold tracking-[0.12em] text-orange-400">
               <StatusDot className="text-orange-400" pulse />
               On air
@@ -55,7 +73,7 @@ export function LiveDisplayPanel({
         actions={
           <div className="flex items-center gap-1 text-[10px] font-medium uppercase tracking-[0.14em] text-zinc-600">
             <Radio className="size-3 text-zinc-600" />
-            {translation}
+            {typeLabel ?? translation}
           </div>
         }
       />
@@ -71,15 +89,20 @@ export function LiveDisplayPanel({
             <p className="mt-3 text-[14px] font-medium text-zinc-400">
               {statusTitle}
             </p>
-            <p className="mt-1 max-w-48 text-[12px] leading-relaxed text-zinc-600">
+            <p className="mt-1 max-w-52 text-[12px] leading-relaxed text-zinc-600">
               {statusCopy}
             </p>
           </div>
-        ) : (
+        ) : payload?.type === "VERSE" ? (
           <div className="relative flex h-full min-h-0 flex-col px-4 py-4">
             <div className="flex items-center justify-between gap-2">
               <div className="text-[11px] font-bold uppercase tracking-[0.2em] text-orange-400">
-                {formatReference(activeVerse, translation)}
+                {payload.reference}
+                {payload.translation ? (
+                  <span className="ml-1.5 text-orange-400/60">
+                    ({payload.translation})
+                  </span>
+                ) : null}
               </div>
               <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-emerald-400">
                 <StatusDot className="text-emerald-400" />
@@ -88,7 +111,7 @@ export function LiveDisplayPanel({
             </div>
 
             <p className="mt-3 text-[17px] font-medium leading-[1.72] tracking-[-0.012em] text-zinc-100">
-              {activeVerse.text}
+              {payload.text}
             </p>
 
             <div className="mt-auto min-h-0 pt-5">
@@ -129,7 +152,77 @@ export function LiveDisplayPanel({
               </div>
             </div>
           </div>
-        )}
+        ) : payload?.type === "SLIDE" ? (
+          <div className="relative flex h-full min-h-0 flex-col gap-3 overflow-y-auto px-4 py-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">
+                <Layers className="size-3" />
+                Custom slide
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-emerald-400">
+                <StatusDot className="text-emerald-400" />
+                On screen
+              </div>
+            </div>
+
+            <div
+              className="relative flex aspect-video shrink-0 flex-col items-center justify-center overflow-hidden rounded-lg px-5 text-center shadow-[0_18px_45px_-24px_rgba(0,0,0,0.9)]"
+              style={{ backgroundColor: payload.backgroundColor }}
+            >
+              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_120%,rgba(255,255,255,0.16),transparent_60%)]" />
+              <p
+                className="relative line-clamp-2 text-[clamp(1rem,2.2vw,1.7rem)] font-bold leading-[1.12] tracking-[-0.02em]"
+                style={{ color: readableTextColor(payload.backgroundColor) }}
+              >
+                {payload.title || "Untitled slide"}
+              </p>
+              {payload.content ? (
+                <p
+                  className="relative mt-2 line-clamp-4 whitespace-pre-wrap text-[clamp(0.7rem,1.3vw,0.95rem)] font-medium leading-[1.45] opacity-90"
+                  style={{ color: readableTextColor(payload.backgroundColor) }}
+                >
+                  {payload.content}
+                </p>
+              ) : null}
+            </div>
+
+            <div className="rounded-lg border border-[#27272a] bg-[#101012] px-3 py-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-400">
+                {payload.title || "Untitled slide"}
+              </div>
+              <p className="mt-1 whitespace-pre-wrap text-[12px] leading-relaxed text-zinc-600">
+                {payload.content || "No body text"}
+              </p>
+            </div>
+          </div>
+        ) : payload?.type === "SONG" ? (
+          <div className="relative flex h-full min-h-0 flex-col gap-3 overflow-y-auto px-4 py-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">
+                <Music2 className="size-3" />
+                Song lyrics
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-emerald-400">
+                <StatusDot className="text-emerald-400" />
+                On screen
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-[#27272a] bg-[#0f0f11] px-4 py-4">
+              <div className="text-[15px] font-semibold tracking-[-0.01em] text-zinc-100">
+                {payload.title || "Untitled song"}
+              </div>
+              {payload.author?.trim() ? (
+                <div className="mt-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">
+                  {payload.author}
+                </div>
+              ) : null}
+              <p className="mt-3 whitespace-pre-wrap text-[13px] leading-[1.7] text-zinc-300">
+                {payload.lyrics || "No lyrics yet"}
+              </p>
+            </div>
+          </div>
+        ) : null}
 
         <div
           className={cn(

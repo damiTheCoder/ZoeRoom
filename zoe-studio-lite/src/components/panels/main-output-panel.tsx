@@ -24,10 +24,12 @@ import {
   type Translation,
   type Verse,
 } from "@/data/bible";
+import { readableTextColor } from "@/data/media";
+import type { ProjectorPayload } from "@/lib/projector";
 import { subscribeVerseDragOver } from "@/lib/verseDrag";
 
 type MainOutputPanelProps = {
-  activeVerse: Verse | null;
+  payload: ProjectorPayload | null;
   queue: Verse[];
   translation: Translation;
   live: boolean;
@@ -40,7 +42,7 @@ type MainOutputPanelProps = {
 };
 
 export function MainOutputPanel({
-  activeVerse,
+  payload,
   queue,
   translation,
   live,
@@ -52,8 +54,8 @@ export function MainOutputPanel({
   className,
 }: MainOutputPanelProps) {
   const [dropActive, setDropActive] = useState(false);
-  const outputHidden = blackout || !live || !activeVerse;
-  const onAir = live && !!activeVerse && !blackout;
+  const outputHidden = blackout || !live || !payload;
+  const onAir = live && !!payload && !blackout;
 
   useEffect(() => subscribeVerseDragOver(setDropActive), []);
 
@@ -116,7 +118,9 @@ export function MainOutputPanel({
             "relative aspect-video overflow-hidden rounded-lg border transition-colors",
             outputHidden
               ? "border-[#2a2a2f] bg-[#050506]"
-              : "brand-gradient shadow-[0_18px_50px_-24px_rgba(77,153,255,0.65)]",
+              : payload?.type === "SLIDE"
+                ? "shadow-[0_18px_50px_-24px_rgba(0,0,0,0.8)]"
+                : "brand-gradient shadow-[0_18px_50px_-24px_rgba(77,153,255,0.65)]",
           )}
         >
           {outputHidden ? (
@@ -131,19 +135,32 @@ export function MainOutputPanel({
                 Projector 2 · 1920 × 1080
               </div>
             </div>
-          ) : (
+          ) : payload?.type === "SLIDE" ? (
             <>
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/25 via-black/10 to-black/35" />
-              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_85%_10%,rgba(255,255,255,0.22),transparent_38%)]" />
-              <div className="pointer-events-none absolute -right-12 -top-16 size-48 rounded-full bg-white/20 blur-3xl" />
-              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black/25 via-transparent to-transparent" />
+              <div
+                className="absolute inset-0"
+                style={{ backgroundColor: payload.backgroundColor }}
+              />
+              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_120%,rgba(255,255,255,0.16),transparent_58%)]" />
 
-              <div className="relative flex h-full flex-col justify-center px-4 py-3">
-                <div className="text-[10px] font-bold uppercase tracking-[0.22em] text-white/75">
-                  {formatReference(activeVerse, translation)}
+              <div className="relative flex h-full flex-col justify-center px-4 py-3 text-center">
+                <div
+                  className="text-[9px] font-bold uppercase tracking-[0.24em] opacity-60"
+                  style={{ color: readableTextColor(payload.backgroundColor) }}
+                >
+                  Custom slide
                 </div>
-                <p className="mt-2 max-h-[76px] overflow-hidden text-[15px] font-medium leading-[1.55] tracking-[-0.01em] text-white drop-shadow-sm">
-                  {activeVerse.text}
+                <p
+                  className="mt-1 line-clamp-2 text-[15px] font-bold leading-[1.15] tracking-[-0.02em]"
+                  style={{ color: readableTextColor(payload.backgroundColor) }}
+                >
+                  {payload.title || "Untitled slide"}
+                </p>
+                <p
+                  className="mt-1 line-clamp-3 whitespace-pre-wrap text-[10px] font-medium leading-[1.4] opacity-90"
+                  style={{ color: readableTextColor(payload.backgroundColor) }}
+                >
+                  {payload.content}
                 </p>
               </div>
 
@@ -159,7 +176,65 @@ export function MainOutputPanel({
                 1080p
               </div>
             </>
-          )}
+          ) : payload?.type === "SONG" ? (
+            <>
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/25 via-black/10 to-black/35" />
+              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_85%_10%,rgba(255,255,255,0.2),transparent_38%)]" />
+
+              <div className="relative flex h-full flex-col justify-center px-4 py-3">
+                <div className="text-[9px] font-bold uppercase tracking-[0.24em] text-white/60">
+                  Song · {payload.author || "Unknown author"}
+                </div>
+                <p className="mt-1 line-clamp-1 text-[15px] font-bold leading-[1.2] tracking-[-0.01em] text-white">
+                  {payload.title || "Untitled song"}
+                </p>
+                <p className="mt-1 line-clamp-4 whitespace-pre-wrap text-[10px] font-medium leading-[1.45] text-white/85">
+                  {payload.lyrics}
+                </p>
+              </div>
+
+              <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-full border border-white/15 bg-black/15 px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.16em] text-white/80 backdrop-blur-sm">
+                <span className="size-1 rounded-full bg-white/90 shadow-[0_0_6px_rgba(255,255,255,0.8)]" />
+                Live
+              </div>
+              <div className="absolute bottom-2 left-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-white/50">
+                Zoe Room
+              </div>
+              <div className="absolute bottom-2 right-3 flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.16em] text-white/55">
+                <span className="size-1 rounded-full bg-white/60" />
+                1080p
+              </div>
+            </>
+          ) : payload?.type === "VERSE" ? (
+            <>
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/25 via-black/10 to-black/35" />
+              <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_85%_10%,rgba(255,255,255,0.22),transparent_38%)]" />
+              <div className="pointer-events-none absolute -right-12 -top-16 size-48 rounded-full bg-white/20 blur-3xl" />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black/25 via-transparent to-transparent" />
+
+              <div className="relative flex h-full flex-col justify-center px-4 py-3">
+                <div className="text-[10px] font-bold uppercase tracking-[0.22em] text-white/75">
+                  {payload.reference}
+                  {payload.translation ? ` (${payload.translation})` : ""}
+                </div>
+                <p className="mt-2 max-h-[76px] overflow-hidden text-[15px] font-medium leading-[1.55] tracking-[-0.01em] text-white drop-shadow-sm">
+                  {payload.text}
+                </p>
+              </div>
+
+              <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-full border border-white/15 bg-black/15 px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.16em] text-white/80 backdrop-blur-sm">
+                <span className="size-1 rounded-full bg-white/90 shadow-[0_0_6px_rgba(255,255,255,0.8)]" />
+                Live
+              </div>
+              <div className="absolute bottom-2 left-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-white/50">
+                Zoe Room
+              </div>
+              <div className="absolute bottom-2 right-3 flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.16em] text-white/55">
+                <span className="size-1 rounded-full bg-white/60" />
+                1080p
+              </div>
+            </>
+          ) : null}
         </div>
 
         <div className="mt-2 flex items-center justify-between rounded-md border border-[#27272a] bg-[#101012] px-3 py-2 text-[10px] font-medium uppercase tracking-[0.13em] text-zinc-500">

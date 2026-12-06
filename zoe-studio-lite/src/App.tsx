@@ -6,6 +6,10 @@ import { LiveDisplayPanel } from "@/components/panels/live-display-panel";
 import { MainOutputPanel } from "@/components/panels/main-output-panel";
 import { ScriptureBrowserPanel } from "@/components/panels/scripture-browser-panel";
 import { PreviewPanel } from "@/components/panels/preview-panel";
+import { SlidesListPanel } from "@/components/panels/slides-list-panel";
+import { SlideEditorPanel } from "@/components/panels/slide-editor-panel";
+import { SongsListPanel } from "@/components/panels/songs-list-panel";
+import { SongEditorPanel } from "@/components/panels/song-editor-panel";
 import { VersionManager } from "@/components/version-manager";
 import {
   SEED_TRANSLATION,
@@ -16,9 +20,22 @@ import {
   type Translation,
   type Verse,
 } from "@/data/bible";
+import {
+  DEFAULT_SLIDE_BACKGROUND,
+  draftFromSlide,
+  draftFromSong,
+  slideDisplayTitle,
+  songDisplayTitle,
+  type Song,
+  type SongDraft,
+  type Slide,
+  type SlideDraft,
+} from "@/data/media";
 
 import { useBible } from "@/hooks/use-bible";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
+import { useSlides } from "@/hooks/useSlides";
+import { useSongs } from "@/hooks/useSongs";
 import { useVersions } from "@/hooks/use-versions";
 import {
   useZoeSocket,
@@ -30,9 +47,15 @@ import {
   clearProjector,
   listenForProjectorReady,
   presentOnProjector,
+  readProjectorState,
+  type ProjectorPayload,
 } from "@/lib/projector";
 
-const projectorPayload = (verse: Verse, translation: Translation) => ({
+const projectorPayload = (
+  verse: Verse,
+  translation: Translation,
+): ProjectorPayload => ({
+  type: "VERSE",
   reference: formatReference(verse),
   text: verse.text,
   translation,
@@ -70,11 +93,41 @@ function App() {
   } = useBible("Genesis", 1, selectedTranslationId);
 
   const [activeVerse, setActiveVerse] = useState<Verse | null>(null);
+  const [activePayload, setActivePayload] = useState<ProjectorPayload | null>(
+    () => {
+      const state = readProjectorState();
+      return state?.kind === "content" ? state.payload : null;
+    },
+  );
+  const [activeSlideId, setActiveSlideId] = useState<number | null>(null);
+  const [activeSongId, setActiveSongId] = useState<number | null>(null);
   const [selectedVerse, setSelectedVerse] = useState<Verse>(LOADING_VERSE);
   const [history, setHistory] = useState<Verse[]>([]);
   const [queue, setQueue] = useState<Verse[]>([]);
   const [detections, setDetections] = useState<Detection[]>([]);
   const [sermonNotes, setSermonNotes] = useState("");
+
+  const slidesLibrary = useSlides();
+  const songsLibrary = useSongs();
+  const [selectedSlideId, setSelectedSlideId] = useState<number | null>(null);
+  const [slideDraft, setSlideDraft] = useState<SlideDraft | null>(null);
+  const [selectedSongId, setSelectedSongId] = useState<number | null>(null);
+  const [songDraft, setSongDraft] = useState<SongDraft | null>(null);
+  const [songSearch, setSongSearch] = useState("");
+
+  const slideTitleInputRef = useRef<HTMLInputElement>(null);
+  const songTitleInputRef = useRef<HTMLInputElement>(null);
+  const songsSearchInputRef = useRef<HTMLInputElement>(null);
+  const slideSaveTimerRef = useRef<number | null>(null);
+  const songSaveTimerRef = useRef<number | null>(null);
+  const pendingSlideSaveRef = useRef<{
+    id: number;
+    draft: SlideDraft;
+  } | null>(null);
+  const pendingSongSaveRef = useRef<{
+    id: number;
+    draft: SongDraft;
+  } | null>(null);
 
   const [search, setSearch] = useState("");
   const [searchResults, setSearchResults] = useState<Verse[] | null>(null);
@@ -412,16 +465,15 @@ function App() {
   // The projector may mount or wake up after Present was pressed. Keep the
   // latest slide in a ref so a ready signal can always restore the output.
   const projectorStateRef = useRef({
-    activeVerse,
+    activePayload,
     live,
     blackout,
-    translation,
   });
   const lastProjectorReadyRef = useRef(0);
 
   useEffect(() => {
-    projectorStateRef.current = { activeVerse, live, blackout, translation };
-  }, [activeVerse, live, blackout, translation]);
+    projectorStateRef.current = { activePayload, live, blackout };
+  }, [activePayload, live, blackout]);
 
   useEffect(
     () =>
@@ -436,10 +488,8 @@ function App() {
           return;
         }
 
-        if (current.activeVerse) {
-          void presentOnProjector(
-            projectorPayload(current.activeVerse, current.translation),
-          );
+        if (current.activePayload) {
+          void presentOnProjector(current.activePayload);
         }
       }),
     [],
@@ -453,6 +503,55 @@ function App() {
   const navigationVerses =
     filteredVerses.length > 0 ? filteredVerses : chapterVerses;
 
+  const filteredSongs = useMemo(() => {
+    const query = songSearch.trim().toLowerCase();
+    if (!query) return songsLibrary.songs;
+    return songsLibrary.songs.filter(
+      (song) =>
+        song.title.toLowerCase().includes(query) ||
+        song.author.toLowerCase().includes(query),
+    );
+  }, [songSearch, songsLibrary.songs]);
+
+  useEffect(() => {
+    const slides = slidesLibrary.slides;
+    if (slides.length === 0) {
+      if (selectedSlideId !== null) {
+        setSelectedSlideId(null);
+        setSlideDraft(null);
+      }
+      return;
+    }
+    if (
+      selectedSlideId !== null &&
+      slides.some((slide) => slide.id === selectedSlideId)
+    ) {
+      return;
+    }
+    const first = slides[0];
+    setSelectedSlideId(first.id);
+    setSlideDraft(draftFromSlide(first));
+  }, [selectedSlideId, slidesLibrary.slides]);
+
+  useEffect(() => {
+    if (filteredSongs.length === 0) {
+      if (selectedSongId !== null) {
+        setSelectedSongId(null);
+        setSongDraft(null);
+      }
+      return;
+    }
+    if (
+      selectedSongId !== null &&
+      filteredSongs.some((song) => song.id === selectedSongId)
+    ) {
+      return;
+    }
+    const first = filteredSongs[0];
+    setSelectedSongId(first.id);
+    setSongDraft(draftFromSong(first));
+  }, [filteredSongs, selectedSongId]);
+
   useEffect(() => {
     if (status === "error" && source === "local") {
       setSearchStatus(
@@ -462,9 +561,13 @@ function App() {
   }, [source, status]);
 
   const presentVerse = (verse: Verse) => {
-    void presentOnProjector(projectorPayload(verse, translation));
+    const payload = projectorPayload(verse, translation);
+    void presentOnProjector(payload);
 
     setActiveVerse(verse);
+    setActivePayload(payload);
+    setActiveSlideId(null);
+    setActiveSongId(null);
     setSelectedVerse(verse);
     setLive(true);
     setBlackout(false);
@@ -483,6 +586,207 @@ function App() {
   // The debounced search effect runs before this function is declared, so it
   // reaches the latest presenter through a ref.
   presentVerseRef.current = presentVerse;
+
+  // Slides ----------------------------------------------------------------
+  const flushSlideSave = () => {
+    if (slideSaveTimerRef.current !== null) {
+      window.clearTimeout(slideSaveTimerRef.current);
+      slideSaveTimerRef.current = null;
+    }
+    const pending = pendingSlideSaveRef.current;
+    pendingSlideSaveRef.current = null;
+    if (pending) {
+      void slidesLibrary.updateSlide(pending.id, pending.draft);
+    }
+  };
+
+  const scheduleSlideSave = (id: number, draft: SlideDraft) => {
+    pendingSlideSaveRef.current = { id, draft };
+    if (slideSaveTimerRef.current !== null) {
+      window.clearTimeout(slideSaveTimerRef.current);
+    }
+    slideSaveTimerRef.current = window.setTimeout(() => {
+      slideSaveTimerRef.current = null;
+      const pending = pendingSlideSaveRef.current;
+      pendingSlideSaveRef.current = null;
+      if (pending) {
+        void slidesLibrary.updateSlide(pending.id, pending.draft);
+      }
+    }, 450);
+  };
+
+  const handleSlideDraftChange = (patch: Partial<SlideDraft>) => {
+    if (!slideDraft || selectedSlideId === null) return;
+    const next = { ...slideDraft, ...patch };
+    setSlideDraft(next);
+    slidesLibrary.setSlides((current) =>
+      current.map((slide) =>
+        slide.id === selectedSlideId ? { ...slide, ...next } : slide,
+      ),
+    );
+    scheduleSlideSave(selectedSlideId, next);
+  };
+
+  const selectSlide = (slide: Slide | null) => {
+    flushSlideSave();
+    setSelectedSlideId(slide?.id ?? null);
+    setSlideDraft(slide ? draftFromSlide(slide) : null);
+  };
+
+  const handleCreateSlide = async () => {
+    flushSlideSave();
+    try {
+      const slide = await slidesLibrary.createSlide({
+        title: "",
+        content: "",
+        backgroundColor: DEFAULT_SLIDE_BACKGROUND,
+      });
+      setSelectedSlideId(slide.id);
+      setSlideDraft(draftFromSlide(slide));
+      window.setTimeout(() => slideTitleInputRef.current?.focus(), 0);
+    } catch {
+      // The hook stores the error for the list footer.
+    }
+  };
+
+  const handleDeleteSlide = async (id: number) => {
+    flushSlideSave();
+    const remaining = slidesLibrary.slides.filter((slide) => slide.id !== id);
+    try {
+      await slidesLibrary.deleteSlide(id);
+      if (selectedSlideId === id) {
+        const first = remaining[0] ?? null;
+        setSelectedSlideId(first?.id ?? null);
+        setSlideDraft(first ? draftFromSlide(first) : null);
+      }
+    } catch {
+      // The hook stores the error for the list footer.
+    }
+  };
+
+  const presentSlide = (draft?: SlideDraft) => {
+    const current = draft ?? slideDraft;
+    if (!current) return;
+
+    flushSlideSave();
+    const payload: ProjectorPayload = {
+      type: "SLIDE",
+      title: slideDisplayTitle(current.title),
+      content: current.content,
+      backgroundColor:
+        current.backgroundColor || DEFAULT_SLIDE_BACKGROUND,
+    };
+    void presentOnProjector(payload);
+    setActivePayload(payload);
+    setActiveVerse(null);
+    setActiveSlideId(selectedSlideId);
+    setActiveSongId(null);
+    setLive(true);
+    setBlackout(false);
+  };
+
+  // Songs -----------------------------------------------------------------
+  const flushSongSave = () => {
+    if (songSaveTimerRef.current !== null) {
+      window.clearTimeout(songSaveTimerRef.current);
+      songSaveTimerRef.current = null;
+    }
+    const pending = pendingSongSaveRef.current;
+    pendingSongSaveRef.current = null;
+    if (pending) {
+      void songsLibrary.updateSong(pending.id, pending.draft);
+    }
+  };
+
+  const scheduleSongSave = (id: number, draft: SongDraft) => {
+    pendingSongSaveRef.current = { id, draft };
+    if (songSaveTimerRef.current !== null) {
+      window.clearTimeout(songSaveTimerRef.current);
+    }
+    songSaveTimerRef.current = window.setTimeout(() => {
+      songSaveTimerRef.current = null;
+      const pending = pendingSongSaveRef.current;
+      pendingSongSaveRef.current = null;
+      if (pending) {
+        void songsLibrary.updateSong(pending.id, pending.draft);
+      }
+    }, 450);
+  };
+
+  const handleSongDraftChange = (patch: Partial<SongDraft>) => {
+    if (!songDraft || selectedSongId === null) return;
+    const next = { ...songDraft, ...patch };
+    setSongDraft(next);
+    songsLibrary.setSongs((current) =>
+      current
+        .map((song) =>
+          song.id === selectedSongId ? { ...song, ...next } : song,
+        )
+        .sort((a, b) => a.title.localeCompare(b.title)),
+    );
+    scheduleSongSave(selectedSongId, next);
+  };
+
+  const selectSong = (song: Song | null) => {
+    flushSongSave();
+    setSelectedSongId(song?.id ?? null);
+    setSongDraft(song ? draftFromSong(song) : null);
+  };
+
+  const handleCreateSong = async (draft?: SongDraft) => {
+    flushSongSave();
+    try {
+      const song = await songsLibrary.createSong(
+        draft ?? { title: "", author: "", lyrics: "" },
+      );
+      setSelectedSongId(song.id);
+      setSongDraft(draftFromSong(song));
+      setSongSearch("");
+      window.setTimeout(() => songTitleInputRef.current?.focus(), 0);
+    } catch {
+      // The hook stores the error for the list footer.
+    }
+  };
+
+  const handleDeleteSong = async (id: number) => {
+    flushSongSave();
+    const remaining = filteredSongs.filter((song) => song.id !== id);
+    try {
+      await songsLibrary.deleteSong(id);
+      if (selectedSongId === id) {
+        const first = remaining[0] ?? null;
+        setSelectedSongId(first?.id ?? null);
+        setSongDraft(first ? draftFromSong(first) : null);
+      }
+    } catch {
+      // The hook stores the error for the list footer.
+    }
+  };
+
+  const presentSong = (draft?: SongDraft) => {
+    const current = draft ?? songDraft;
+    if (!current) return;
+
+    flushSongSave();
+    const payload: ProjectorPayload = {
+      type: "SONG",
+      title: songDisplayTitle(current.title),
+      author: current.author.trim(),
+      lyrics: current.lyrics,
+    };
+    void presentOnProjector(payload);
+    setActivePayload(payload);
+    setActiveVerse(null);
+    setActiveSongId(selectedSongId);
+    setActiveSlideId(null);
+    setLive(true);
+    setBlackout(false);
+  };
+
+  const flushPendingSaves = () => {
+    flushSlideSave();
+    flushSongSave();
+  };
 
   const removeFromQueue = (verse: Verse) => {
     setQueue((current) => current.filter((item) => item.id !== verse.id));
@@ -509,9 +813,9 @@ function App() {
       return;
     }
 
-    if (activeVerse && !blackout) {
-      void presentOnProjector(projectorPayload(activeVerse, translation));
-    } else if (!activeVerse) {
+    if (activePayload && !blackout) {
+      void presentOnProjector(activePayload);
+    } else if (!activePayload) {
       void clearProjector();
     }
   };
@@ -519,9 +823,9 @@ function App() {
   const handleToggleBlackout = () => {
     if (blackout) {
       setBlackout(false);
-      if (activeVerse && live) {
-        void presentOnProjector(projectorPayload(activeVerse, translation));
-      } else if (!activeVerse) {
+      if (activePayload && live) {
+        void presentOnProjector(activePayload);
+      } else if (!activePayload) {
         void clearProjector();
       }
       return;
@@ -534,6 +838,9 @@ function App() {
   const clearOutput = () => {
     void clearProjector();
     setActiveVerse(null);
+    setActivePayload(null);
+    setActiveSlideId(null);
+    setActiveSongId(null);
     setBlackout(false);
     setLive(true);
   };
@@ -547,6 +854,40 @@ function App() {
   };
 
   const moveSelection = (direction: -1 | 1) => {
+    if (activeTab === "Slides") {
+      if (slidesLibrary.slides.length === 0) return;
+      flushSlideSave();
+      const currentIndex = slidesLibrary.slides.findIndex(
+        (slide) => slide.id === selectedSlideId,
+      );
+      const nextIndex =
+        currentIndex === -1
+          ? 0
+          : (currentIndex + direction + slidesLibrary.slides.length) %
+            slidesLibrary.slides.length;
+      const next = slidesLibrary.slides[nextIndex];
+      setSelectedSlideId(next.id);
+      setSlideDraft(draftFromSlide(next));
+      return;
+    }
+
+    if (activeTab === "Songs") {
+      if (filteredSongs.length === 0) return;
+      flushSongSave();
+      const currentIndex = filteredSongs.findIndex(
+        (song) => song.id === selectedSongId,
+      );
+      const nextIndex =
+        currentIndex === -1
+          ? 0
+          : (currentIndex + direction + filteredSongs.length) %
+            filteredSongs.length;
+      const next = filteredSongs[nextIndex];
+      setSelectedSongId(next.id);
+      setSongDraft(draftFromSong(next));
+      return;
+    }
+
     if (navigationVerses.length === 0) return;
 
     const currentIndex = navigationVerses.findIndex(
@@ -559,6 +900,30 @@ function App() {
           navigationVerses.length;
 
     setSelectedVerse(navigationVerses[nextIndex]);
+  };
+
+  const handleTabChange = (tab: StudioTab) => {
+    if (tab === activeTab) return;
+
+    flushPendingSaves();
+    setActiveTab(tab);
+
+    if (tab === "Slides") {
+      const first = slidesLibrary.slides[0] ?? null;
+      setSelectedSlideId(first?.id ?? null);
+      setSlideDraft(first ? draftFromSlide(first) : null);
+      return;
+    }
+
+    if (tab === "Songs") {
+      const first = filteredSongs[0] ?? null;
+      setSelectedSongId(first?.id ?? null);
+      setSongDraft(first ? draftFromSong(first) : null);
+      return;
+    }
+
+    const first = navigationVerses[0];
+    if (first) setSelectedVerse(first);
   };
 
   const handleSearchChange = (value: string) => {
@@ -619,6 +984,15 @@ function App() {
   // Space presents the first queued verse, otherwise the newest detection or
   // the highlighted verse. There is no automatic timer.
   const presentFromShortcut = () => {
+    if (activeTab === "Slides") {
+      presentSlide();
+      return;
+    }
+    if (activeTab === "Songs") {
+      presentSong();
+      return;
+    }
+
     if (queue.length > 0) {
       presentVerse(queue[0]);
       return;
@@ -640,6 +1014,7 @@ function App() {
 
   // Enter confirms the highlighted verse into the preview pane.
   const previewFromShortcut = () => {
+    if (activeTab !== "Scriptures") return;
     if (selectedVerse.id === LOADING_VERSE.id) return;
     selectVerse(selectedVerse);
   };
@@ -648,6 +1023,16 @@ function App() {
     onPresent: presentFromShortcut,
     onClear: clearFromShortcut,
     onFocusSearch: () => {
+      if (activeTab === "Slides") {
+        slideTitleInputRef.current?.focus();
+        slideTitleInputRef.current?.select();
+        return;
+      }
+      if (activeTab === "Songs") {
+        songsSearchInputRef.current?.focus();
+        songsSearchInputRef.current?.select();
+        return;
+      }
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     },
@@ -659,7 +1044,7 @@ function App() {
     <div className="relative flex h-screen min-h-[680px] flex-col overflow-hidden bg-[#0a0a0b] text-zinc-100">
       <TopNav
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={handleTabChange}
         live={live}
         onToggleLive={handleToggleLive}
         blackout={blackout}
@@ -683,87 +1068,168 @@ function App() {
       />
 
       <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
-        <div className="studio-grid">
-          <AudioCapturePanel
-            className="pane-transcript"
-            recording={recording}
-            recordingStarting={recordingStarting}
-            transcribing={isTranscribing}
-            hasRecording={hasRecording}
-            connected={engineConnected}
-            transcriptionError={transcriptionError}
-            onToggleRecording={handleToggleRecording}
-            onTranscribe={handleTranscribe}
-          />
+        {activeTab === "Scriptures" ? (
+          <div className="studio-grid">
+            <AudioCapturePanel
+              className="pane-transcript"
+              recording={recording}
+              recordingStarting={recordingStarting}
+              transcribing={isTranscribing}
+              hasRecording={hasRecording}
+              connected={engineConnected}
+              transcriptionError={transcriptionError}
+              onToggleRecording={handleToggleRecording}
+              onTranscribe={handleTranscribe}
+            />
 
-          <SermonNotesPanel
-            className="pane-detections"
-            text={sermonNotes}
-            onClear={() => setSermonNotes("")}
-          />
+            <SermonNotesPanel
+              className="pane-detections"
+              text={sermonNotes}
+              onClear={() => setSermonNotes("")}
+            />
 
-          <LiveDisplayPanel
-            className="pane-live"
-            activeVerse={activeVerse}
-            history={history}
-            translation={translation}
-            live={live}
-            blackout={blackout}
-            onSelectHistory={selectHistory}
-          />
+            <LiveDisplayPanel
+              className="pane-live"
+              payload={activePayload}
+              history={history}
+              translation={translation}
+              live={live}
+              blackout={blackout}
+              onSelectHistory={selectHistory}
+            />
 
-          <MainOutputPanel
-            className="pane-output"
-            activeVerse={activeVerse}
-            queue={queue}
-            translation={translation}
-            live={live}
-            blackout={blackout}
-            onPresentQueue={presentVerse}
-            onRemoveQueue={removeFromQueue}
-            onClearQueue={clearQueue}
-            onAddQueue={addToQueue}
-          />
+            <MainOutputPanel
+              className="pane-output"
+              payload={activePayload}
+              queue={queue}
+              translation={translation}
+              live={live}
+              blackout={blackout}
+              onPresentQueue={presentVerse}
+              onRemoveQueue={removeFromQueue}
+              onClearQueue={clearQueue}
+              onAddQueue={addToQueue}
+            />
 
-          <ScriptureBrowserPanel
-            className="pane-browser"
-            verses={filteredVerses}
-            selectedVerse={selectedVerse}
-            translation={translation}
-            translationId={selectedTranslationId}
-            installedTranslations={versions.installed}
-            onTranslationChange={(id) => {
-              void handleTranslationChange(id);
-            }}
-            listTitle={listTitle}
-            search={search}
-            onSearchChange={handleSearchChange}
-            onSearchSubmit={() => void handleSearchSubmit()}
-            searchInputRef={searchInputRef}
-            searchStatus={searchStatus}
-            searchMatchKind={searchMatchKind}
-            searchError={searchError}
-            searching={searching}
-            source={source}
-            keywordSearch={keywordSearch}
-            autoPresent={autoPresent}
-            onToggleAutoPresent={() => setAutoPresent((value) => !value)}
-            onToggleKeyword={() => setKeywordSearch((value) => !value)}
-            onPrevious={() => moveSelection(-1)}
-            onNext={() => moveSelection(1)}
-            onSelectVerse={selectVerse}
-            onPresentVerse={presentVerse}
-            onAddToQueue={addToQueue}
-          />
+            <ScriptureBrowserPanel
+              className="pane-browser"
+              verses={filteredVerses}
+              selectedVerse={selectedVerse}
+              translation={translation}
+              translationId={selectedTranslationId}
+              installedTranslations={versions.installed}
+              onTranslationChange={(id) => {
+                void handleTranslationChange(id);
+              }}
+              listTitle={listTitle}
+              search={search}
+              onSearchChange={handleSearchChange}
+              onSearchSubmit={() => void handleSearchSubmit()}
+              searchInputRef={searchInputRef}
+              searchStatus={searchStatus}
+              searchMatchKind={searchMatchKind}
+              searchError={searchError}
+              searching={searching}
+              source={source}
+              keywordSearch={keywordSearch}
+              autoPresent={autoPresent}
+              onToggleAutoPresent={() => setAutoPresent((value) => !value)}
+              onToggleKeyword={() => setKeywordSearch((value) => !value)}
+              onPrevious={() => moveSelection(-1)}
+              onNext={() => moveSelection(1)}
+              onSelectVerse={selectVerse}
+              onPresentVerse={presentVerse}
+              onAddToQueue={addToQueue}
+            />
 
-          <PreviewPanel
-            className="pane-preview"
-            verse={selectedVerse}
-            activeVerse={activeVerse}
-            translation={translation}
-            onPresent={presentVerse}
-          />
-        </div>
+            <PreviewPanel
+              className="pane-preview"
+              verse={selectedVerse}
+              activeVerse={activeVerse}
+              translation={translation}
+              onPresent={presentVerse}
+            />
+          </div>
+        ) : activeTab === "Slides" ? (
+          <div className="media-grid">
+            <SlidesListPanel
+              className="media-list"
+              slides={slidesLibrary.slides}
+              selectedId={selectedSlideId}
+              loading={slidesLibrary.loading}
+              error={slidesLibrary.error}
+              onSelect={selectSlide}
+              onCreate={() => void handleCreateSlide()}
+              onDelete={(id) => void handleDeleteSlide(id)}
+            />
+
+            <SlideEditorPanel
+              className="media-editor"
+              draft={slideDraft}
+              isLive={
+                activePayload?.type === "SLIDE" &&
+                activeSlideId !== null &&
+                activeSlideId === selectedSlideId
+              }
+              onChange={handleSlideDraftChange}
+              onPresent={() => presentSlide()}
+              onCreate={() => void handleCreateSlide()}
+              titleInputRef={slideTitleInputRef}
+            />
+
+            <LiveDisplayPanel
+              className="media-live"
+              payload={activePayload}
+              history={history}
+              translation={translation}
+              live={live}
+              blackout={blackout}
+              onSelectHistory={selectHistory}
+            />
+          </div>
+        ) : (
+          <div className="media-grid">
+            <SongsListPanel
+              className="media-list"
+              songs={filteredSongs}
+              totalCount={songsLibrary.songs.length}
+              selectedId={selectedSongId}
+              search={songSearch}
+              searchInputRef={songsSearchInputRef}
+              loading={songsLibrary.loading}
+              error={songsLibrary.error}
+              onSearchChange={setSongSearch}
+              onSelect={selectSong}
+              onCreate={() => void handleCreateSong()}
+              onDelete={(id) => void handleDeleteSong(id)}
+              onImport={(draft) => void handleCreateSong(draft)}
+            />
+
+            <SongEditorPanel
+              className="media-editor"
+              draft={songDraft}
+              isLive={
+                activePayload?.type === "SONG" &&
+                activeSongId !== null &&
+                activeSongId === selectedSongId
+              }
+              onChange={handleSongDraftChange}
+              onPresent={() => presentSong()}
+              onCreate={() => void handleCreateSong()}
+              titleInputRef={songTitleInputRef}
+            />
+
+            <LiveDisplayPanel
+              className="media-live"
+              payload={activePayload}
+              history={history}
+              translation={translation}
+              live={live}
+              blackout={blackout}
+              onSelectHistory={selectHistory}
+            />
+          </div>
+        )}
       </main>
     </div>
   );

@@ -709,6 +709,29 @@ Septuagint, Tanakh-only, or New-Testament-only).
   re-enables both buttons.
 - Recording a second time overwrites the previous WAV.
 
+## Phase 22 — Slides and Songs
+
+- **Slides** stores custom announcements in `studio.db` with `id`, `title`,
+  `content`, and `background_color`.
+  - The left pane lists saved slides; the right pane edits the title, body,
+    and background color.
+  - A live 16:9 preview updates as you type.
+  - **Present** or **Space** sends the slide to the Live Display and projector.
+- **Songs** stores `id`, `title`, `author`, and multiline `lyrics` in the same
+  studio database.
+  - The left pane has a search field and song list; the right pane edits the
+    title, author, and lyrics.
+  - **Import Song** opens a paste dialog for title, author, and lyrics.
+  - **Present** or **Space** sends the lyrics to the Live Display and projector.
+- `studio.db` lives beside `bible.db` in the app config directory. Keeping it
+  separate means a Bible update never overwrites user-created slides or songs.
+- The projector and Live Display use one typed payload:
+  `VERSE`, `SLIDE`, or `SONG`. Verses render largest, songs slightly smaller
+  with preserved line breaks, and slides are centered and bold on their chosen
+  background.
+- `Space`, `Escape`, and `ArrowUp` / `ArrowDown` work in all three tabs.
+  Switching tabs resets the active selection to the first item in that tab.
+
 ## Run
 
 ```bash

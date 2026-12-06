@@ -372,10 +372,10 @@ export function TopNav({
 
           <div className="space-y-2 rounded-lg border border-[#27272a] bg-[#0f0f11] p-3">
             {[
-              ["Search a reference", "⌘ K"],
+              ["Search references / songs", "⌘ K"],
               ["Push to live", "Space"],
               ["Preview highlighted verse", "↵"],
-              ["Previous / next verse", "↑ ↓"],
+              ["Previous / next item", "↑ ↓"],
               ["Clear queue & output", "Esc"],
             ].map(([label, shortcut]) => (
               <div

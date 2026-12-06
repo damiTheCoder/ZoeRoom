@@ -124,6 +124,24 @@ struct SmartSearchResult {
     missing_verse: Option<i64>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Slide {
+    id: i64,
+    title: String,
+    content: String,
+    background_color: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Song {
+    id: i64,
+    title: String,
+    author: String,
+    lyrics: String,
+}
+
 const CANONICAL_BOOKS: &[&str] = &[
     "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy", "Joshua",
     "Judges", "Ruth", "1 Samuel", "2 Samuel", "1 Kings", "2 Kings",
@@ -993,6 +1011,273 @@ async fn ensure_translation_tables(conn: &mut SqliteConnection) -> Result<(), St
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Slides and songs
+// ---------------------------------------------------------------------------
+
+/// User-created content lives in its own database. Keeping it separate from the
+/// bundled Bible database means a Bible update can never overwrite slides or
+/// songs the operator created.
+fn studio_db_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|error| format!("Could not resolve app config directory: {error}"))?;
+
+    std::fs::create_dir_all(&config_dir)
+        .map_err(|error| format!("Could not create app config directory: {error}"))?;
+
+    Ok(config_dir.join("studio.db"))
+}
+
+async fn connect_studio_db(app: &tauri::AppHandle) -> Result<SqliteConnection, String> {
+    let path = studio_db_path(app)?;
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .busy_timeout(Duration::from_secs(30));
+
+    let mut conn = SqliteConnection::connect_with(&options)
+        .await
+        .map_err(|error| format!("Could not open studio.db: {error}"))?;
+
+    ensure_studio_tables(&mut conn).await?;
+    Ok(conn)
+}
+
+async fn ensure_studio_tables(conn: &mut SqliteConnection) -> Result<(), String> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS slides (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT '',
+            content TEXT NOT NULL DEFAULT '',
+            background_color TEXT NOT NULL DEFAULT '#101014'
+        )",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| format!("Could not create the slides table: {error}"))?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS songs (
+            id INTEGER PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT '',
+            author TEXT NOT NULL DEFAULT '',
+            lyrics TEXT NOT NULL DEFAULT ''
+        )",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| format!("Could not create the songs table: {error}"))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_all_slides(app: tauri::AppHandle) -> Result<Vec<Slide>, String> {
+    let mut conn = connect_studio_db(&app).await?;
+
+    let rows = sqlx::query(
+        "SELECT id, title, content, background_color
+           FROM slides
+          ORDER BY id DESC",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .map_err(|error| format!("Could not read slides: {error}"))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| Slide {
+            id: row.get::<i64, _>("id"),
+            title: row.get::<String, _>("title"),
+            content: row.get::<String, _>("content"),
+            background_color: row.get::<String, _>("background_color"),
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn create_slide(
+    app: tauri::AppHandle,
+    title: String,
+    content: String,
+    background_color: String,
+) -> Result<Slide, String> {
+    let mut conn = connect_studio_db(&app).await?;
+
+    sqlx::query(
+        "INSERT INTO slides (title, content, background_color)
+         VALUES (?1, ?2, ?3)",
+    )
+    .bind(&title)
+    .bind(&content)
+    .bind(&background_color)
+    .execute(&mut conn)
+    .await
+    .map_err(|error| format!("Could not create slide: {error}"))?;
+
+    let id: i64 = sqlx::query_scalar("SELECT last_insert_rowid()")
+        .fetch_one(&mut conn)
+        .await
+        .map_err(|error| format!("Could not read the new slide id: {error}"))?;
+
+    Ok(Slide {
+        id,
+        title,
+        content,
+        background_color,
+    })
+}
+
+#[tauri::command]
+async fn update_slide(
+    app: tauri::AppHandle,
+    id: i64,
+    title: String,
+    content: String,
+    background_color: String,
+) -> Result<(), String> {
+    let mut conn = connect_studio_db(&app).await?;
+
+    let result = sqlx::query(
+        "UPDATE slides
+            SET title = ?1, content = ?2, background_color = ?3
+          WHERE id = ?4",
+    )
+    .bind(&title)
+    .bind(&content)
+    .bind(&background_color)
+    .bind(id)
+    .execute(&mut conn)
+    .await
+    .map_err(|error| format!("Could not update slide: {error}"))?;
+
+    if result.rows_affected() == 0 {
+        return Err(format!("Slide {id} was not found"));
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_slide(app: tauri::AppHandle, id: i64) -> Result<(), String> {
+    let mut conn = connect_studio_db(&app).await?;
+
+    let result = sqlx::query("DELETE FROM slides WHERE id = ?1")
+        .bind(id)
+        .execute(&mut conn)
+        .await
+        .map_err(|error| format!("Could not delete slide: {error}"))?;
+
+    if result.rows_affected() == 0 {
+        return Err(format!("Slide {id} was not found"));
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_all_songs(app: tauri::AppHandle) -> Result<Vec<Song>, String> {
+    let mut conn = connect_studio_db(&app).await?;
+
+    let rows = sqlx::query(
+        "SELECT id, title, author, lyrics
+           FROM songs
+          ORDER BY title COLLATE NOCASE, id",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .map_err(|error| format!("Could not read songs: {error}"))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| Song {
+            id: row.get::<i64, _>("id"),
+            title: row.get::<String, _>("title"),
+            author: row.get::<String, _>("author"),
+            lyrics: row.get::<String, _>("lyrics"),
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn create_song(
+    app: tauri::AppHandle,
+    title: String,
+    author: String,
+    lyrics: String,
+) -> Result<Song, String> {
+    let mut conn = connect_studio_db(&app).await?;
+
+    sqlx::query("INSERT INTO songs (title, author, lyrics) VALUES (?1, ?2, ?3)")
+        .bind(&title)
+        .bind(&author)
+        .bind(&lyrics)
+        .execute(&mut conn)
+        .await
+        .map_err(|error| format!("Could not create song: {error}"))?;
+
+    let id: i64 = sqlx::query_scalar("SELECT last_insert_rowid()")
+        .fetch_one(&mut conn)
+        .await
+        .map_err(|error| format!("Could not read the new song id: {error}"))?;
+
+    Ok(Song {
+        id,
+        title,
+        author,
+        lyrics,
+    })
+}
+
+#[tauri::command]
+async fn update_song(
+    app: tauri::AppHandle,
+    id: i64,
+    title: String,
+    author: String,
+    lyrics: String,
+) -> Result<(), String> {
+    let mut conn = connect_studio_db(&app).await?;
+
+    let result = sqlx::query(
+        "UPDATE songs
+            SET title = ?1, author = ?2, lyrics = ?3
+          WHERE id = ?4",
+    )
+    .bind(&title)
+    .bind(&author)
+    .bind(&lyrics)
+    .bind(id)
+    .execute(&mut conn)
+    .await
+    .map_err(|error| format!("Could not update song: {error}"))?;
+
+    if result.rows_affected() == 0 {
+        return Err(format!("Song {id} was not found"));
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_song(app: tauri::AppHandle, id: i64) -> Result<(), String> {
+    let mut conn = connect_studio_db(&app).await?;
+
+    let result = sqlx::query("DELETE FROM songs WHERE id = ?1")
+        .bind(id)
+        .execute(&mut conn)
+        .await
+        .map_err(|error| format!("Could not delete song: {error}"))?;
+
+    if result.rows_affected() == 0 {
+        return Err(format!("Song {id} was not found"));
+    }
+
+    Ok(())
+}
+
 #[tauri::command]
 async fn list_installed_translations(
     app: tauri::AppHandle,
@@ -1150,7 +1435,15 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             prepare_bible_database,
             list_installed_translations,
-            smart_search
+            smart_search,
+            get_all_slides,
+            create_slide,
+            update_slide,
+            delete_slide,
+            get_all_songs,
+            create_song,
+            update_song,
+            delete_song
         ])
         .setup(|app| {
             // Keep the borderless projector hidden until Present explicitly
@@ -1482,6 +1775,158 @@ mod compact_search_tests {
             .await
             .expect("resolve missing");
             assert_eq!(missing.kind, "missing");
+
+            let _ = conn.close().await;
+            let _ = std::fs::remove_file(path);
+        });
+    }
+}
+
+#[cfg(test)]
+mod studio_db_tests {
+    use super::ensure_studio_tables;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+    use sqlx::{Connection, Row};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn slide_and_song_tables_support_crud() {
+        tauri::async_runtime::block_on(async {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "zoe-studio-{}-{stamp}.db",
+                std::process::id()
+            ));
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true);
+            let mut conn = SqliteConnection::connect_with(&options)
+                .await
+                .expect("open temp db");
+
+            ensure_studio_tables(&mut conn).await.expect("create tables");
+
+            sqlx::query(
+                "INSERT INTO slides (title, content, background_color)
+                 VALUES (?1, ?2, ?3)",
+            )
+            .bind("Welcome to Church")
+            .bind("Sunday Service\n10:00 AM")
+            .bind("#1a2338")
+            .execute(&mut conn)
+            .await
+            .expect("insert slide");
+
+            let slide_id: i64 = sqlx::query_scalar("SELECT last_insert_rowid()")
+                .fetch_one(&mut conn)
+                .await
+                .expect("slide id");
+            let slide = sqlx::query(
+                "SELECT title, content, background_color FROM slides WHERE id = ?1",
+            )
+            .bind(slide_id)
+            .fetch_one(&mut conn)
+            .await
+            .expect("select slide");
+            assert_eq!(slide.get::<String, _>("title"), "Welcome to Church");
+            assert_eq!(
+                slide.get::<String, _>("background_color"),
+                "#1a2338"
+            );
+
+            sqlx::query(
+                "UPDATE slides
+                    SET title = ?1, content = ?2, background_color = ?3
+                  WHERE id = ?4",
+            )
+            .bind("Announcements")
+            .bind("Youth night Friday")
+            .bind("#111f21")
+            .bind(slide_id)
+            .execute(&mut conn)
+            .await
+            .expect("update slide");
+            let title: String =
+                sqlx::query_scalar("SELECT title FROM slides WHERE id = ?1")
+                    .bind(slide_id)
+                    .fetch_one(&mut conn)
+                    .await
+                    .expect("updated slide");
+            assert_eq!(title, "Announcements");
+
+            sqlx::query("DELETE FROM slides WHERE id = ?1")
+                .bind(slide_id)
+                .execute(&mut conn)
+                .await
+                .expect("delete slide");
+
+            sqlx::query(
+                "INSERT INTO songs (title, author, lyrics)
+                 VALUES (?1, ?2, ?3)",
+            )
+            .bind("Amazing Grace")
+            .bind("John Newton")
+            .bind("Amazing grace, how sweet the sound\nThat saved a wretch like me")
+            .execute(&mut conn)
+            .await
+            .expect("insert song");
+
+            let song_id: i64 = sqlx::query_scalar("SELECT last_insert_rowid()")
+                .fetch_one(&mut conn)
+                .await
+                .expect("song id");
+            let song = sqlx::query(
+                "SELECT title, author, lyrics FROM songs WHERE id = ?1",
+            )
+            .bind(song_id)
+            .fetch_one(&mut conn)
+            .await
+            .expect("select song");
+            assert_eq!(song.get::<String, _>("title"), "Amazing Grace");
+            assert_eq!(song.get::<String, _>("author"), "John Newton");
+            assert!(song
+                .get::<String, _>("lyrics")
+                .contains("That saved a wretch like me"));
+
+            sqlx::query(
+                "UPDATE songs
+                    SET title = ?1, author = ?2, lyrics = ?3
+                  WHERE id = ?4",
+            )
+            .bind("Great Is Thy Faithfulness")
+            .bind("Thomas Chisholm")
+            .bind("Great is thy faithfulness")
+            .bind(song_id)
+            .execute(&mut conn)
+            .await
+            .expect("update song");
+
+            let updated_title: String =
+                sqlx::query_scalar("SELECT title FROM songs WHERE id = ?1")
+                    .bind(song_id)
+                    .fetch_one(&mut conn)
+                    .await
+                    .expect("updated song");
+            assert_eq!(updated_title, "Great Is Thy Faithfulness");
+
+            sqlx::query("DELETE FROM songs WHERE id = ?1")
+                .bind(song_id)
+                .execute(&mut conn)
+                .await
+                .expect("delete song");
+
+            let slides: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM slides")
+                .fetch_one(&mut conn)
+                .await
+                .expect("slide count");
+            let songs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM songs")
+                .fetch_one(&mut conn)
+                .await
+                .expect("song count");
+            assert_eq!((slides, songs), (0, 0));
 
             let _ = conn.close().await;
             let _ = std::fs::remove_file(path);

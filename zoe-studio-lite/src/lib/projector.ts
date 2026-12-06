@@ -3,6 +3,8 @@ import { emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 export const PROJECTOR_LABEL = "projector";
+export const PROJECTOR_CONTENT_EVENT = "push_content";
+/** Legacy verse event kept so an already-open projector still updates. */
 export const PROJECTOR_VERSE_EVENT = "push_verse";
 export const PROJECTOR_BLACK_EVENT = "black_screen";
 export const PROJECTOR_CLEAR_EVENT = "clear_screen";
@@ -13,11 +15,28 @@ export const PROJECTOR_CHANNEL = "zoe-projector";
 export type ProjectorVerse = {
   reference: string;
   text: string;
-  translation: string;
+  translation?: string;
 };
 
+export type ProjectorSlide = {
+  title: string;
+  content: string;
+  backgroundColor: string;
+};
+
+export type ProjectorSong = {
+  title: string;
+  author?: string;
+  lyrics: string;
+};
+
+export type ProjectorPayload =
+  | ({ type: "VERSE" } & ProjectorVerse)
+  | ({ type: "SLIDE" } & ProjectorSlide)
+  | ({ type: "SONG" } & ProjectorSong);
+
 export type ProjectorState =
-  | { kind: "verse"; verse: ProjectorVerse }
+  | { kind: "content"; payload: ProjectorPayload }
   | { kind: "black" }
   | { kind: "clear" };
 
@@ -45,11 +64,39 @@ const writeState = (state: ProjectorState) => {
   }
 };
 
+const isPayload = (value: unknown): value is ProjectorPayload => {
+  if (!value || typeof value !== "object") return false;
+  const type = (value as { type?: unknown }).type;
+  return type === "VERSE" || type === "SLIDE" || type === "SONG";
+};
+
 export const readProjectorState = (): ProjectorState | null => {
   try {
     const raw = localStorage.getItem(PROJECTOR_STORAGE_KEY);
     if (!raw) return null;
-    return JSON.parse(raw) as ProjectorState;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return null;
+
+    const candidate = parsed as {
+      kind?: unknown;
+      payload?: unknown;
+      verse?: ProjectorVerse;
+    };
+
+    if (candidate.kind === "black" || candidate.kind === "clear") {
+      return { kind: candidate.kind };
+    }
+    if (candidate.kind === "content" && isPayload(candidate.payload)) {
+      return { kind: "content", payload: candidate.payload };
+    }
+    // Migrate the Phase 21 storage shape.
+    if (candidate.kind === "verse" && candidate.verse) {
+      return {
+        kind: "content",
+        payload: { type: "VERSE", ...candidate.verse },
+      };
+    }
+    return null;
   } catch {
     return null;
   }
@@ -89,10 +136,10 @@ export const showProjector = async () => {
   }
 };
 
-export const presentOnProjector = async (verse: ProjectorVerse) => {
-  writeState({ kind: "verse", verse });
+export const presentOnProjector = async (payload: ProjectorPayload) => {
+  writeState({ kind: "content", payload });
   await showProjector();
-  await emit(PROJECTOR_VERSE_EVENT, verse);
+  await emit(PROJECTOR_CONTENT_EVENT, payload);
 };
 
 export const blackProjector = async () => {
@@ -158,7 +205,8 @@ export const subscribeToProjector = (
     if (event.key !== PROJECTOR_STORAGE_KEY || !event.newValue) return;
 
     try {
-      onState(JSON.parse(event.newValue) as ProjectorState);
+      const parsed = JSON.parse(event.newValue) as ProjectorState;
+      if (parsed) onState(parsed);
     } catch {
       // Ignore malformed storage payloads.
     }
@@ -168,8 +216,18 @@ export const subscribeToProjector = (
   window.addEventListener("storage", onStorage);
 
   if (isTauri()) {
+    void listen<ProjectorPayload>(PROJECTOR_CONTENT_EVENT, (event) => {
+      onState({ kind: "content", payload: event.payload });
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else unlisteners.push(unlisten);
+    });
+
     void listen<ProjectorVerse>(PROJECTOR_VERSE_EVENT, (event) => {
-      onState({ kind: "verse", verse: event.payload });
+      onState({
+        kind: "content",
+        payload: { type: "VERSE", ...event.payload },
+      });
     }).then((unlisten) => {
       if (disposed) unlisten();
       else unlisteners.push(unlisten);

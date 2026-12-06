@@ -337,6 +337,84 @@
   }
 }
 
+/* Slides and Songs share a three-column workspace: library, editor, live. */
+.media-grid {
+  display: grid;
+  grid-template-columns:
+    minmax(230px, 0.78fr) minmax(0, 1.48fr) minmax(0, 1.04fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  flex: 1 1 0%;
+  min-height: 0;
+}
+
+.media-list {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.media-editor {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.media-live {
+  grid-column: 3;
+  grid-row: 1;
+}
+
+@media (max-width: 1100px) {
+  .media-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: minmax(0, 1fr) minmax(380px, auto);
+    height: auto;
+    flex: none;
+    min-height: 0;
+  }
+
+  .media-list {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .media-editor {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .media-live {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    min-height: 420px;
+  }
+}
+
+@media (max-width: 760px) {
+  .media-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: minmax(330px, auto);
+  }
+
+  .media-list {
+    grid-column: 1;
+    grid-row: 1;
+    min-height: 340px;
+  }
+
+  .media-editor {
+    grid-column: 1;
+    grid-row: 2;
+    min-height: 560px;
+  }
+
+  .media-live {
+    grid-column: 1;
+    grid-row: 3;
+    min-height: 420px;
+  }
+}
+
 [data-slot="dialog-overlay"] {
   background: rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(4px);
