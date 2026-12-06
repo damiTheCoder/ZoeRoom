@@ -747,8 +747,8 @@ Septuagint, Tanakh-only, or New-Testament-only).
 ## Phase 23 — Premium splash screen
 
 - `src-tauri/splash.html` is a 900 × 600 undecorated startup window with a
-  40/60 split: a dark navy left panel and a mountain-image-only right panel,
-  flush with no gap.
+  40/60 split: a brand-blue gradient left panel (`#4d99ff → #2b21a2`, matching
+  the app buttons) and a mountain-image-only right panel, flush with no gap.
 - The left panel uses white and soft-gray type only — no red — with the Zoe
   Studio wordmark, **Zoe Studio Lite**, **AI Presentation Engine**, a thin
   divider, version/copyright, a blinking initialization status, and a thin
