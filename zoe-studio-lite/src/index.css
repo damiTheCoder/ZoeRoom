@@ -203,7 +203,7 @@
   grid-template-columns:
     minmax(0, 1.05fr) minmax(0, 0.92fr) minmax(0, 1.08fr)
     minmax(0, 1.16fr);
-  grid-template-rows: minmax(0, 0.85fr) minmax(0, 1.15fr);
+  grid-template-rows: minmax(0, 1.03fr) minmax(0, 0.97fr);
   gap: 12px;
   flex: 1 1 0%;
   min-height: 0;
@@ -237,6 +237,22 @@
 .pane-preview {
   grid-column: 3;
   grid-row: 2;
+}
+
+/* Phase 20 spacing: shorten the two top-left panes and let the Bible browser
+   grow upward into that space. The live display, preview and output panes
+   keep their original grid heights. */
+@media (min-width: 1101px) {
+  .pane-transcript,
+  .pane-detections {
+    align-self: start;
+    height: calc(100% - 44px);
+  }
+
+  .pane-browser {
+    align-self: end;
+    height: calc(100% + 44px);
+  }
 }
 
 @media (max-width: 1100px) {
