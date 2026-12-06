@@ -31,6 +31,7 @@ import {
   type SongDraft,
   type Slide,
   type SlideDraft,
+  type SlideMedia,
 } from "@/data/media";
 
 import { useBible } from "@/hooks/use-bible";
@@ -669,6 +670,70 @@ function App() {
     }
   };
 
+  const createMediaSlide = async (media: SlideMedia) => {
+    flushSlideSave();
+    const slide = await slidesLibrary.createSlide({
+      title: "",
+      content: "",
+      backgroundColor: DEFAULT_SLIDE_BACKGROUND,
+      mediaPath: media.path,
+      mediaType: media.mediaType,
+      mediaName: media.name,
+    });
+    setSelectedSlideId(slide.id);
+    setSlideDraft(draftFromSlide(slide));
+    return slide;
+  };
+
+  const handleAddMedia = async () => {
+    try {
+      const selected = await open({
+        multiple: false,
+        directory: false,
+        title: "Add an image or video to the media library",
+        filters: [
+          {
+            name: "Images and videos",
+            extensions: [
+              "png",
+              "jpg",
+              "jpeg",
+              "webp",
+              "gif",
+              "bmp",
+              "mp4",
+              "mov",
+              "m4v",
+              "webm",
+            ],
+          },
+        ],
+      });
+
+      if (typeof selected !== "string") return;
+
+      const media = await slidesLibrary.importMedia(selected);
+      try {
+        await createMediaSlide(media);
+      } catch (reason) {
+        disposeSlideMedia(media.path);
+        throw reason;
+      }
+    } catch {
+      // The hook stores the error for the list footer.
+    }
+  };
+
+  const handleAddMediaFile = async (file: File) => {
+    const mediaType = file.type.startsWith("video/") ? "video" : "image";
+    const path = URL.createObjectURL(file);
+    try {
+      await createMediaSlide({ path, mediaType, name: file.name });
+    } catch {
+      URL.revokeObjectURL(path);
+    }
+  };
+
   const handlePickSlideMedia = async () => {
     if (!slideDraft || selectedSlideId === null) return;
 
@@ -778,7 +843,10 @@ function App() {
     }
   };
 
-  const presentSlide = (draft?: SlideDraft) => {
+  const presentSlide = (
+    draft?: SlideDraft,
+    slideId: number | null = selectedSlideId,
+  ) => {
     const current = draft ?? slideDraft;
     if (!current) return;
 
@@ -796,10 +864,17 @@ function App() {
     void presentOnProjector(payload);
     setActivePayload(payload);
     setActiveVerse(null);
-    setActiveSlideId(selectedSlideId);
+    setActiveSlideId(slideId);
     setActiveSongId(null);
     setLive(true);
     setBlackout(false);
+  };
+
+  const presentMediaSlide = (slide: Slide) => {
+    const draft = draftFromSlide(slide);
+    setSelectedSlideId(slide.id);
+    setSlideDraft(draft);
+    presentSlide(draft, slide.id);
   };
 
   // Songs -----------------------------------------------------------------
@@ -1278,6 +1353,9 @@ function App() {
               onSelect={selectSlide}
               onCreate={() => void handleCreateSlide()}
               onDelete={(id) => void handleDeleteSlide(id)}
+              onImportMedia={() => void handleAddMedia()}
+              onMediaFile={(file) => void handleAddMediaFile(file)}
+              onPresentMedia={presentMediaSlide}
             />
 
             <SlideEditorPanel

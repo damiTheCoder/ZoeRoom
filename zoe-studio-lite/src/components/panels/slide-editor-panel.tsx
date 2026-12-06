@@ -189,11 +189,11 @@ export function SlideEditorPanel({
             </div>
           </div>
 
-          <div className="grid gap-1.5">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">
-              Image / video
-            </span>
-            {draft.mediaPath ? (
+          {draft.mediaPath ? (
+            <div className="grid gap-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-500">
+                Image / video
+              </span>
               <div className="flex items-center gap-2 rounded-lg bg-[#0f0f11] p-2 shadow-[inset_0_0_0_1px_#2a2a2f]">
                 <div className="relative flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-black">
                   <SlideMedia
@@ -219,36 +219,33 @@ export function SlideEditorPanel({
                   <Trash2 className="size-3.5" />
                 </button>
               </div>
-            ) : null}
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={chooseMedia}
-                className="gap-1.5 border-[#2b2b2f] bg-transparent text-zinc-300 hover:bg-white/[0.05] hover:text-white"
-              >
-                <ImagePlus className="size-3.5" />
-                {draft.mediaPath ? "Replace image / video" : "Add image or video"}
-              </Button>
-              <span className="text-[11px] leading-relaxed text-zinc-600">
-                PNG, JPG, WEBP, GIF, BMP, MP4, MOV, M4V, WEBM
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={chooseMedia}
+                  className="gap-1.5 border-[#2b2b2f] bg-transparent text-zinc-300 hover:bg-white/[0.05] hover:text-white"
+                >
+                  <ImagePlus className="size-3.5" />
+                  Replace image / video
+                </Button>
+              </div>
+
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,video/*"
+                className="hidden"
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (file) onMediaFile(file);
+                  event.target.value = "";
+                }}
+              />
             </div>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*,video/*"
-              className="hidden"
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file) onMediaFile(file);
-                event.target.value = "";
-              }}
-            />
-          </div>
+          ) : null}
         </div>
 
         <div className="px-3.5 pb-3.5">

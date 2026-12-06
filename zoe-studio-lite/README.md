@@ -714,16 +714,18 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - **Slides** stores custom announcements in `studio.db` with `id`, `title`,
   `content`, `background_color`, plus imported `media_path`, `media_type`, and
   `media_name`.
-  - The left pane lists saved slides; the right pane edits the title, body,
-    background color, and imported media.
-  - **Add image or video** opens the native file picker and copies the chosen
-    file into the app's `media` folder. PNG, JPG, WEBP, GIF, BMP, MP4, MOV, M4V,
-    and WEBM are supported.
+  - The left pane lists saved slides and has the **Add image or video** button.
+    Imported files are saved as media slides in the **Media library** below the
+    slide list; click a media tile to present it immediately.
+  - PNG, JPG, WEBP, GIF, BMP, MP4, MOV, M4V, and WEBM are supported.
   - Images and videos are streamed through Tauri's asset protocol, so large
     files are not base64-encoded into the WebView. Videos loop muted.
+  - The right pane edits the selected slide's title, body, and background color,
+    and can replace or remove its media.
   - A live 16:9 preview updates as you type and shows the imported media.
-  - **Present** or **Space** sends the slide to the Live Display and projector.
-    Leave the title and body empty to present a design or video on its own.
+  - **Present** or **Space** sends the selected slide to the Live Display and
+    projector. Leave the title and body empty to present a design or video on
+    its own.
 - **Songs** stores `id`, `title`, `author`, and multiline `lyrics` in the same
   studio database.
   - The left pane has a search field and song list; the right pane edits the
