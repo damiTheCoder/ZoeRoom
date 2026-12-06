@@ -756,11 +756,12 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - The right panel uses `public/splash-mountain.jpg` full-bleed. Replace that
   file with another image to customise the splash.
 - The main React window loads hidden behind the splash. React emits
-  `app_ready` once the installed translations, the Bible database, and the
-  Python engine socket are ready.
-- Rust waits for `app_ready`, keeps the splash visible for at least two
-  seconds, runs the CSS finish animation, closes the splash, and reveals the
-  main window.
+  `app_ready` as soon as the installed translations and the Bible database are
+  ready; the Python engine socket connects in the background without holding
+  up the UI.
+- Rust waits for `app_ready`, keeps the splash visible for a brief ~350 ms
+  minimum, runs a fast CSS finish animation, closes the splash, and reveals
+  the main window.
 - A 15-second Rust fallback and a 12-second React fallback reveal the main
   window if a dependency fails, so the app never stays stuck on the splash.
 - Vite serves `src-tauri/splash.html` at `/splash.html` in development and

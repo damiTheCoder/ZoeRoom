@@ -14,8 +14,8 @@ use tauri_plugin_shell::ShellExt;
 
 const AI_SIDECAR: &str = "zoe-engine-bin";
 const AI_WS_PORT: &str = "17893";
-const SPLASH_MIN_VISIBLE: Duration = Duration::from_millis(2000);
-const SPLASH_FADE_MS: u64 = 420;
+const SPLASH_MIN_VISIBLE: Duration = Duration::from_millis(350);
+const SPLASH_FADE_MS: u64 = 220;
 
 static BIBLE_DB_INSTALL_LOCK: Mutex<()> = Mutex::new(());
 static SPLASH_STARTED: OnceLock<Instant> = OnceLock::new();

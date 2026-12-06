@@ -469,7 +469,7 @@ function App() {
     if (!isTauri() || appReadyRef.current) return;
     const databaseReady =
       !versions.loading && (status === "ready" || status === "error");
-    if (!databaseReady || !engineConnected) return;
+    if (!databaseReady) return;
 
     appReadyRef.current = true;
     void emit("app_ready").catch(() => {});
@@ -478,7 +478,7 @@ function App() {
     window.setTimeout(() => {
       void emit("app_ready").catch(() => {});
     }, 750);
-  }, [engineConnected, status, versions.loading]);
+  }, [status, versions.loading]);
 
   useEffect(() => {
     if (!isTauri()) return;
