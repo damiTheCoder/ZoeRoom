@@ -4,6 +4,10 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { Transform } from "node:stream";
+import {
+  pruneIncompleteTranslations,
+  refreshTranslationCounts,
+} from "./bible-canon.js";
 
 const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
@@ -139,6 +143,7 @@ function parseArgs(argv) {
     only: null,
     limit: null,
     keepZips: false,
+    keepPartial: false,
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -159,6 +164,8 @@ function parseArgs(argv) {
       index += 1;
     } else if (arg === "--keep-zips") {
       options.keepZips = true;
+    } else if (arg === "--keep-partial") {
+      options.keepPartial = true;
     }
   }
 
@@ -504,6 +511,32 @@ async function main() {
       SELECT COUNT(*) FROM verses WHERE verses.translation = translations.id
     );
   `);
+
+  // Only full 66-book Bibles belong in the shipped database. eBible also
+  // distributes partial editions (OT-only, NT-only, Torah-only, ...); keeping
+  // them makes the translation picker advertise books the edition cannot show.
+  if (options.keepPartial) {
+    console.log("Keeping partial translations (--keep-partial).");
+  } else {
+    const removed = db.transaction(() => pruneIncompleteTranslations(db))();
+    if (removed.length === 0) {
+      console.log("All translations contain the complete 66-book canon.");
+    } else {
+      console.log(
+        `Removed ${removed.length} incomplete translations: ` +
+          removed
+            .map(
+              (translation) =>
+                `${translation.shortName ?? translation.id} ` +
+                `(${translation.booksFound}/66)`,
+            )
+            .join(", "),
+      );
+    }
+    refreshTranslationCounts(db);
+    db.exec("VACUUM");
+    db.pragma("optimize");
+  }
 
   console.log("Creating indexes ...");
   db.exec(`

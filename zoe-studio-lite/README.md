@@ -51,8 +51,13 @@ dashboard stays legible on a 1280×760 window.
 - Schema: `verses (id, translation, book, chapter, verse, text)` plus a
   `translations` metadata table. The reference and lookup indexes are created
   after the bulk import.
-- The bundled database contains **53 English translations** (including KJV,
-  ASV, BSB, WEB, BBE, DBY, YLT, and OEB) and works offline.
+- The bundled database contains **29 complete English translations** (KJV,
+  ASV, BSB, WEB, BBE, DBY, YLT, and others) and works offline. eBible also
+  publishes partial editions (OT-only, NT-only, Torah-only); the converter
+  removes them so every shipped translation has all 66 books.
+- `npm run bible:audit -- --strict` verifies all 66 books, every canonical
+  chapter, and the four spot-check verses (`Genesis 1:1`,
+  `1 Thessalonians 1:1`, `Song of Solomon 1:1`, `Revelation 22:21`).
 - The database is bundled as a Tauri resource. On startup the Rust command
   `prepare_bible_database` copies a new/changed database into the app config
   directory, where `tauri-plugin-sql` opens it as `sqlite:bible.db`.
@@ -178,7 +183,9 @@ npm run bible:build
 
 - The list keeps `languageNameInEnglish === "English"` entries that are marked
   `Redistributable` and `downloadable`. The current eBible catalogue yields
-  **53** translations.
+  53 English editions; only the **29** that contain all 66 canonical books are
+  bundled. Pass `--keep-partial` to the converter to retain the others for
+  research.
 - The converter uses `unzipper` for the archive and `sax` to stream each
   15–20 MB USFX XML file, skipping footnote/cross-reference content and
   collecting only `verse` text.
@@ -187,9 +194,9 @@ npm run bible:build
   reference parser.
 - Duplicate apocryphal verse identifiers are collapsed, then the unique
   reference index and lookup indexes are created.
-- The generated database is **~280 MB** with **1.3 million verses**. It is
-  bundled as a Tauri resource and copied to the app config directory on the
-  first launch or when the bundled file changes.
+- The generated database is **~207 MB** with **981,302 verses** across 29
+  complete translations. It is bundled as a Tauri resource and copied to the
+  app config directory on the first launch or when the bundled file changes.
 
 ### Version switching
 
@@ -210,7 +217,7 @@ npm run bible:build
 
 1. `npm run bible:build` (already generated in this workspace).
 2. `npm run tauri dev`.
-3. Open the version dropdown; it lists 50+ installed translations.
+3. Open the version dropdown; it lists 29 complete translations.
 4. Select **ASV**, search `John 3:16`; the ASV text appears.
 5. Select **WEB**, search `John 3:16`; the text changes to the WEB wording.
 6. Speak “John 3:16” and verify Recent detections uses the selected version.
@@ -768,7 +775,7 @@ Septuagint, Tanakh-only, or New-Testament-only).
 
 ## Phase 24 — Production release
 
-- Product name: **Zoe Studio Lite**; version `1.0.2`; identifier
+- Product name: **Zoe Studio Lite**; version `1.0.3`; identifier
   `com.zoestudio.lite`.
 - The Windows MSI uses the `en-US` WiX language.
 - `NSMicrophoneUsageDescription` is present in `src-tauri/Info.plist`.
@@ -777,10 +784,10 @@ Septuagint, Tanakh-only, or New-Testament-only).
     bundles both engines as resources, and produces one `.dmg` that runs
     natively on both architectures.
   - Windows x64: sidecar `.exe` + `npm run tauri build` → `.msi` and `.exe`.
-- The `v1.0.2` workflow produces:
-  - `Zoe Studio Lite_1.0.2_universal.dmg`
-  - `Zoe Studio Lite_1.0.2_x64_en-US.msi`
-  - `Zoe Studio Lite_1.0.2_x64-setup.exe`
+- The `v1.0.3` workflow produces:
+  - `Zoe Studio Lite_1.0.3_universal.dmg`
+  - `Zoe Studio Lite_1.0.3_x64_en-US.msi`
+  - `Zoe Studio Lite_1.0.3_x64-setup.exe`
   These are uploaded as the `zoe-studio-lite-macos-universal` and
   `zoe-studio-lite-windows-x64` workflow artifacts.
 - Both macOS engines are packaged under `Contents/Resources/binaries/`; the

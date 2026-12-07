@@ -654,7 +654,7 @@ async fn fetch_chapter(
 ) -> Result<Vec<VerseResult>, String> {
     let rows = sqlx::query(
         "SELECT book, chapter, verse, text FROM verses
-          WHERE translation = ? AND book = ? AND chapter = ?
+          WHERE translation = ? AND book = ? COLLATE NOCASE AND chapter = ?
           ORDER BY verse",
     )
     .bind(translation)
@@ -1949,7 +1949,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod smart_search_tests {
-    use super::{compact_digit_candidates, parse_compact_reference, parse_reference};
+    use super::{
+        compact_digit_candidates, fetch_chapter, parse_compact_reference,
+        parse_reference, CANONICAL_BOOKS,
+    };
 
     #[test]
     fn parses_abbreviated_corinthians() {
@@ -2092,7 +2095,8 @@ mod smart_search_tests {
 
                 let row = sqlx::query(
                     "SELECT text FROM verses \
-                     WHERE translation = ? AND book = ? AND chapter = ? AND verse = ?",
+                     WHERE translation = ? AND book = ? COLLATE NOCASE \
+                       AND chapter = ? AND verse = ?",
                 )
                 .bind("eng-kjv2006")
                 .bind(book)
@@ -2106,6 +2110,97 @@ mod smart_search_tests {
                 let text: String = row.expect("verse row").get("text");
                 assert!(!text.trim().is_empty(), "empty text for {input}");
             }
+        });
+    }
+
+    #[test]
+    fn bundled_database_ships_only_complete_and_case_insensitive() {
+        tauri::async_runtime::block_on(async {
+            use sqlx::sqlite::SqliteConnectOptions;
+            use sqlx::Connection;
+
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("resources")
+                .join("bible.db");
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .read_only(true);
+            let mut conn = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .expect("open bundled bible.db");
+
+            let translations: Vec<String> =
+                sqlx::query_scalar("SELECT id FROM translations ORDER BY id")
+                    .fetch_all(&mut conn)
+                    .await
+                    .expect("read translations");
+            assert_eq!(
+                translations.len(),
+                29,
+                "the bundle must contain only complete Bibles"
+            );
+
+            let spots = [
+                ("Genesis", 1, 1),
+                ("1 Thessalonians", 1, 1),
+                ("Song of Solomon", 1, 1),
+                ("Revelation", 22, 21),
+            ];
+
+            for translation in &translations {
+                for book in CANONICAL_BOOKS {
+                    let exists: Option<i64> = sqlx::query_scalar(
+                        "SELECT 1 FROM verses \
+                         WHERE translation = ? AND book = ? COLLATE NOCASE \
+                           AND chapter = 1 LIMIT 1",
+                    )
+                    .bind(translation)
+                    .bind(book)
+                    .fetch_optional(&mut conn)
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("{translation}/{book}: {error}")
+                    });
+                    assert!(
+                        exists.is_some(),
+                        "{translation} is missing {book}"
+                    );
+                }
+
+                for (book, chapter, verse) in spots {
+                    let text: Option<String> = sqlx::query_scalar(
+                        "SELECT text FROM verses \
+                         WHERE translation = ? AND book = ? COLLATE NOCASE \
+                           AND chapter = ? AND verse = ?",
+                    )
+                    .bind(translation)
+                    .bind(book)
+                    .bind(chapter)
+                    .bind(verse)
+                    .fetch_optional(&mut conn)
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!("{translation} {book} {chapter}:{verse}: {error}")
+                    });
+                    assert!(
+                        text.is_some_and(|text| !text.trim().is_empty()),
+                        "{translation} is missing {book} {chapter}:{verse}"
+                    );
+                }
+            }
+
+            // Lowercase book names must resolve through the production query.
+            let rows = fetch_chapter(
+                &mut conn,
+                "eng-kjv2006",
+                "song of solomon",
+                1,
+            )
+            .await
+            .expect("lowercase chapter lookup");
+            assert!(rows.iter().any(|row| {
+                row.book == "Song of Solomon" && row.verse == 1
+            }));
         });
     }
 }

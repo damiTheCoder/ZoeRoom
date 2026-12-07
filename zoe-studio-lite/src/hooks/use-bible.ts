@@ -80,7 +80,7 @@ async function queryChapter(
   const rows = await db.select<VerseRow[]>(
     `SELECT book, chapter, verse, text
        FROM verses
-      WHERE translation = $1 AND book = $2 AND chapter = $3
+      WHERE translation = $1 AND book = $2 COLLATE NOCASE AND chapter = $3
       ORDER BY verse`,
     [translationId, normalizeBook(book), chapter],
   );
@@ -98,7 +98,8 @@ async function queryVerse(
   const rows = await db.select<VerseRow[]>(
     `SELECT book, chapter, verse, text
        FROM verses
-      WHERE translation = $1 AND book = $2 AND chapter = $3 AND verse = $4
+      WHERE translation = $1 AND book = $2 COLLATE NOCASE
+        AND chapter = $3 AND verse = $4
       LIMIT 1`,
     [translationId, normalizeBook(book), chapter, verse],
   );
@@ -116,7 +117,7 @@ async function queryText(
     `SELECT book, chapter, verse, text
        FROM verses
       WHERE translation = $1
-        AND (text LIKE $2 OR book LIKE $2)
+        AND (text LIKE $2 COLLATE NOCASE OR book LIKE $2 COLLATE NOCASE)
       ORDER BY book, chapter, verse
       LIMIT 50`,
     [translationId, needle],

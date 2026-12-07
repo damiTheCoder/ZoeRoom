@@ -1,19 +1,32 @@
 #!/usr/bin/env node
 /**
- * Audit every translation in bible.db against the 66-book Protestant canon.
+ * Strict integrity audit for every translation in bible.db.
+ *
+ * Checks, for each translation:
+ *   - all 66 canonical books are present
+ *   - every canonical chapter (Genesis 1..50, Psalms 1..150, ...) has verses
+ *   - Genesis 1:1, 1 Thessalonians 1:1, Song of Solomon 1:1 and
+ *     Revelation 22:21 exist with non-empty text
+ *   - translations.verse_count matches the actual row count
  *
  * Usage:
- *   node scripts/audit-bible-db.js [--db PATH] [--fix] [--strict]
+ *   node scripts/audit-bible-db.js [--db PATH] [--fix] [--prune] [--strict]
  *
- * --fix     normalize known book-name variants in place (First -> 1,
- *           uppercase -> title case, Song of Songs -> Song of Solomon, ...)
- * --strict  exit non-zero when a translation that is otherwise a full Bible
- *           is missing a canonical book
+ * --fix     normalize known book-name variants in place
+ * --prune   delete translations that are not complete 66-book Bibles
+ * --strict  exit non-zero when any translation fails a check
  */
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import {
+  auditTranslation,
+  CANONICAL_BOOKS,
+  normalizeBookName,
+  pruneIncompleteTranslations,
+  refreshTranslationCounts,
+} from "./bible-canon.js";
 
 const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
@@ -27,117 +40,11 @@ const defaultDbPath = path.join(
   "bible.db",
 );
 
-export const CANONICAL_BOOKS = [
-  "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy", "Joshua",
-  "Judges", "Ruth", "1 Samuel", "2 Samuel", "1 Kings", "2 Kings",
-  "1 Chronicles", "2 Chronicles", "Ezra", "Nehemiah", "Esther", "Job",
-  "Psalms", "Proverbs", "Ecclesiastes", "Song of Solomon", "Isaiah",
-  "Jeremiah", "Lamentations", "Ezekiel", "Daniel", "Hosea", "Joel", "Amos",
-  "Obadiah", "Jonah", "Micah", "Nahum", "Habakkuk", "Zephaniah", "Haggai",
-  "Zechariah", "Malachi", "Matthew", "Mark", "Luke", "John", "Acts",
-  "Romans", "1 Corinthians", "2 Corinthians", "Galatians", "Ephesians",
-  "Philippians", "Colossians", "1 Thessalonians", "2 Thessalonians",
-  "1 Timothy", "2 Timothy", "Titus", "Philemon", "Hebrews", "James",
-  "1 Peter", "2 Peter", "1 John", "2 John", "3 John", "Jude", "Revelation",
-];
-
-const CANONICAL_BY_KEY = new Map(
-  CANONICAL_BOOKS.map((book) => [book.toLowerCase(), book]),
-);
-
-const BOOK_ALIASES = new Map([
-  ["song", "Song of Solomon"],
-  ["song of songs", "Song of Solomon"],
-  ["song of solomon", "Song of Solomon"],
-  ["psalm", "Psalms"],
-  ["revelation of john", "Revelation"],
-  ["the revelation", "Revelation"],
-  ["acts of the apostles", "Acts"],
-  ["the acts", "Acts"],
-  ["thessalonians", "1 Thessalonians"],
-  ["first thessalonians", "1 Thessalonians"],
-  ["second thessalonians", "2 Thessalonians"],
-  ["first corinthians", "1 Corinthians"],
-  ["second corinthians", "2 Corinthians"],
-  ["first samuel", "1 Samuel"],
-  ["second samuel", "2 Samuel"],
-  ["first kings", "1 Kings"],
-  ["second kings", "2 Kings"],
-  ["first chronicles", "1 Chronicles"],
-  ["second chronicles", "2 Chronicles"],
-  ["first peter", "1 Peter"],
-  ["second peter", "2 Peter"],
-  ["first john", "1 John"],
-  ["second john", "2 John"],
-  ["third john", "3 John"],
-  ["first timothy", "1 Timothy"],
-  ["second timothy", "2 Timothy"],
-  ["nehemiah.", "Nehemiah"],
-  ["revelations", "Revelation"],
-  ["yochanan", "John"],
-  ["1 yochanan", "1 John"],
-  ["2 yochanan", "2 John"],
-  ["3 yochanan", "3 John"],
-  ["jacob", "James"],
-  ["judah", "Jude"],
-  ["hos", "Hosea"],
-  ["deeds (act) of apostles", "Acts"],
-  ["apocalypse (revelations) of john", "Revelation"],
-]);
-
-function titleCase(value) {
-  return value
-    .toLowerCase()
-    .replace(/\b([a-z])/g, (letter) => letter.toUpperCase())
-    .replace(/\b([123])\b/g, "$1");
-}
-
-function normalizeBookName(raw) {
-  let name = String(raw ?? "")
-    .replace(/\u00a0/g, " ")
-    .replace(/\s+/g, " ")
-    .replace(/\.$/, "")
-    .trim();
-  if (!name) return "";
-
-  const ordinalPrefix = name.match(/^(1st|2nd|3rd)\s+(.+)$/i);
-  if (ordinalPrefix) {
-    const number = { "1st": "1", "2nd": "2", "3rd": "3" }[
-      ordinalPrefix[1].toLowerCase()
-    ];
-    name = `${number} ${ordinalPrefix[2]}`;
-  }
-
-  const key = name.toLowerCase();
-  if (CANONICAL_BY_KEY.has(key)) return CANONICAL_BY_KEY.get(key);
-  if (BOOK_ALIASES.has(key)) return BOOK_ALIASES.get(key);
-
-  // "1 THESSALONIANS", "NEHEMIAH", ... -> title case, then retry.
-  name = titleCase(name);
-  const titledKey = name.toLowerCase();
-  if (CANONICAL_BY_KEY.has(titledKey)) return CANONICAL_BY_KEY.get(titledKey);
-  if (BOOK_ALIASES.has(titledKey)) return BOOK_ALIASES.get(titledKey);
-
-  // "First Corinthians" / "SECOND SAMUEL" -> numeric prefix.
-  const ordinal = name.match(/^(First|Second|Third)\s+(.+)$/i);
-  if (ordinal) {
-    const number = { first: "1", second: "2", third: "3" }[
-      ordinal[1].toLowerCase()
-    ];
-    const candidate = `${number} ${ordinal[2]}`;
-    const candidateKey = candidate.toLowerCase();
-    if (CANONICAL_BY_KEY.has(candidateKey)) {
-      return CANONICAL_BY_KEY.get(candidateKey);
-    }
-  }
-
-  return name;
-}
-
 function parseArgs(argv) {
   const options = {
     dbPath: defaultDbPath,
     fix: false,
+    prune: false,
     strict: false,
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -147,6 +54,8 @@ function parseArgs(argv) {
       index += 1;
     } else if (arg === "--fix") {
       options.fix = true;
+    } else if (arg === "--prune") {
+      options.prune = true;
     } else if (arg === "--strict") {
       options.strict = true;
     }
@@ -191,75 +100,130 @@ function normalizeTranslationBooks(db) {
     }
   }
 
-  db.prepare(
-    "UPDATE translations SET verse_count = (SELECT COUNT(*) FROM verses WHERE verses.translation = translations.id)",
-  ).run();
+  refreshTranslationCounts(db);
   return updates;
+}
+
+function shortList(items, limit = 6) {
+  if (items.length === 0) return "-";
+  if (items.length <= limit) return items.join(", ");
+  return `${items.slice(0, limit).join(", ")} +${items.length - limit} more`;
 }
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
-  const db = new Database(options.dbPath, { readonly: !options.fix });
+  const db = new Database(options.dbPath, {
+    readonly: !options.fix && !options.prune,
+  });
 
   if (options.fix) {
     const updates = db.transaction(() => normalizeTranslationBooks(db))();
     console.log(`Normalized ${updates} book-name groups.`);
   }
 
+  if (options.prune) {
+    const removed = db.transaction(() => pruneIncompleteTranslations(db))();
+    if (removed.length === 0) {
+      console.log("Prune: every translation is already a complete Bible.");
+    } else {
+      console.log(`Prune: removed ${removed.length} incomplete translations:`);
+      for (const translation of removed) {
+        console.log(
+          `  - ${translation.shortName ?? translation.id} (${translation.id}): ` +
+            `${translation.booksFound}/66 books, missing ` +
+            shortList(translation.missingBooks),
+        );
+      }
+      db.exec("VACUUM");
+      console.log("Prune: vacuumed the database to reclaim disk space.");
+    }
+  }
+
   const translations = db
-    .prepare("SELECT id, name, short_name FROM translations ORDER BY id")
+    .prepare(
+      `SELECT id, name, COALESCE(short_name, id) AS short_name
+         FROM translations
+        ORDER BY id`,
+    )
     .all();
 
-  let complete = 0;
-  let partial = 0;
-  let brokenFull = 0;
+  const audits = translations.map((translation) => ({
+    translation,
+    audit: auditTranslation(db, translation.id),
+  }));
+
+  const label = (translation) =>
+    `${translation.short_name} (${translation.id})`;
+  const nameWidth = Math.max(
+    12,
+    ...audits.map(({ translation }) => label(translation).length),
+  );
 
   console.log(`\nAudit: ${options.dbPath}`);
   console.log(`Translations: ${translations.length}\n`);
+  console.log(
+    "Translation".padEnd(nameWidth) +
+      "  Books   Missing Books        Chaps  Spots  Verses   Status",
+  );
+  console.log(
+    "-".repeat(nameWidth) +
+      "  ------  -------------------  -----  -----  -------  ------",
+  );
 
-  for (const translation of translations) {
-    const counts = db
-      .prepare(
-        "SELECT book, COUNT(*) AS verses FROM verses WHERE translation = ? GROUP BY book",
-      )
-      .all(translation.id);
-    const present = new Map();
-    for (const row of counts) {
-      const normalized = normalizeBookName(row.book);
-      present.set(normalized, (present.get(normalized) ?? 0) + row.verses);
-    }
-    const missing = CANONICAL_BOOKS.filter((book) => !present.has(book));
-    const extra = [...present.keys()].filter(
-      (book) => !CANONICAL_BY_KEY.has(book.toLowerCase()),
-    );
-    const canonicalCount = CANONICAL_BOOKS.length - missing.length;
-    const label = `${translation.short_name ?? translation.id} (${translation.id})`;
-
-    if (missing.length === 0) {
-      complete += 1;
-      console.log(
-        `OK    ${label.padEnd(28)} 66/66 canonical` +
-          (extra.length ? `  +${extra.length} extra` : ""),
-      );
+  let passed = 0;
+  let failed = 0;
+  for (const { translation, audit } of audits) {
+    if (audit.pass) {
+      passed += 1;
     } else {
-      partial += 1;
-      const isNearComplete = canonicalCount >= 60;
-      if (isNearComplete) brokenFull += 1;
-      console.log(
-        `MISS  ${label.padEnd(28)} ${canonicalCount}/66 canonical  missing: ${missing.join(", ")}`,
-      );
-      if (extra.length) {
-        console.log(`      extras: ${extra.join(", ")}`);
+      failed += 1;
+    }
+    const missingChapters = audit.missingChapters.length
+      ? `${audit.missingChapters.length}`
+      : "-";
+    const spots = `${4 - audit.spotFailures.length}/4`;
+    console.log(
+      label(translation).padEnd(nameWidth) +
+        `  ${String(audit.booksFound).padStart(2)}/66  ` +
+        `${String(audit.missingBooks.length || "-").padEnd(19)}  ` +
+        `${missingChapters.padStart(5)}  ` +
+        `${spots.padStart(5)}  ` +
+        `${String(audit.verseCount).padStart(7)}  ` +
+        `${audit.pass ? "PASS" : "FAIL"}`,
+    );
+  }
+
+  const failures = audits.filter(({ audit }) => !audit.pass);
+  if (failures.length) {
+    console.log("\nFailure details:");
+    for (const { translation, audit } of failures) {
+      console.log(`\n${label(translation)}`);
+      if (audit.missingBooks.length) {
+        console.log(`  missing books: ${audit.missingBooks.join(", ")}`);
+      }
+      if (audit.missingChapters.length) {
+        console.log(
+          `  missing chapters: ${shortList(audit.missingChapters, 12)}`,
+        );
+      }
+      if (audit.spotFailures.length) {
+        console.log(`  failed spot checks: ${audit.spotFailures.join(", ")}`);
+      }
+      if (!audit.metadataMatches) {
+        console.log("  translations.verse_count does not match actual rows");
+      }
+      if (audit.extraBooks.length) {
+        console.log(`  extra books: ${shortList(audit.extraBooks, 12)}`);
       }
     }
   }
 
   console.log(
-    `\nSummary: ${complete} complete, ${partial} partial/incomplete` +
-      (brokenFull ? `, ${brokenFull} near-complete translations need fixing` : ""),
+    `\nSummary: ${passed} PASS, ${failed} FAIL` +
+      (failed ? " — incomplete editions must not ship in the app" : ""),
   );
 
-  if (options.strict && brokenFull > 0) {
+  if (options.strict && failed > 0) {
     process.exitCode = 1;
   }
   db.close();
