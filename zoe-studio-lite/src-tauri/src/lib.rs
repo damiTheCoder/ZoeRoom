@@ -226,12 +226,12 @@ fn base_abbreviations(name: &str) -> &'static [&'static str] {
         "corinthians" => &["cor", "corinth"],
         "galatians" => &["gal"],
         "ephesians" => &["eph"],
-        "philippians" => &["phil"],
+        "philippians" => &["phil", "philip", "php"],
         "colossians" => &["col"],
-        "thessalonians" => &["thess"],
+        "thessalonians" => &["th", "thes", "thess", "thessa"],
         "timothy" => &["tim"],
         "titus" => &["tit"],
-        "philemon" => &["phlm", "philem"],
+        "philemon" => &["phm", "phlm", "philem", "phile"],
         "hebrews" => &["heb"],
         "james" => &["jas"],
         "peter" => &["pet"],
@@ -312,6 +312,11 @@ fn book_aliases() -> &'static Vec<(Vec<String>, &'static str)> {
         // Spoken/printed variants that are not simple abbreviations.
         add("psalm", "Psalms");
         add("song of songs", "Song of Solomon");
+        add("song of sol", "Song of Solomon");
+        add("song sol", "Song of Solomon");
+        add("song", "Song of Solomon");
+        add("songs", "Song of Solomon");
+        add("canticles", "Song of Solomon");
         add("acts of the apostles", "Acts");
         add("revelation of john", "Revelation");
         add("the revelation", "Revelation");
@@ -2005,6 +2010,103 @@ mod smart_search_tests {
     fn parses_multi_word_book_alias() {
         let parsed = parse_reference("song of songs 2:1").expect("reference");
         assert_eq!(parsed.book, "Song of Solomon");
+    }
+
+    #[test]
+    fn parses_thessalonians_abbreviations() {
+        for input in [
+            "1 th 1 1",
+            "1 thes 1 1",
+            "1 thess 1 1",
+            "1 thessalonians 1 1",
+        ] {
+            let parsed =
+                parse_reference(input).unwrap_or_else(|| panic!("{input}"));
+            assert_eq!(parsed.book, "1 Thessalonians", "{input}");
+            assert_eq!(parsed.chapter, 1, "{input}");
+            assert_eq!(parsed.verse, Some(1), "{input}");
+        }
+    }
+
+    #[test]
+    fn parses_song_of_solomon_abbreviations() {
+        for input in ["song of sol 1 1", "song of solomon 1 1"] {
+            let parsed =
+                parse_reference(input).unwrap_or_else(|| panic!("{input}"));
+            assert_eq!(parsed.book, "Song of Solomon", "{input}");
+            assert_eq!(parsed.chapter, 1, "{input}");
+            assert_eq!(parsed.verse, Some(1), "{input}");
+        }
+    }
+
+    #[test]
+    fn distinguishes_philippians_and_philemon() {
+        let philippians = parse_reference("phil 1 1").expect("Philippians");
+        assert_eq!(philippians.book, "Philippians");
+
+        let philemon = parse_reference("phile 1 1").expect("Philemon");
+        assert_eq!(philemon.book, "Philemon");
+    }
+
+    #[test]
+    fn parses_revelation_last_verse() {
+        let parsed = parse_reference("rev 22 21").expect("Revelation 22:21");
+        assert_eq!(parsed.book, "Revelation");
+        assert_eq!(parsed.chapter, 22);
+        assert_eq!(parsed.verse, Some(21));
+    }
+
+    #[test]
+    fn parser_targets_exist_in_bundled_database() {
+        tauri::async_runtime::block_on(async {
+            use sqlx::sqlite::SqliteConnectOptions;
+            use sqlx::{Connection, Row};
+
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("resources")
+                .join("bible.db");
+            let options = SqliteConnectOptions::new()
+                .filename(&path)
+                .read_only(true);
+            let mut conn = sqlx::SqliteConnection::connect_with(&options)
+                .await
+                .expect("open bundled bible.db");
+
+            let targets = [
+                ("1 th 1 1", "1 Thessalonians", 1, 1),
+                ("1 thes 1 1", "1 Thessalonians", 1, 1),
+                ("1 thess 1 1", "1 Thessalonians", 1, 1),
+                ("1 thessalonians 1 1", "1 Thessalonians", 1, 1),
+                ("song of sol 1 1", "Song of Solomon", 1, 1),
+                ("phil 1 1", "Philippians", 1, 1),
+                ("phile 1 1", "Philemon", 1, 1),
+                ("rev 22 21", "Revelation", 22, 21),
+            ];
+
+            for (input, book, chapter, verse) in targets {
+                let parsed =
+                    parse_reference(input).unwrap_or_else(|| panic!("{input}"));
+                assert_eq!(parsed.book, book, "{input}");
+                assert_eq!(parsed.chapter, chapter, "{input}");
+                assert_eq!(parsed.verse, Some(verse), "{input}");
+
+                let row = sqlx::query(
+                    "SELECT text FROM verses \
+                     WHERE translation = ? AND book = ? AND chapter = ? AND verse = ?",
+                )
+                .bind("eng-kjv2006")
+                .bind(book)
+                .bind(chapter)
+                .bind(verse)
+                .fetch_optional(&mut conn)
+                .await
+                .unwrap_or_else(|error| panic!("{input}: {error}"));
+
+                assert!(row.is_some(), "missing verse for {input}");
+                let text: String = row.expect("verse row").get("text");
+                assert!(!text.trim().is_empty(), "empty text for {input}");
+            }
+        });
     }
 }
 

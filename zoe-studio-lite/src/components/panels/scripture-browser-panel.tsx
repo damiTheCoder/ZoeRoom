@@ -580,7 +580,6 @@ export function ScriptureBrowserPanel({
             )}
           </div>
         </ScrollArea>
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#141416] to-transparent" />
       </div>
     </Panel>
   );

@@ -768,7 +768,7 @@ Septuagint, Tanakh-only, or New-Testament-only).
 
 ## Phase 24 — Production release
 
-- Product name: **Zoe Studio Lite**; version `1.0.1`; identifier
+- Product name: **Zoe Studio Lite**; version `1.0.2`; identifier
   `com.zoestudio.lite`.
 - The Windows MSI uses the `en-US` WiX language.
 - `NSMicrophoneUsageDescription` is present in `src-tauri/Info.plist`.
@@ -777,10 +777,10 @@ Septuagint, Tanakh-only, or New-Testament-only).
     bundles both engines as resources, and produces one `.dmg` that runs
     natively on both architectures.
   - Windows x64: sidecar `.exe` + `npm run tauri build` → `.msi` and `.exe`.
-- The `v1.0.1` workflow produces:
-  - `Zoe Studio Lite_1.0.1_universal.dmg`
-  - `Zoe Studio Lite_1.0.1_x64_en-US.msi`
-  - `Zoe Studio Lite_1.0.1_x64-setup.exe`
+- The `v1.0.2` workflow produces:
+  - `Zoe Studio Lite_1.0.2_universal.dmg`
+  - `Zoe Studio Lite_1.0.2_x64_en-US.msi`
+  - `Zoe Studio Lite_1.0.2_x64-setup.exe`
   These are uploaded as the `zoe-studio-lite-macos-universal` and
   `zoe-studio-lite-windows-x64` workflow artifacts.
 - Both macOS engines are packaged under `Contents/Resources/binaries/`; the
