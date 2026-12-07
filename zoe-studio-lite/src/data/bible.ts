@@ -144,6 +144,7 @@ const BOOK_ALIASES: Record<string, string> = {
   rev: "Revelation",
   revelation: "Revelation",
   "song of sol": "Song of Solomon",
+  "song of solomon": "Song of Solomon",
   "song of songs": "Song of Solomon",
   song: "Song of Solomon",
   songs: "Song of Solomon",
