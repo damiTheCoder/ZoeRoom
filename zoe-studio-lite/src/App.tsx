@@ -310,12 +310,6 @@ function App() {
     versions.installed,
   ]);
 
-  useEffect(() => {
-    if (chapterVerses.length === 0) return;
-    if (chapterVerses.some((verse) => verse.id === selectedVerse.id)) return;
-    setSelectedVerse(chapterVerses[0]);
-  }, [chapterVerses, selectedVerse.id]);
-
   // The queue is manual-only: detections never arm a timer or auto-present.
 
   const registerDetection = (
@@ -535,6 +529,16 @@ function App() {
     () => searchResults ?? chapterVerses,
     [chapterVerses, searchResults],
   );
+
+  // Keep the highlighted verse valid for whatever list is on screen. Validate
+  // against the visible verses (search results or the chapter), never against
+  // the background chapter alone: otherwise a search match or a clicked verse
+  // would immediately snap back to Genesis 1.
+  useEffect(() => {
+    if (filteredVerses.length === 0) return;
+    if (filteredVerses.some((verse) => verse.id === selectedVerse.id)) return;
+    setSelectedVerse(filteredVerses[0]);
+  }, [filteredVerses, selectedVerse.id]);
 
   const navigationVerses =
     filteredVerses.length > 0 ? filteredVerses : chapterVerses;
