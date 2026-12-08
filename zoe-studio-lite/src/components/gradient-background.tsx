@@ -76,12 +76,15 @@ export function GradientBackground({
   }, []);
 
   const animated = background.animated && !reducedMotion;
-  const cssAnimated = animated && shaderFailed;
+  const forceCss =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("cssbg") === "1";
+  const cssAnimated = animated && (shaderFailed || forceCss);
 
   // Recreate the shader when the animation style changes. Colours are updated
   // in place below so dragging a colour picker does not rebuild WebGL.
   useEffect(() => {
-    if (!animated || shaderFailed) return;
+    if (!animated || shaderFailed || forceCss) return;
 
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -110,7 +113,7 @@ export function GradientBackground({
     };
     // Colours are intentionally excluded: they are applied by the effect below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [animated, background.style, shaderFailed]);
+  }, [animated, background.style, shaderFailed, forceCss]);
 
   useEffect(() => {
     if (!animated) return;
@@ -132,7 +135,7 @@ export function GradientBackground({
         }}
       />
 
-      {animated && !shaderFailed ? (
+      {animated && !shaderFailed && !forceCss ? (
         <canvas
           ref={canvasRef}
           className="absolute inset-0 block h-full w-full"
