@@ -39,3 +39,10 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# wry 0.58.2 has an unfixed macOS crash: responding to a `WKURLSchemeTask`
+# that WebKit already stopped aborts the process (tauri-apps/wry#1822). The
+# vendored copy delivers custom protocol responses on the main queue so they
+# are serialized with `stopURLSchemeTask:`. Remove once the upstream fix ships.
+[patch.crates-io]
+wry = { path = "vendor/wry" }
