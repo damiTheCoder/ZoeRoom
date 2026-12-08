@@ -5,18 +5,25 @@ import {
   MonitorPlay,
   Music2,
   Radio,
+  Timer,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Panel, PanelHeader, StatusDot } from "@/components/studio-panel";
 import { SlideMedia } from "@/components/slide-media";
+import { GradientBackground } from "@/components/gradient-background";
+import { useTimerRemaining } from "@/hooks/useTimerRemaining";
 import {
   formatReference,
   type Translation,
   type Verse,
 } from "@/data/bible";
 import { readableTextColor } from "@/data/media";
-import type { ProjectorPayload } from "@/lib/projector";
+import { formatClock } from "@/lib/timer";
+import type {
+  ProjectorBackground,
+  ProjectorPayload,
+} from "@/lib/projector";
 
 type LiveDisplayPanelProps = {
   payload: ProjectorPayload | null;
@@ -24,6 +31,7 @@ type LiveDisplayPanelProps = {
   translation: Translation;
   live: boolean;
   blackout: boolean;
+  background: ProjectorBackground;
   onSelectHistory: (verse: Verse) => void;
   className?: string;
 };
@@ -32,7 +40,49 @@ function payloadTypeLabel(payload: ProjectorPayload | null) {
   if (!payload) return null;
   if (payload.type === "VERSE") return "VERSE";
   if (payload.type === "SLIDE") return "SLIDE";
+  if (payload.type === "TIMER") return "TIMER";
   return "SONG";
+}
+
+function TimerLiveDisplay({
+  payload,
+}: {
+  payload: Extract<ProjectorPayload, { type: "TIMER" }>;
+}) {
+  const remaining = useTimerRemaining(payload);
+
+  return (
+    <div className="relative flex h-full min-h-0 flex-col px-4 py-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-400">
+          <Timer className="size-3" />
+          Service timer
+        </div>
+        <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-[0.14em] text-emerald-400">
+          <StatusDot className="text-emerald-400" />
+          On screen
+        </div>
+      </div>
+
+      <div className="flex flex-1 flex-col items-center justify-center">
+        <div
+          className={cn(
+            "font-mono text-[clamp(2.8rem,7vw,4.5rem)] font-bold leading-none tracking-[-0.05em] tabular-nums",
+            remaining === 0 ? "text-red-400" : "text-white",
+          )}
+        >
+          {formatClock(remaining)}
+        </div>
+        <div className="mt-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-zinc-400">
+          {remaining === 0
+            ? "Time is up"
+            : payload.running
+              ? "Counting down"
+              : "Paused"}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function LiveDisplayPanel({
@@ -41,6 +91,7 @@ export function LiveDisplayPanel({
   translation,
   live,
   blackout,
+  background,
   onSelectHistory,
   className,
 }: LiveDisplayPanelProps) {
@@ -91,6 +142,12 @@ export function LiveDisplayPanel({
       />
 
       <div className="relative min-h-0 flex-1 overflow-hidden">
+        {!hidden ? (
+          <>
+            <GradientBackground background={background} />
+            <div className="pointer-events-none absolute inset-0 bg-[#0f0f11]/60" />
+          </>
+        ) : null}
         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_100%_0%,rgba(77,153,255,0.1),transparent_48%)]" />
 
         {hidden ? (
@@ -253,6 +310,8 @@ export function LiveDisplayPanel({
               </p>
             </div>
           </div>
+        ) : payload?.type === "TIMER" ? (
+          <TimerLiveDisplay payload={payload} />
         ) : null}
 
         <div

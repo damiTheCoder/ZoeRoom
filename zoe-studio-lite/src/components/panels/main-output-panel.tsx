@@ -25,7 +25,13 @@ import {
   type Verse,
 } from "@/data/bible";
 import { readableTextColor } from "@/data/media";
-import type { ProjectorPayload } from "@/lib/projector";
+import { GradientBackground } from "@/components/gradient-background";
+import { useTimerRemaining } from "@/hooks/useTimerRemaining";
+import { formatClock } from "@/lib/timer";
+import type {
+  ProjectorBackground,
+  ProjectorPayload,
+} from "@/lib/projector";
 import { SlideMedia } from "@/components/slide-media";
 import { subscribeVerseDragOver } from "@/lib/verseDrag";
 
@@ -35,6 +41,7 @@ type MainOutputPanelProps = {
   translation: Translation;
   live: boolean;
   blackout: boolean;
+  background: ProjectorBackground;
   onPresentQueue: (verse: Verse) => void;
   onRemoveQueue: (verse: Verse) => void;
   onClearQueue: () => void;
@@ -42,12 +49,44 @@ type MainOutputPanelProps = {
   className?: string;
 };
 
+function TimerOutput({
+  payload,
+}: {
+  payload: Extract<ProjectorPayload, { type: "TIMER" }>;
+}) {
+  const remaining = useTimerRemaining(payload);
+
+  return (
+    <div className="relative flex h-full flex-col items-center justify-center px-4 text-center">
+      <div className="text-[9px] font-bold uppercase tracking-[0.28em] text-white/60">
+        Service timer
+      </div>
+      <div
+        className={cn(
+          "mt-1 font-mono text-[clamp(1.8rem,5.6vw,3rem)] font-bold leading-none tracking-[-0.05em] tabular-nums",
+          remaining === 0 ? "text-red-400" : "text-white",
+        )}
+      >
+        {formatClock(remaining)}
+      </div>
+      <div className="mt-2 text-[9px] font-semibold uppercase tracking-[0.2em] text-white/55">
+        {remaining === 0
+          ? "Time is up"
+          : payload.running
+            ? "Counting down"
+            : "Paused"}
+      </div>
+    </div>
+  );
+}
+
 export function MainOutputPanel({
   payload,
   queue,
   translation,
   live,
   blackout,
+  background,
   onPresentQueue,
   onRemoveQueue,
   onClearQueue,
@@ -204,6 +243,8 @@ export function MainOutputPanel({
             </>
           ) : payload?.type === "SONG" ? (
             <>
+              <GradientBackground background={background} />
+              <div className="absolute inset-0 bg-black/25" />
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/25 via-black/10 to-black/35" />
               <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_85%_10%,rgba(255,255,255,0.2),transparent_38%)]" />
 
@@ -231,8 +272,28 @@ export function MainOutputPanel({
                 1080p
               </div>
             </>
+          ) : payload?.type === "TIMER" ? (
+            <>
+              <GradientBackground background={background} />
+              <div className="absolute inset-0 bg-black/20" />
+              <TimerOutput payload={payload} />
+
+              <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-full border border-white/15 bg-black/15 px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.16em] text-white/80 backdrop-blur-sm">
+                <span className="size-1 rounded-full bg-white/90 shadow-[0_0_6px_rgba(255,255,255,0.8)]" />
+                Live
+              </div>
+              <div className="absolute bottom-2 left-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-white/50">
+                Zoe Room
+              </div>
+              <div className="absolute bottom-2 right-3 flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.16em] text-white/55">
+                <span className="size-1 rounded-full bg-white/60" />
+                1080p
+              </div>
+            </>
           ) : payload?.type === "VERSE" ? (
             <>
+              <GradientBackground background={background} />
+              <div className="absolute inset-0 bg-black/25" />
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/25 via-black/10 to-black/35" />
               <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_85%_10%,rgba(255,255,255,0.22),transparent_38%)]" />
               <div className="pointer-events-none absolute -right-12 -top-16 size-48 rounded-full bg-white/20 blur-3xl" />

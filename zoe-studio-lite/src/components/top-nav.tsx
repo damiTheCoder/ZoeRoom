@@ -13,8 +13,10 @@ import {
   Monitor,
   MonitorPlay,
   Music2,
+  Paintbrush,
   Palette,
   Settings,
+  Timer,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -40,7 +42,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { StudioIconButton } from "@/components/studio-panel";
 
-export type StudioTab = "Scriptures" | "Slides" | "Songs";
+export type StudioTab =
+  | "Scriptures"
+  | "Slides"
+  | "Songs"
+  | "Timer"
+  | "Backgrounds";
 
 type TopNavProps = {
   activeTab: StudioTab;
@@ -58,6 +65,8 @@ const tabs: { label: StudioTab; icon: typeof BookOpen }[] = [
   { label: "Scriptures", icon: BookOpen },
   { label: "Slides", icon: Layers },
   { label: "Songs", icon: Music2 },
+  { label: "Timer", icon: Timer },
+  { label: "Backgrounds", icon: Paintbrush },
 ];
 
 function Shortcut({ children }: { children: ReactNode }) {

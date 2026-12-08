@@ -316,7 +316,9 @@ fn book_aliases() -> &'static Vec<(Vec<String>, &'static str)> {
         add("song sol", "Song of Solomon");
         add("song", "Song of Solomon");
         add("songs", "Song of Solomon");
+        add("sos", "Song of Solomon");
         add("canticles", "Song of Solomon");
+        add("cant", "Song of Solomon");
         add("acts of the apostles", "Acts");
         add("revelation of john", "Revelation");
         add("the revelation", "Revelation");
@@ -629,10 +631,13 @@ fn parse_reference(input: &str) -> Option<ParsedReference> {
             let rest = &tokens[alias.len()..];
             let numbers = extract_numbers(rest);
             let chapter = numbers.first().copied().unwrap_or(1);
+            // A chapter-only reference selects its first verse so the preview
+            // pane and Space-to-present work without an extra keystroke.
+            let verse = numbers.get(1).copied().or(Some(1));
             return Some(ParsedReference {
                 book: (*book).to_string(),
                 chapter,
-                verse: numbers.get(1).copied(),
+                verse,
             });
         }
     }
@@ -859,6 +864,14 @@ async fn resolve_compact_reference(
         .into_iter()
         .min_by_key(|(chapter, _, _)| *chapter)
     {
+        // A compact chapter-only reference (for example "jn3") also selects
+        // verse 1 when it exists, matching the explicit parser.
+        let verse = verse.or_else(|| {
+            verses
+                .iter()
+                .any(|row| row.verse == 1)
+                .then_some(1)
+        });
         let reference = reference_label(compact.book, chapter, verse);
         return Ok(SmartSearchResult {
             kind: "direct".to_string(),
@@ -1975,7 +1988,15 @@ mod smart_search_tests {
         let parsed = parse_reference("genesis").expect("reference");
         assert_eq!(parsed.book, "Genesis");
         assert_eq!(parsed.chapter, 1);
-        assert_eq!(parsed.verse, None);
+        assert_eq!(parsed.verse, Some(1));
+    }
+
+    #[test]
+    fn chapter_only_reference_defaults_to_first_verse() {
+        let parsed = parse_reference("1 samuel 1").expect("reference");
+        assert_eq!(parsed.book, "1 Samuel");
+        assert_eq!(parsed.chapter, 1);
+        assert_eq!(parsed.verse, Some(1));
     }
 
     #[test]
@@ -2033,7 +2054,14 @@ mod smart_search_tests {
 
     #[test]
     fn parses_song_of_solomon_abbreviations() {
-        for input in ["song of sol 1 1", "song of solomon 1 1"] {
+        for input in [
+            "song 1 1",
+            "sos 1 1",
+            "song of sol 1 1",
+            "song of solomon 1 1",
+            "canticles 1 1",
+            "cant 1 1",
+        ] {
             let parsed =
                 parse_reference(input).unwrap_or_else(|| panic!("{input}"));
             assert_eq!(parsed.book, "Song of Solomon", "{input}");

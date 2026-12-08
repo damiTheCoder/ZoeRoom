@@ -9,8 +9,16 @@ export const PROJECTOR_VERSE_EVENT = "push_verse";
 export const PROJECTOR_BLACK_EVENT = "black_screen";
 export const PROJECTOR_CLEAR_EVENT = "clear_screen";
 export const PROJECTOR_READY_EVENT = "projector_ready";
+export const PROJECTOR_BACKGROUND_EVENT = "push_background";
 export const PROJECTOR_STORAGE_KEY = "zoe:projector-state";
+export const PROJECTOR_BACKGROUND_STORAGE_KEY = "zoe:projector-background";
 export const PROJECTOR_CHANNEL = "zoe-projector";
+
+export const DEFAULT_BACKGROUND: ProjectorBackground = {
+  colors: ["#1d4ed8", "#0f766e"],
+  style: "liquid",
+  animated: true,
+};
 
 export type ProjectorVerse = {
   reference: string;
@@ -33,10 +41,28 @@ export type ProjectorSong = {
   lyrics: string;
 };
 
+export type ProjectorTimer = {
+  durationSeconds: number;
+  remainingSeconds: number;
+  running: boolean;
+  /** Epoch milliseconds when the timer reaches zero, while running. */
+  endsAt?: number;
+  chime?: boolean;
+};
+
+export type ProjectorBackgroundStyle = "liquid" | "space-warp" | "glass";
+
+export type ProjectorBackground = {
+  colors: [string, string];
+  style: ProjectorBackgroundStyle;
+  animated: boolean;
+};
+
 export type ProjectorPayload =
   | ({ type: "VERSE" } & ProjectorVerse)
   | ({ type: "SLIDE" } & ProjectorSlide)
-  | ({ type: "SONG" } & ProjectorSong);
+  | ({ type: "SONG" } & ProjectorSong)
+  | ({ type: "TIMER" } & ProjectorTimer);
 
 export type ProjectorState =
   | { kind: "content"; payload: ProjectorPayload }
@@ -77,7 +103,61 @@ const writeState = (state: ProjectorState) => {
 const isPayload = (value: unknown): value is ProjectorPayload => {
   if (!value || typeof value !== "object") return false;
   const type = (value as { type?: unknown }).type;
-  return type === "VERSE" || type === "SLIDE" || type === "SONG";
+  return (
+    type === "VERSE" ||
+    type === "SLIDE" ||
+    type === "SONG" ||
+    type === "TIMER"
+  );
+};
+
+const isHexColor = (value: unknown): value is string =>
+  typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+
+const isBackground = (value: unknown): value is ProjectorBackground => {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<ProjectorBackground>;
+  return (
+    Array.isArray(candidate.colors) &&
+    candidate.colors.length === 2 &&
+    candidate.colors.every(isHexColor) &&
+    (candidate.style === "liquid" ||
+      candidate.style === "space-warp" ||
+      candidate.style === "glass") &&
+    typeof candidate.animated === "boolean"
+  );
+};
+
+export const readProjectorBackground = (): ProjectorBackground | null => {
+  try {
+    const raw = localStorage.getItem(PROJECTOR_BACKGROUND_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return isBackground(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+export const setProjectorBackground = async (
+  background: ProjectorBackground,
+) => {
+  try {
+    localStorage.setItem(
+      PROJECTOR_BACKGROUND_STORAGE_KEY,
+      JSON.stringify(background),
+    );
+  } catch {
+    // localStorage can be unavailable in restricted contexts.
+  }
+
+  await emit(PROJECTOR_BACKGROUND_EVENT, background);
+};
+
+/** Update the projector without forcing it on screen (used for live syncs). */
+export const updateProjectorContent = async (payload: ProjectorPayload) => {
+  writeState({ kind: "content", payload });
+  await emit(PROJECTOR_CONTENT_EVENT, payload);
 };
 
 export const readProjectorState = (): ProjectorState | null => {
@@ -262,6 +342,46 @@ export const subscribeToProjector = (
     disposed = true;
     channel?.removeEventListener("message", onChannelMessage);
     channel?.close();
+    window.removeEventListener("storage", onStorage);
+    unlisteners.forEach((unlisten) => unlisten());
+  };
+};
+
+/**
+ * Subscribes the projector to background changes sent by the studio. Storage
+ * events cover the browser preview, and the native event covers Tauri.
+ */
+export const subscribeToProjectorBackground = (
+  onBackground: (background: ProjectorBackground) => void,
+): (() => void) => {
+  const unlisteners: UnlistenFn[] = [];
+  let disposed = false;
+
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== PROJECTOR_BACKGROUND_STORAGE_KEY || !event.newValue) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(event.newValue) as unknown;
+      if (isBackground(parsed)) onBackground(parsed);
+    } catch {
+      // Ignore malformed storage payloads.
+    }
+  };
+
+  window.addEventListener("storage", onStorage);
+
+  if (isTauri()) {
+    void listen<ProjectorBackground>(PROJECTOR_BACKGROUND_EVENT, (event) => {
+      if (isBackground(event.payload)) onBackground(event.payload);
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else unlisteners.push(unlisten);
+    });
+  }
+
+  return () => {
+    disposed = true;
     window.removeEventListener("storage", onStorage);
     unlisteners.forEach((unlisten) => unlisten());
   };

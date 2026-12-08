@@ -13,6 +13,8 @@ import { SlidesListPanel } from "@/components/panels/slides-list-panel";
 import { SlideEditorPanel } from "@/components/panels/slide-editor-panel";
 import { SongsListPanel } from "@/components/panels/songs-list-panel";
 import { SongEditorPanel } from "@/components/panels/song-editor-panel";
+import { TimerPanel } from "@/components/panels/timer-panel";
+import { BackgroundsPanel } from "@/components/panels/backgrounds-panel";
 import { VersionManager } from "@/components/version-manager";
 import {
   SEED_TRANSLATION,
@@ -36,6 +38,7 @@ import {
 } from "@/data/media";
 
 import { useBible } from "@/hooks/use-bible";
+import { useCountdown } from "@/hooks/useCountdown";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useSlides } from "@/hooks/useSlides";
 import { useSongs } from "@/hooks/useSongs";
@@ -48,9 +51,14 @@ import {
 import {
   blackProjector,
   clearProjector,
+  DEFAULT_BACKGROUND,
   listenForProjectorReady,
   presentOnProjector,
+  readProjectorBackground,
   readProjectorState,
+  setProjectorBackground,
+  updateProjectorContent,
+  type ProjectorBackground,
   type ProjectorPayload,
 } from "@/lib/projector";
 
@@ -74,7 +82,12 @@ const LOADING_VERSE: Verse = {
 
 const initialTab = (): StudioTab => {
   const tab = new URLSearchParams(window.location.search).get("tab");
-  return tab === "Slides" || tab === "Songs" ? tab : "Scriptures";
+  return tab === "Slides" ||
+    tab === "Songs" ||
+    tab === "Timer" ||
+    tab === "Backgrounds"
+    ? tab
+    : "Scriptures";
 };
 
 function App() {
@@ -104,7 +117,9 @@ function App() {
   const [activePayload, setActivePayload] = useState<ProjectorPayload | null>(
     () => {
       const state = readProjectorState();
-      return state?.kind === "content" ? state.payload : null;
+      if (state?.kind !== "content") return null;
+      // Do not restore a stale timer from a previous session.
+      return state.payload.type === "TIMER" ? null : state.payload;
     },
   );
   const [activeSlideId, setActiveSlideId] = useState<number | null>(null);
@@ -122,6 +137,32 @@ function App() {
   const [selectedSongId, setSelectedSongId] = useState<number | null>(null);
   const [songDraft, setSongDraft] = useState<SongDraft | null>(null);
   const [songSearch, setSongSearch] = useState("");
+
+  const countdown = useCountdown(5 * 60);
+  const [background, setBackground] = useState<ProjectorBackground>(
+    () => readProjectorBackground() ?? DEFAULT_BACKGROUND,
+  );
+  const backgroundInitializedRef = useRef(false);
+
+  const timerPayload = useMemo<
+    Extract<ProjectorPayload, { type: "TIMER" }>
+  >(
+    () => ({
+      type: "TIMER",
+      durationSeconds: countdown.durationSeconds,
+      remainingSeconds: countdown.remainingSeconds,
+      running: countdown.running,
+      endsAt: countdown.endsAt ?? undefined,
+      chime: countdown.chimeEnabled,
+    }),
+    [
+      countdown.durationSeconds,
+      countdown.remainingSeconds,
+      countdown.running,
+      countdown.endsAt,
+      countdown.chimeEnabled,
+    ],
+  );
 
   const slideTitleInputRef = useRef<HTMLInputElement>(null);
   const songTitleInputRef = useRef<HTMLInputElement>(null);
@@ -247,8 +288,9 @@ function App() {
           setSearchStatus(`Direct match · ${result.reference}`);
         }
 
-        // Type-to-live: only an explicit, existing verse is broadcast. A
-        // chapter-only or semantic result still requires an operator action.
+        // Type-to-live: direct references are broadcast. Chapter-only
+        // references resolve to verse 1, so they go live too; semantic
+        // matches still wait for the operator.
         if (
           autoPresent &&
           result.kind === "direct" &&
@@ -525,6 +567,31 @@ function App() {
     [],
   );
 
+  // Background changes appear in the live previews immediately and reach the
+  // projector after the operator pauses (avoids a flash per colour tick).
+  useEffect(() => {
+    if (!backgroundInitializedRef.current) {
+      backgroundInitializedRef.current = true;
+      return;
+    }
+
+    const handle = window.setTimeout(() => {
+      void setProjectorBackground(background);
+    }, 200);
+
+    return () => window.clearTimeout(handle);
+  }, [background]);
+
+  // Operator actions (start / pause / reset) bump the countdown revision. The
+  // projector counts down locally from `endsAt`, so no per-second events.
+  useEffect(() => {
+    if (activePayload?.type !== "TIMER") return;
+    setActivePayload(timerPayload);
+    void updateProjectorContent(timerPayload);
+    // The revision is the explicit sync trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [countdown.revision]);
+
   const filteredVerses = useMemo(
     () => searchResults ?? chapterVerses,
     [chapterVerses, searchResults],
@@ -626,6 +693,27 @@ function App() {
   // The debounced search effect runs before this function is declared, so it
   // reaches the latest presenter through a ref.
   presentVerseRef.current = presentVerse;
+
+  // Timer ------------------------------------------------------------------
+  const presentTimer = () => {
+    const payload = timerPayload;
+    void presentOnProjector(payload);
+    setActivePayload(payload);
+    setActiveVerse(null);
+    setActiveSlideId(null);
+    setActiveSongId(null);
+    setLive(true);
+    setBlackout(false);
+  };
+
+  const handleTimerDuration = (minutes: number, seconds: number) => {
+    countdown.setDuration(minutes * 60 + seconds);
+  };
+
+  // Backgrounds -------------------------------------------------------------
+  const applyBackground = () => {
+    void setProjectorBackground(background);
+  };
 
   // Slides ----------------------------------------------------------------
   const flushSlideSave = () => {
@@ -1113,6 +1201,8 @@ function App() {
       return;
     }
 
+    if (activeTab === "Timer" || activeTab === "Backgrounds") return;
+
     if (navigationVerses.length === 0) return;
 
     const currentIndex = navigationVerses.findIndex(
@@ -1146,6 +1236,8 @@ function App() {
       setSongDraft(first ? draftFromSong(first) : null);
       return;
     }
+
+    if (tab === "Timer" || tab === "Backgrounds") return;
 
     const first = navigationVerses[0];
     if (first) setSelectedVerse(first);
@@ -1217,6 +1309,11 @@ function App() {
       presentSong();
       return;
     }
+    if (activeTab === "Timer") {
+      presentTimer();
+      return;
+    }
+    if (activeTab === "Backgrounds") return;
 
     if (queue.length > 0) {
       presentVerse(queue[0]);
@@ -1258,6 +1355,7 @@ function App() {
         songsSearchInputRef.current?.select();
         return;
       }
+      if (activeTab === "Timer" || activeTab === "Backgrounds") return;
       searchInputRef.current?.focus();
       searchInputRef.current?.select();
     },
@@ -1320,6 +1418,7 @@ function App() {
               translation={translation}
               live={live}
               blackout={blackout}
+              background={background}
               onSelectHistory={selectHistory}
             />
 
@@ -1330,6 +1429,7 @@ function App() {
               translation={translation}
               live={live}
               blackout={blackout}
+              background={background}
               onPresentQueue={presentVerse}
               onRemoveQueue={removeFromQueue}
               onClearQueue={clearQueue}
@@ -1415,9 +1515,34 @@ function App() {
               translation={translation}
               live={live}
               blackout={blackout}
+              background={background}
               onSelectHistory={selectHistory}
             />
           </div>
+        ) : activeTab === "Timer" ? (
+          <TimerPanel
+            className="flex-1"
+            durationSeconds={countdown.durationSeconds}
+            remainingSeconds={countdown.remainingSeconds}
+            running={countdown.running}
+            finished={countdown.finished}
+            chimeEnabled={countdown.chimeEnabled}
+            isLive={activePayload?.type === "TIMER"}
+            onDurationChange={handleTimerDuration}
+            onToggle={countdown.toggle}
+            onReset={countdown.reset}
+            onPresent={presentTimer}
+            onToggleChime={() =>
+              countdown.setChimeEnabled(!countdown.chimeEnabled)
+            }
+          />
+        ) : activeTab === "Backgrounds" ? (
+          <BackgroundsPanel
+            className="flex-1"
+            background={background}
+            onChange={setBackground}
+            onApply={applyBackground}
+          />
         ) : (
           <div className="media-grid">
             <SongsListPanel
@@ -1457,6 +1582,7 @@ function App() {
               translation={translation}
               live={live}
               blackout={blackout}
+              background={background}
               onSelectHistory={selectHistory}
             />
           </div>
