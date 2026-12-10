@@ -6,24 +6,20 @@ send microphone commands.  Messages are newline-free JSON objects.
 
 Outbound message types
 ----------------------
-``TRANSCRIPT_LIVE``    partial text (gray preview)
-``TRANSCRIPT_SETTLED`` finalized text (white transcript)
+``TRANSCRIPT_LIVE``    cumulative partial text (gray preview, replaced in place)
+``TRANSCRIPT_SETTLED`` settled turn text (white transcript, appended)
 ``DETECTION``          parsed scripture reference with confidence
-``AI_STATE``           microphone listening state
-``RECORDING_STARTED``  the microphone is writing a WAV file
-``AUDIO_SAVED``        the WAV file is closed and ready to transcribe
-``RECORDING_ERROR``    the recording could not start
-``TRANSCRIPTION_STARTED`` offline WAV transcription began
-``TRANSCRIPTION_DONE``    offline WAV transcription finished
-``TRANSCRIPTION_ERROR``   offline WAV transcription failed
+``AI_STATE``           microphone streaming state
+``RECORDING_STARTED``  the Muse realtime stream is active
+``ASR_STATUS``         transient operator status (reconnecting, session rotated)
+``ASR_ERROR``          the live stream stopped with a user-facing error
 
 Inbound commands
 ----------------
-``{"command": "START_LISTENING"}``
-``{"command": "STOP_LISTENING"}``
-``{"command": "START_RECORDING"}``
-``{"command": "STOP_RECORDING"}``
-``{"command": "TRANSCRIBE_AUDIO"}``
+``{"command": "START_RECORDING"}``  (START_LISTENING is an alias)
+``{"command": "STOP_RECORDING"}``   (STOP_LISTENING is an alias)
+``{"command": "SET_ASR_KEY", "apiKey": "..."}``
+``{"command": "SIMULATE_TRANSCRIPT", "text": "..."}``
 """
 
 from __future__ import annotations

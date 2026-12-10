@@ -698,7 +698,7 @@ Septuagint, Tanakh-only, or New-Testament-only).
   shows a dashed blue drop target while the verse is held over it.
 - Dropping a verse that is already queued is a no-op.
 
-## Phase 21 — Record / Transcribe
+## Phase 21 — Record / Transcribe (superseded by Phase 30)
 
 - The single Audio Capture button is now two horizontal controls:
   - **Record / Stop**: green while idle, red while recording, and
@@ -793,11 +793,29 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - Both macOS engines are packaged under `Contents/Resources/binaries/`; the
   matching slice is selected at runtime from `target_arch`. This avoids
   lipo-ing PyInstaller one-file executables, which cannot be merged safely.
-- The large Bible database and ASR models are not committed. The workflow
-  downloads them from the `runtime-assets` GitHub release before building.
+- The large Bible database is not committed. The workflow downloads the
+  `runtime-assets` GitHub release before building.
 - On first launch, the app migrates slides, songs, media, and the warm Bible
   database from the old development identifier
   `com.daminathan.zoe-studio-lite` into `com.zoestudio.lite`.
+
+## Phase 30 — Muse realtime streaming
+
+- **Record** opens `wss://api.meta.ai/v1/asr/realtime` and streams 16 kHz mono
+  PCM while the operator speaks; **Stop** sends `endStream` and releases the
+  microphone.
+- Muse partials are cumulative: the gray interim line is replaced in place, and
+  each `speechComplete` turn is appended as white settled text.
+- The handshake biases all 66 Bible book names. The engine rotates the session
+  near Muse's 60 minute cap and reconnects automatically after a close; the
+  transcript panel shows a **RECONNECTING** badge and status while it does.
+- Settled text runs through the local deterministic parser / phonetic
+  normalizer and the offline SQLite Bible. Only the speech-to-text hop leaves
+  the machine.
+- Add the key under **Settings → Muse API key**. It is stored in
+  `localStorage` on this computer.
+- This replaces Phase 21's WAV Record/Transcribe workflow; the Audio Capture
+  and Sermon Notes panels have been removed.
 
 ## Install
 

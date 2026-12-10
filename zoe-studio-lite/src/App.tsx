@@ -3,8 +3,8 @@ import { isTauri } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { TopNav, type StudioTab } from "@/components/top-nav";
-import { AudioCapturePanel } from "@/components/panels/audio-capture-panel";
-import { SermonNotesPanel } from "@/components/panels/sermon-notes-panel";
+import { LiveTranscriptPanel } from "@/components/panels/live-transcript-panel";
+import { RecentDetectionsPanel } from "@/components/panels/recent-detections-panel";
 import { LiveDisplayPanel } from "@/components/panels/live-display-panel";
 import { MainOutputPanel } from "@/components/panels/main-output-panel";
 import { ScriptureBrowserPanel } from "@/components/panels/scripture-browser-panel";
@@ -111,6 +111,7 @@ function App() {
     source,
     loadChapterForTranslation,
     smartSearch,
+    findVerse,
   } = useBible("Genesis", 1, selectedTranslationId);
 
   const [activeVerse, setActiveVerse] = useState<Verse | null>(null);
@@ -128,7 +129,13 @@ function App() {
   const [history, setHistory] = useState<Verse[]>([]);
   const [queue, setQueue] = useState<Verse[]>([]);
   const [detections, setDetections] = useState<Detection[]>([]);
-  const [sermonNotes, setSermonNotes] = useState("");
+  const [museApiKey, setMuseApiKey] = useState(() => {
+    try {
+      return localStorage.getItem("zoe:muse-api-key") ?? "";
+    } catch {
+      return "";
+    }
+  });
 
   const slidesLibrary = useSlides();
   const songsLibrary = useSongs();
@@ -371,9 +378,12 @@ function App() {
       confidence,
       detectedAt: "now",
       source:
-        source === "paraphrase" || source === "streaming"
+        source === "paraphrase" ||
+        source === "streaming" ||
+        source === "qwen" ||
+        source === "muse"
           ? source
-          : "sensevoice",
+          : "muse",
       kind: kind || "direct",
       matchedText,
       reference: formatReference(verse),
@@ -428,8 +438,8 @@ function App() {
       book,
       chapter,
       verse,
-      text: hasText ? text : "Verse not found in this translation",
-      loading: false,
+      text: hasText ? text : "Looking up the local verse…",
+      loading: !hasText,
     };
 
     registerDetection(
@@ -437,9 +447,41 @@ function App() {
       rawConfidence,
       message.source,
       message.kind,
-      message.matched_text,
-      false,
+      message.transcript || message.matched_text,
+      !hasText,
     );
+
+    if (!hasText) {
+      void findVerse(book, chapter, verse)
+        .then((found) => {
+          setDetections((current) =>
+            current.map((item) =>
+              item.id === detectionId
+                ? {
+                    ...item,
+                    text:
+                      found?.text ??
+                      "Verse not found in this translation",
+                    loading: false,
+                  }
+                : item,
+            ),
+          );
+        })
+        .catch(() => {
+          setDetections((current) =>
+            current.map((item) =>
+              item.id === detectionId
+                ? {
+                    ...item,
+                    text: "Could not read the local Bible database.",
+                    loading: false,
+                  }
+                : item,
+            ),
+          );
+        });
+    }
   };
 
   const handleDetectionCorrection = (
@@ -482,21 +524,18 @@ function App() {
   };
 
   const {
-    recording,
-    recordingStarting,
     connected: engineConnected,
-    hasRecording,
-    isTranscribing,
-    transcriptionError,
+    recording,
+    chunks,
+    asrError,
+    asrStatus,
     sendCommand,
+    clearTranscript,
   } = useZoeSocket({
     onDetection: handleDetection,
     onDetectionCorrection: handleDetectionCorrection,
-    onSessionSummary: (message) => {
-      const text = typeof message.text === "string" ? message.text.trim() : "";
-      if (text) setSermonNotes(text);
-    },
     translationId: selectedTranslationId,
+    apiKey: museApiKey,
   });
 
   // The native shell keeps the splash window on top until React confirms that
@@ -526,12 +565,23 @@ function App() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  const handleToggleRecording = () => {
-    sendCommand(recording ? "STOP_RECORDING" : "START_RECORDING");
+  const handleMuseKeyChange = (key: string) => {
+    setMuseApiKey(key);
+    try {
+      localStorage.setItem("zoe:muse-api-key", key);
+      localStorage.removeItem("zoe:qwen-api-key");
+    } catch {
+      // Ignore storage failures; the key still works for this session.
+    }
   };
 
-  const handleTranscribe = () => {
-    sendCommand("TRANSCRIBE_AUDIO");
+  const handleToggleRecording = () => {
+    if (recording) {
+      sendCommand("STOP_RECORDING");
+      return;
+    }
+    if (!museApiKey.trim()) return;
+    sendCommand("START_RECORDING");
   };
 
   // The projector may mount or wake up after Present was pressed. Keep the
@@ -1374,6 +1424,8 @@ function App() {
         onToggleBlackout={handleToggleBlackout}
         onClear={clearOutput}
         installedTranslationCount={versions.installed.length}
+        museApiKey={museApiKey}
+        onMuseApiKeyChange={handleMuseKeyChange}
         versionsPanel={
           <VersionManager
             installed={versions.installed}
@@ -1393,22 +1445,25 @@ function App() {
       <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
         {activeTab === "Scriptures" ? (
           <div className="studio-grid">
-            <AudioCapturePanel
+            <LiveTranscriptPanel
               className="pane-transcript"
+              chunks={chunks}
+              detections={detections}
               recording={recording}
-              recordingStarting={recordingStarting}
-              transcribing={isTranscribing}
-              hasRecording={hasRecording}
               connected={engineConnected}
-              transcriptionError={transcriptionError}
+              hasApiKey={Boolean(museApiKey.trim())}
+              error={asrError}
+              status={asrStatus}
               onToggleRecording={handleToggleRecording}
-              onTranscribe={handleTranscribe}
+              onClear={clearTranscript}
             />
 
-            <SermonNotesPanel
+            <RecentDetectionsPanel
               className="pane-detections"
-              text={sermonNotes}
-              onClear={() => setSermonNotes("")}
+              detections={detections}
+              onClear={() => setDetections([])}
+              onAddToQueue={addToQueue}
+              onPresent={presentVerse}
             />
 
             <LiveDisplayPanel

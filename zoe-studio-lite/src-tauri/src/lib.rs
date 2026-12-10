@@ -1550,35 +1550,6 @@ async fn list_installed_translations(
         .collect())
 }
 
-/// Resolve the SenseVoice model root.  In development Tauri copies bundled
-/// resources next to the dev executable; source-tree resources are the
-/// fallback so `npm run tauri dev` works even before a resource copy.
-fn resolve_ai_models(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let candidates = [
-        app.path()
-            .resolve("resources/models", BaseDirectory::Resource)
-            .ok(),
-        Some(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("resources")
-                .join("models"),
-        ),
-    ];
-
-    for candidate in candidates.into_iter().flatten() {
-        if candidate
-            .join("sensevoice")
-            .join("model.int8.onnx")
-            .is_file()
-            && candidate.join("vad").join("silero_vad.onnx").is_file()
-        {
-            return Ok(candidate);
-        }
-    }
-
-    Err("Could not locate the bundled SenseVoice models".to_string())
-}
-
 /// Resolve the architecture-specific Python engine.  On a universal macOS
 /// build both engines are bundled as resources; each slice of the universal
 /// binary picks the matching one at runtime.
@@ -1607,7 +1578,6 @@ fn resolve_ai_engine(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// immediately and only touches the microphone after a START_LISTENING
 /// command, so app startup stays fast.
 fn start_ai_engine(app: &tauri::AppHandle) -> Result<CommandChild, String> {
-    let models = resolve_ai_models(app)?;
     // The paraphrase matcher reads the same database the studio uses. If the
     // copy is unavailable, still start the engine; paraphrase search will be
     // disabled but explicit reference detection keeps working.
@@ -1619,7 +1589,6 @@ fn start_ai_engine(app: &tauri::AppHandle) -> Result<CommandChild, String> {
         .shell()
         .command(engine)
         .args(["--headless", "--quiet"])
-        .env("ZOE_SENSEVOICE_MODEL_DIR", &models)
         .env("ZOE_HTTP_DISABLED", "1")
         .env("ZOE_WS_PORT", AI_WS_PORT);
 

@@ -14,6 +14,8 @@ export type Verse = {
 };
 
 export type DetectionSource =
+  | "muse"
+  | "qwen"
   | "sensevoice"
   | "paraphrase"
   | "streaming";

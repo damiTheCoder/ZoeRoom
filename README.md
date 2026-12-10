@@ -2,18 +2,18 @@
 
 Live scripture detection and projection for church services.
 
-Zoe Room listens to the service through the microphone, transcribes it locally
-with SenseVoice, detects scripture references in real time, and lets the
-operator push a verse to the congregation display. Reference detection and
-manual search are 100% local: a deterministic parser, phonetic normalization,
-smart search, SQLite FTS5 phrase search, and an optional Type-to-Live mode for
-compressed references. No API key or network request is used.
+Zoe Room streams the service microphone to **Meta Muse Voice Transcribe** over a
+realtime WebSocket, detects scripture references from the live transcript, and
+lets the operator push a verse to the congregation display. Reference detection,
+verse lookup and manual search stay local: a deterministic parser, phonetic
+normalization, smart search and SQLite FTS5 operate against the offline Bible
+database. Only the speech-to-text hop uses the cloud and needs a Muse API key.
 
 ## Repository layout
 
 ```text
 zoe-studio-lite/   React + Tauri desktop app (SQLite Bible, projector, UI)
-zoe-engine/        Python perception engine (SenseVoice, streaming Zipformer, VAD, parser)
+zoe-engine/        Python perception engine (Muse Voice Transcribe, parser, detection)
 ```
 
 - `zoe-studio-lite/README.md` — app features, phases, build and verification.
@@ -47,9 +47,7 @@ committed:
 | Asset | Location | How to obtain it |
 | --- | --- | --- |
 | Bible database (~288 MB) | `zoe-studio-lite/src-tauri/resources/bible.db` | `npm run bible:build` |
-| SenseVoice + Silero VAD models (~229 MB) | `zoe-studio-lite/src-tauri/resources/models/` | Download from the sherpa-onnx releases, as described in `zoe-engine/README.md` |
-| Streaming Zipformer (~68 MB) | `zoe-studio-lite/src-tauri/resources/models/streaming-zipformer/` | Download `sherpa-onnx-streaming-zipformer-en-2023-06-26` from the sherpa-onnx releases, then copy `zoe-engine/hotwords.txt` and `zoe-engine/bpe.vocab` beside `tokens.txt` |
-| Packaged sidecar (~53 MB) | `zoe-studio-lite/src-tauri/binaries/` | Build with PyInstaller (above) |
+| Packaged sidecar (~31 MB) | `zoe-studio-lite/src-tauri/binaries/` | Build with PyInstaller (above) |
 
 ## Verification
 
@@ -60,16 +58,14 @@ cd zoe-engine
   test_detection_events.py \
   test_phonetic_parser.py \
   test_local_retrieval.py \
-  test_audio_diagnostics.py \
   test_paraphrase_matcher.py \
   test_partial_reference.py \
-  test_streaming_recognizer.py \
-  test_streaming.py
+  test_muse_stream.py
 ```
 
 ```bash
 cd zoe-studio-lite
 npm run build
 npm run bible:audit
-cd src-tauri && cargo check
+cd src-tauri && cargo test --lib --no-default-features
 ```

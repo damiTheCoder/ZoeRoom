@@ -1,50 +1,114 @@
 # Zoe Engine
 
-Zoe Engine is the **local speech perception layer** for Zoe Studio. It captures
-microphone audio, segments speech with **Silero VAD**, transcribes it with
-**SenseVoiceSmall via sherpa-onnx**, parses scripture references with
-**deterministic rules only**, and sends the results to Zoe Studio over HTTP.
+> **Phase 30 update — Muse realtime streaming.** The engine streams 16 kHz mono
+> PCM to `wss://api.meta.ai/v1/asr/realtime` while Record is engaged, so partial
+> transcript text appears while the operator is still speaking. Muse's
+> cumulative partials replace the interim line; each `speechComplete` turn is
+> settled and parsed locally. The handshake biases the model with every Bible
+> book name, and the engine rotates the session just before Muse's 60 minute
+> limit and reconnects automatically after any unexpected close. Set the Muse API
+> key in Zoe Studio Settings (or provide `META_MODEL_API_KEY` /
+> `MODEL_API_KEY`). Scripture parsing, detection and verse text remain local.
+> The older SenseVoice/Zipformer offline pipeline has been removed; its model
+> files are no longer required or bundled.
+
+Zoe Engine is the **local speech perception layer** for Zoe Studio. While the
+operator records, it streams microphone audio to **Meta Muse Voice Transcribe**
+over a realtime WebSocket, parses settled speech turns with **deterministic rules
+only**, and sends the results to Zoe Studio over the local WebSocket bridge.
 
 The Python engine is compiled with **PyInstaller** into a standalone
-`zoe-engine-bin` sidecar. End users do **not** need Python, a terminal, or a
-cloud service.
+`zoe-engine-bin` sidecar. End users do **not** need Python or a terminal, and
+the only cloud dependency is the Muse speech-to-text hop.
 
 ```
-microphone ──80 ms chunks──▶ Silero VAD ──speech segments──▶ SenseVoiceSmall
-                                  │                              │
-                                  └── partial VAD segment ───────┤
-                                                                 ▼
-                                              deterministic scripture parser
-                                                                 │
-                       HTTP /transcript-update  +  /detection-event  +  /queue-verse
-                                                                 │
-                                                                 ▼
-                                              Java presentation backend + React UI
+microphone ──16 kHz PCM16──▶ Muse realtime WebSocket ──partials/turns──▶ engine
+                                                                          │
+                                                                          ▼
+                                                         deterministic scripture parser
+                                                                          │
+                                                        local SQLite verse lookup
+                                                                          │
+                                                                          ▼
+                                              TRANSCRIPT_LIVE / TRANSCRIPT_SETTLED
+                                                       / DETECTION (bridge)
+                                                                          │
+                                                                          ▼
+                                                                React studio UI
 ```
 
 ## Current scope
 
 - English scripture references (the parser is English-first).
-- SenseVoiceSmall ONNX (`model.int8.onnx`) with the FSMN/Silero VAD ONNX model.
-- VAD commits are authoritative: only finalized segments are parsed, queued and
-  used for detection telemetry.
-- In-progress VAD segments are decoded periodically for the gray live transcript
-  preview (`TRANSCRIPT_LIVE`).
+- Meta Muse Voice Transcribe realtime streaming through `muse_asr.py`.
+- Cumulative Muse partials drive the gray live transcript (`TRANSCRIPT_LIVE`);
+  each settled `speechComplete` turn drives parsing, queuing and telemetry.
 - Chapter-only references (`Psalm 23`) are shown as **Paraphrase Match** but are
   not auto-queued.
 - Comma lists (`John 3:16,17`) are rejected because multi-reference selection is
   not implemented.
-- The engine starts idle. The Java/React UI sends `START_LISTENING` /
-  `STOP_LISTENING` over stdin.
+- The engine starts idle. The studio sends `START_RECORDING` /
+  `STOP_RECORDING` over the WebSocket bridge (`START_LISTENING` /
+  `STOP_LISTENING` remain aliases).
 - The engine binary never needs Python at runtime; Python is only needed to
   build the binary.
+
+## Muse Voice Transcribe (realtime)
+
+The engine opens `wss://api.meta.ai/v1/asr/realtime` on `START_RECORDING` and
+streams raw signed 16-bit little-endian mono PCM at 16 kHz (32,000 bytes per
+second) as binary frames in real time.
+
+The first JSON text frame is the handshake; the `Authorization` header is not
+read by this endpoint:
+
+```json
+{
+  "authorization": { "accessToken": "Bearer <API_KEY>" },
+  "audioEncoding": "PCM_16KHZ",
+  "model": "muse-voice-transcribe-1.0",
+  "mode": "ENDPOINTING",
+  "partialMode": "CUMULATIVE",
+  "keywords": ["Genesis", "Exodus", "..."],
+  "languageBias": ["English"]
+}
+```
+
+`keywords` carries all 66 Bible book names (plus bare names such as
+`Corinthians` and `Thessalonians`) to bias recognition toward scripture.
+
+`transcript` events are cumulative: each one replaces the gray interim line in
+the studio. `speechComplete` settles a turn; that text runs through the
+deterministic parser / phonetic normalizer, and matching references become
+`DETECTION` messages whose verse text comes from the local SQLite Bible.
+
+`STOP_RECORDING` sends `{"type": "endStream"}`, drains the final turn, and waits
+for the server to close with `1000`. Muse caps a session at 60 minutes; the
+engine rotates proactively at about 55 minutes (at a turn boundary) and after a
+`1011` "Max session duration reached" close, reconnecting without dropping the
+microphone. Other `1011`/`1006` closes retry with backoff (`1008` and `1013`
+surface a clear operator message).
+
+Configuration:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `META_MODEL_API_KEY` / `MODEL_API_KEY` | empty | Fallback key when the UI has not sent one. |
+| `ZOE_MUSE_WS_URL` | `wss://api.meta.ai/v1/asr/realtime` | Endpoint override. |
+| `ZOE_MUSE_MODEL` | `muse-voice-transcribe-1.0` | Model id. |
+| `ZOE_MUSE_MODE` | `ENDPOINTING` | `ENDPOINTING`, `PUSH_TO_TALK` or `DIARIZATION`. |
+| `ZOE_MUSE_LANGUAGE` | `English` | Language bias; set empty to let Muse detect it. |
+| `ZOE_MUSE_SESSION_SECONDS` | `3300` | Proactive rotation threshold (60 minute cap minus margin). |
+
+The studio sends `SET_ASR_KEY` over the local WebSocket when the key changes;
+recording refuses to start without a key.
 
 ## Requirements (development/build)
 
 - Python **3.12**
 - The `zoe-engine/.venv` virtualenv
 - A microphone and macOS microphone permission for live testing
-- Node/Rust stack from `zoe-ui` for the Tauri app
+- Node/Rust stack from `zoe-studio-lite` for the Tauri app
 
 ## Install
 
@@ -56,88 +120,15 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-The runtime uses:
-
-- `sherpa-onnx`
-- `numpy`
-- `sounddevice`
-- `requests`
-- `websockets` (reserved for future direct streaming)
-- `soundfile` (WAV test harness only)
-- `pyinstaller` (build only)
-- `pytest` (tests only)
+The runtime uses `websockets` (Muse realtime client and the local studio
+control bridge), `sounddevice` (16 kHz PCM capture) and `requests` (local studio
+HTTP endpoints). `pyinstaller` builds the sidecar; `pytest` runs the tests.
 
 ## Models
 
-The engine expects:
-
-```
-zoe-engine/models/
-├── sensevoice/
-│   ├── model.int8.onnx   # ~228 MB
-│   ├── tokens.txt
-│   └── LICENSE
-├── streaming-zipformer/
-│   ├── encoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx  # ~67 MB
-│   ├── decoder-epoch-99-avg-1-chunk-16-left-128.int8.onnx
-│   ├── joiner-epoch-99-avg-1-chunk-16-left-128.int8.onnx
-│   ├── tokens.txt
-│   ├── hotwords.txt       # Bible book names + spoken variants
-│   └── bpe.vocab          # SentencePiece vocabulary derived from bpe.model
-└── vad/
-    └── silero_vad.onnx   # ~629 KB
-```
-
-Download the streaming Zipformer with:
-
-```bash
-curl -L -o streaming.tar.bz2 \
-  https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
-tar -xjf streaming.tar.bz2
-mkdir -p models/streaming-zipformer
-cp sherpa-onnx-streaming-zipformer-en-2023-06-26/*.int8.onnx \
-   sherpa-onnx-streaming-zipformer-en-2023-06-26/tokens.txt \
-   models/streaming-zipformer/
-```
-
-The Bible hotword list lives at `zoe-engine/hotwords.txt` and is copied next to
-`tokens.txt`. It must use the same **uppercase** word casing as the streaming
-model's BPE tokens, and numbered books are written as spoken ordinals
-(`FIRST CORINTHIANS`, not `1 CORINTHIANS`). Generate the matching text
-vocabulary from the archive's `bpe.model`:
-
-```bash
-.venv/bin/python - <<'PY'
-import sentencepiece as spm
-sp = spm.SentencePieceProcessor(model_file="bpe.model")
-with open("bpe.vocab", "w", encoding="utf-8") as f:
-    for i in range(sp.get_piece_size()):
-        f.write(f"{sp.id_to_piece(i)} {sp.get_score(i)}\n")
-PY
-cp hotwords.txt bpe.vocab models/streaming-zipformer/
-```
-
-If the directory is missing, the engine logs a warning and falls back to the
-Phase 9 SenseVoice partial path. Set `USE_STREAMING_PARTIALS=false` to disable
-the streaming model deliberately, or `ZOE_STREAMING_HOTWORDS=false` to keep the
-streaming model but skip hotword biasing.
-
-Download them with:
-
-```bash
-cd zoe-ui
-npm run prepare:sensevoice
-```
-
-The preparation script downloads the official sherpa-onnx SenseVoice archive and
-Silero VAD model when they are missing, extracts only the int8 model/tokens, and
-copies the result into the Tauri resource tree.
-
-Official assets:
-
-- `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2`
-  from `github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models`
-- `silero_vad.onnx` from the same release
+None. Speech-to-text runs in Meta Muse Voice Transcribe, so the engine no
+longer bundles SenseVoice/Zipformer ONNX models or VAD files. The bundled SQLite
+Bible is the only runtime data asset.
 
 ## Run
 
@@ -147,94 +138,37 @@ Official assets:
 python main.py --headless
 ```
 
-The process prints `ZOE_EVENT: READY` and then waits for stdin commands:
-
-```text
-START_LISTENING
-STOP_LISTENING
-PING
-```
+The process prints `ZOE_EVENT: READY` and then waits for `START_RECORDING` /
+`STOP_RECORDING` / `PING` on stdin, or the same commands over the WebSocket
+bridge (`ZOE_WS_PORT`, default `17893`). The studio also sends `SET_ASR_KEY`,
+`SET_BIBLE_CONFIG` and `SIMULATE_TRANSCRIPT`.
 
 ### Microphone
 
 ```bash
-python main.py --duration 20
+python main.py --headless --verbose   # debug logging
+python main.py --list-devices         # list audio devices
 ```
 
-### WAV verification
-
-```bash
-python main.py --wav /path/to/16k-mono.wav
-```
-
-The WAV must be 16 kHz mono PCM16. The `--wav` path exercises the exact VAD,
-SenseVoice, parser, detection and queue pipeline used by the microphone.
-
-### ASR diagnostics
-
-```bash
-ZOE_DEBUG_ASR=1 python main.py --duration 20
-# or
-python main.py --debug-asr --duration 20
-```
-
-Each feed prints the chunk size, VAD state, partial text, and finalized
-`update.text` / `update.words` / `update.guess`. The engine also always prints:
-
-```text
-[AUDIO] Max amplitude: 0.081234
-[ASR] Raw text: 'John chapter 3 verse 16.'
-```
-
-`Max amplitude` is computed once per second. `0.0` means the microphone is
-blocked or silent; a positive value proves audio is reaching the engine. If the
-amplitude is positive but no English text appears, check the macOS input volume
-and make sure the microphone is not muted in System Settings.
-
-For this English-first scripture app the SenseVoice language is pinned to
-`en` (`ZOE_ASR_LANGUAGE`); auto-detection can otherwise emit CJK fragments on
-short noisy segments. If no updates appear, check the microphone device,
-16 kHz mono float32 input, and macOS permission before changing the model.
+Without `--headless` the engine explains that local ASR has been removed.
+`--device N` selects a specific input device. Recording only starts after the
+studio (or a manual WebSocket/stdio command) sends `START_RECORDING`.
 
 ## Configuration (`config.py`)
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `ZOE_BASE_URL` | `http://127.0.0.1:17890` | Zoe Studio base URL |
+| `ZOE_BASE_URL` | `http://127.0.0.1:17890` | Legacy Zoe Studio base URL |
 | `ZOE_QUEUE_ENDPOINT` | `<base>/queue-verse` | Queue a resolved reference |
 | `ZOE_TRIGGER_ENDPOINT` | `<base>/trigger-display` | Push the queued reference live |
 | `ZOE_DETECTION_ENDPOINT` | `<base>/detection-event` | Report every detection candidate |
-| `ZOE_TRANSCRIPT_ENDPOINT` | `<base>/transcript-update` | Stream live ASR preview text |
-| `ZOE_SENSEVOICE_MODEL_DIR` | bundled models | Override the model directory |
-| `ZOE_ASR_LANGUAGE` | `en` | SenseVoice language (`en`, `zh`, `yue`, `ja`, `ko`, `auto`) |
-| `ZOE_ASR_THREADS` | `4` | sherpa-onnx compute threads |
-| `USE_STREAMING_PARTIALS` | `true` | Enable the streaming Zipformer direct-reference path |
-| `ZOE_STREAMING_MODEL_DIR` | `models/streaming-zipformer` | Streaming transducer directory |
-| `ZOE_STREAMING_THREADS` | `2` | Streaming transducer compute threads |
-| `ZOE_STREAMING_HOTWORDS` | `true` | Enable Bible hotword biasing on the streaming model |
-| `ZOE_HOTWORDS_SCORE` | `1.8` | Hotword boost; lower to `1.2` if references are inserted unprompted |
-| `ZOE_HOTWORDS_FILE` | `hotwords.txt` in the streaming model dir | Override the hotword file |
-| `ZOE_STREAMING_BPE_VOCAB` | `bpe.vocab` in the streaming model dir | Override the BPE vocabulary |
-| `ZOE_PARTIAL_INTERVAL` | `0.35` | Seconds between partial VAD decodes |
-| `ZOE_PARTIAL_WINDOW` | `2.5` | Maximum seconds of audio per partial decode |
-| `ZOE_RMS_THRESHOLD` | `0.010` | Minimum segment RMS sent to SenseVoice (noise gate) |
-| `ZOE_VAD_THRESHOLD` | `0.5` | Silero VAD speech threshold (`0.3` for a quiet speaker) |
-| `ZOE_VAD_MIN_SILENCE` | `0.25` | Seconds of silence before endpointing |
-| `ZOE_VAD_MIN_SPEECH` | `0.25` | Minimum speech segment |
-| `ZOE_AUDIO_LOW_THRESHOLD` | `0.05` | Peak amplitude that counts as low input |
-| `ZOE_AUDIO_HIGH_THRESHOLD` | `0.3` | Peak amplitude that counts as strong input |
-| `ZOE_AUDIO_LOW_SECONDS` | `3.0` | Consecutive low seconds before the microphone warning |
-| `ZOE_AUDIO_STARTUP_SECONDS` | `3.0` | Startup window used for the peak-amplitude diagnostic |
-| `ZOE_HTTP_TIMEOUT` | `15` | Seconds to wait for queue/trigger HTTP calls |
-| `ZOE_VAD_MAX_SPEECH` | `15.0` | Maximum single VAD segment |
+| `ZOE_TRANSCRIPT_ENDPOINT` | `<base>/transcript-update` | Stream live preview text |
+| `ZOE_HTTP_DISABLED` | unset | Skip legacy HTTP telemetry (Tauri sets `1`) |
 | `AUTO_TRIGGER_DELAY_SECONDS` | `2.0` | Quiet period before auto-display |
-| `SAMPLE_RATE` | `16000` | Input sample rate |
-| `CHUNK_MS` | `80` | Audio chunk / VAD tick |
 | `CONFIDENCE_THRESHOLD` | `0.9` | Clean-word log target |
 | `MIN_REFERENCE_CONFIDENCE` | `0.85` | Hard parser gate |
 | `DEDUP_WINDOW_SECONDS` | `30` | Duplicate suppression window |
 | `TAIL_WORDS` | `24` | Recent words considered for a reference |
-| `HTTP_TIMEOUT_SECONDS` | `3.0` | Queue POST timeout |
 | `ZOE_BIBLE_DB` | app's `bible.db` | SQLite library used for paraphrase FTS |
 | `ZOE_BIBLE_TRANSLATION` | `eng-kjv2006` | Initial paraphrase translation |
 | `ZOE_PARAPHRASE_MIN_WORDS` | `5` | Shortest quote phrase checked |
@@ -243,110 +177,10 @@ short noisy segments. If no updates appear, check the microphone device,
 | `ZOE_PARAPHRASE_DEDUP` | `10.0` | Suppress the same quote for N seconds |
 | `ZOE_PARAPHRASE_INTERVAL` | `2.0` | Minimum time between paraphrase detections |
 
-Environment overrides include `ZOE_QUEUE_ENDPOINT`, `ZOE_TRIGGER_ENDPOINT`,
-`ZOE_DETECTION_ENDPOINT`, `ZOE_TRANSCRIPT_ENDPOINT`, `ZOE_SENSEVOICE_MODEL_DIR`,
-`ZOE_ASR_LANGUAGE`, `ZOE_ASR_THREADS`, `ZOE_PARTIAL_INTERVAL`, `ZOE_VAD_*`,
-`ZOE_RMS_THRESHOLD`, `ZOE_AUDIO_*`, `ZOE_HTTP_TIMEOUT`, `ZOE_DEBUG_ASR`,
-`ZOE_AUTO_TRIGGER_DELAY`, `ZOE_BIBLE_*`, `ZOE_PARAPHRASE_*`,
-`USE_STREAMING_PARTIALS` and `ZOE_STREAMING_*`.
-
-### Audio diagnostics and VAD
-
-At session start the engine logs the selected input device, then prints one
-line per second of microphone audio:
-
-```text
-Default microphone: MacBook Pro Microphone (device 0, 1 input channel(s), 48000 Hz default).
-[AUDIO] Max amplitude: 0.041 (RMS 0.0062)
-[AUDIO] Startup peak amplitude over first 3.0s: 0.041
-```
-
-- If the startup peak or three consecutive seconds stay below `0.05`, it
-  prints:
-
-  ```text
-  [WARNING] Microphone volume is very low. Please check System Settings > Sound > Input, or use an external microphone.
-  ```
-- If the peak reaches `0.3` or more, it prints a one-time hint that strong
-  input plus nonsense text points to background noise or an accent rather than
-  low gain.
-- The same diagnostics run for `--wav` files, so a recording can be checked
-  without opening the microphone.
-
-Silero VAD now requires a `0.5` speech threshold and waits `0.5 s` of silence
-before endpointing. Segments whose RMS is below `ZOE_RMS_THRESHOLD` (`0.010`)
-are dropped before SenseVoice, including partial preview decodes. This prevents
-short noise bursts from being transcribed as scripture-like hallucinations.
-For a genuinely quiet speaker, lower the VAD threshold to `0.3` and/or the RMS
-gate with environment variables.
-
-### Partial direct references and async ASR
-
-Direct references no longer wait for the VAD final segment:
-
-- Every partial is checked by a cheap book/Psalm prefilter, then by
-  `extract_reference_with_metadata()`. A valid verse emits a `DETECTION`
-  immediately and records the reference in `state.partial_references`.
-- The final segment skips a reference that a partial already emitted, so the
-  UI is not queued twice.
-- Partial and final decoding run on one dedicated ASR worker. New partials
-  coalesce to the newest snapshot; a final drops any pending partial. The
-  audio/VAD thread never waits for SenseVoice.
-- The partial snapshot is capped at `ZOE_PARTIAL_WINDOW` (2.5 s), the partial
-  interval is 0.35 s, and VAD endpointing is 0.25 s.
-- The paraphrase scanner waits 0.2 s for stability and deduplicates by
-  **reference** for 10 s, so a longer phrase for the same verse cannot queue it
-  twice.
-
-There is no network fallback in Phase 12. Every reference, including messy
-phonetic input, is resolved locally by the deterministic parser, the phonetic
-normalizer, and the SQLite FTS5 paraphrase index.
-
-**Measured limit:** on this 4-core/8 GB host, decoding a 2.5 s SenseVoice
-partial still takes about 1.3 s under load. The audio-thread backlog is gone
-(about 0.1 s), and the direct detection fires as soon as that partial is
-decoded; the remaining direct-reference latency is the offline ASR decode, not
-the parser, FTS5, or WebSocket. The paraphrase path reaches ~200 ms after the
-partial because FTS5 is only 1–6 ms.
-
-### Streaming Zipformer dual pipeline (Phase 10)
-
-A small streaming transducer runs alongside SenseVoice on every 80 ms chunk:
-
-- `streaming_asr.py` loads
-  `streaming-zipformer/encoder-…int8.onnx`, `decoder-…int8.onnx`,
-  `joiner-…int8.onnx`, and `tokens.txt` with
-  `sherpa_onnx.OnlineRecognizer.from_transducer`.
-- When `hotwords.txt` and `bpe.vocab` are present, it switches to
-  `modified_beam_search` with the Bible book/alias list and
-  `hotwords_score=1.8`. If the model or files reject hotwords, it logs a
-  warning and falls back to `greedy_search`.
-- The streaming text is used for the live transcript and immediate direct
-  reference parsing (`source: "streaming"`). It does **not** feed the
-  paraphrase FTS index; SenseVoice remains the high-quality text for that.
-- SenseVoice still decodes the final VAD segment and sends
-  `TRANSCRIPT_SETTLED`. If the final reference differs from the streaming
-  reference, the engine emits `DETECTION_CORRECTION` so the UI can replace the
-  tentative card/queue entry.
-- If streaming text grows from a valid-but-incomplete reference (for example
-  “verse six” → “verse sixteen”), the engine also emits a correction so the
-  earlier card is not left behind.
-- `USE_STREAMING_PARTIALS=true` enables the path. Set it to `false` for the
-  Phase 9 SenseVoice-only partial path.
-
-Measured with a real-time-paced “Turn to John chapter 3 verse 16” recording:
-
-```
-streaming "TO JOHN CHAPTER THREE VERSE SIX"      2,724 ms  (-40 ms from last word)
-DETECTION John 3:6                                 2,726 ms
-streaming "TO JOHN CHAPTER THREE VERSE SIXTEEN"  3,018 ms  (+254 ms)
-DETECTION_CORRECTION John 3:6 -> John 3:16        3,019 ms  (+255 ms)
-TRANSCRIPT_SETTLED SenseVoice text                4,370 ms
-```
-
-The streaming model is the small LibriSpeech Zipformer; it is more sensitive
-to voice/accent than SenseVoice. If it becomes unreliable in a noisy room,
-disable it and the Phase 9 partial path remains available.
+The Muse handshake and rotation variables (`ZOE_MUSE_*`, `META_MODEL_API_KEY`)
+are listed in the realtime section above. `config.py` still defines the
+historical SenseVoice/VAD constants as inert values so external scripts that
+import the module do not break; the Muse engine never reads them.
 
 ### Paraphrase detection
 
@@ -404,8 +238,8 @@ Example event:
 
 ### Phonetic reference normalization
 
-`phonetic_parser.py` is a small, word-bounded dictionary applied before every
-streaming partial, SenseVoice partial, and final transcript reaches the parser:
+`phonetic_parser.py` is a small, word-bounded dictionary applied to every
+live partial and settled transcript before it reaches the parser:
 
 | Spoken / ASR text | Normalized |
 | --- | --- |
@@ -421,43 +255,51 @@ parser still owns book/chapter/verse validation; the normalizer only repairs
 the words ASR commonly clips.
 
 
-SenseVoice is CTC-only and does not expose per-word confidence. Final segments
-are given a synthetic confidence of `0.95` so the existing deterministic parser
-and confidence gate keep working.
+Muse does not expose per-word confidence. Settled turns are given a synthetic
+confidence of `0.97` so the deterministic parser and confidence gate keep
+working.
 
 ## HTTP and WebSocket contract
 
-The engine sends:
+When `ZOE_HTTP_DISABLED` is unset (legacy backend), the engine still posts:
 
 - **`POST /queue-verse`** → queue a resolved reference (the 2 s auto-trigger is armed).
 - **`POST /trigger-display`** → push the queued verse live.
 - **`POST /detection-event`** → every candidate, accepted or rejected.
 - **`POST /transcript-update`** → live `guess` and committed `settled` text.
 
-Zoe Studio exposes the React bridge at `ws://127.0.0.1:17891`:
+The Tauri app uses the local bridge at `ws://127.0.0.1:17893` instead.
+Engine → studio messages:
 
-| `type` | Example |
+| `type` | Payload |
 | --- | --- |
-| `TRANSCRIPT` | `{"type":"TRANSCRIPT","text":"John three sixteen"}` |
-| `TRANSCRIPT_LIVE` | `{"type":"TRANSCRIPT_LIVE","text":"sixteen","settled":"John three"}` |
-| `AI_STATE` | `{"type":"AI_STATE","listening":true}` |
-| `QUEUE_UPDATE` | `{"type":"QUEUE_UPDATE","title":"John 3:16","has_pending":true}` |
-| `DETECTION` | `{"type":"DETECTION","raw":"John three sixteen","reference":"John 3:16","book":"John","chapter":3,"verse":16,"translation":"eng-kjv2006","text":"For God so loved…","confidence":0.95,"passed":true,"kind":"direct","source":"sensevoice","matched_text":"John three sixteen"}` |
-| `DETECTION` (paraphrase) | `{"type":"DETECTION","reference":"Psalms 23:1","book":"Psalms","chapter":23,"verse":1,"text":"The LORD is my shepherd…","confidence":0.89,"passed":true,"kind":"paraphrase","source":"paraphrase","matched_text":"the lord is my shepherd"}` |
-| `DETECTION_CORRECTION` | `{"type":"DETECTION_CORRECTION","previous":"John 3:6","reference":"John 3:16","book":"John","chapter":3,"verse":16,"text":"For God so loved…","confidence":0.95,"passed":true,"kind":"direct","source":"streaming","matched_text":"JOHN CHAPTER THREE VERSE SIXTEEN"}` |
-| `SESSION_SUMMARY` | `{"type":"SESSION_SUMMARY","text":"Good morning church. Today we turn to John…"}` |
-| `BIBLE_CONFIG` | `{"type":"BIBLE_CONFIG","translation":"eng-kjv2006","ready":true,"verses":31102}` |
-| `ERROR` | `{"type":"ERROR","error":"Unknown command"}` |
+| `TRANSCRIPT_LIVE` | `{"type":"TRANSCRIPT_LIVE","text":"Turn with me to Genesis"}` — cumulative; replaces the gray line, empty clears it |
+| `TRANSCRIPT_SETTLED` | `{"type":"TRANSCRIPT_SETTLED","text":"Turn with me to Genesis chapter one verse eight."}` |
+| `DETECTION` | parsed reference, confidence, `kind`, `source`, `matched_text`, full verse `text` and `translation` |
+| `DETECTION_CORRECTION` | replaces an earlier tentative reference (streaming → settled) |
+| `ASR_STATUS` | `{"type":"ASR_STATUS","message":"Muse connection lost. Reconnecting…"}` |
+| `ASR_ERROR` | `{"type":"ASR_ERROR","message":"Muse rejected the API key. Add a valid key in Settings."}` |
+| `RECORDING_STARTED` | the Muse stream and microphone are active |
+| `ASR_KEY_STATE` | `{"configured":true}` after `SET_ASR_KEY` |
+| `AI_STATE` | `{"listening":true}` while streaming |
+| `BIBLE_CONFIG` | `{"translation":"eng-kjv2006","ready":true,"verses":31102}` |
+| `SESSION_SUMMARY` | rolling transcript summary text |
 
-Commands from React:
+Commands from the studio:
 
 ```json
-{ "command": "TRIGGER_DISPLAY" }
-{ "command": "CLEAR_QUEUE" }
-{ "command": "TOGGLE_LISTEN", "state": true }
-{ "command": "SEARCH_VERSE", "reference": "John 3:16" }
+{ "command": "START_RECORDING" }
+{ "command": "STOP_RECORDING" }
+{ "command": "SET_ASR_KEY", "apiKey": "..." }
 { "command": "SET_BIBLE_CONFIG", "translationId": "eng-kjv2006" }
+{ "command": "SIMULATE_TRANSCRIPT", "text": "Genesis chapter one verse eight" }
+{ "command": "PING" }
 ```
+
+`START_LISTENING` / `STOP_LISTENING` remain accepted as aliases. The Tauri
+process owns queue/display control (`TRIGGER_DISPLAY`, `CLEAR_QUEUE`,
+manual search), so those commands are handled on the Rust side, not by the
+Python bridge.
 
 ## Standalone binary / Tauri sidecar
 
@@ -468,103 +310,65 @@ cd zoe-engine
 .venv/bin/python -m PyInstaller --noconfirm zoe-engine-bin.spec
 ```
 
-The spec bundles sherpa-onnx and sounddevice. The output is
-`zoe-engine/dist/zoe-engine-bin` (about 53 MB). Models stay as separate
-resources so the onefile does not have to extract a 228 MB model on every
-launch.
+The spec bundles sounddevice, websockets, requests and the local WebSocket
+server. The output is `zoe-engine/dist/zoe-engine-bin` (about 31 MB). No ASR
+model files are bundled; Muse performs the speech-to-text hop in the cloud.
 
-`zoe-ui/scripts/prepare-sensevoice.mjs` performs this build and stages:
+Copy the binary to the Tauri sidecar name for the host triple:
 
 ```
-zoe-ui/src-tauri/binaries/zoe-engine-<target-triple>
-zoe-ui/src-tauri/sensevoice-runtime/models/sensevoice/...
-zoe-ui/src-tauri/sensevoice-runtime/models/vad/silero_vad.onnx
+zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-<target-triple>
 ```
 
-At Tauri build time the models are copied to `Contents/Resources/models`. The
-Rust backend sets `ZOE_ENGINE_BIN` and `ZOE_SENSEVOICE_MODEL_DIR` for the Java
-backend, which launches the engine as a child process because it owns the
-`START_LISTENING` / `STOP_LISTENING` stdin protocol. The Java manager stops the
-engine on app exit.
-
-### Cross-platform
-
-`prepare-sensevoice.mjs` detects the host triple and builds with the local
-virtualenv. It works on macOS x64/arm64, Windows x64 and Linux x64, subject to
-PyInstaller/sherpa-onnx wheels for that platform. On Windows the sidecar name
-gets `.exe`. The model files are platform-independent.
-
-macOS requires `NSMicrophoneUsageDescription`; it is declared in
-`zoe-ui/src-tauri/Info.plist`.
+The Rust backend launches it with `--headless --quiet`, sets `ZOE_WS_PORT`, and
+stops the engine on app exit. On Windows the sidecar name gets `.exe`. macOS
+requires `NSMicrophoneUsageDescription`, declared in
+`zoe-studio-lite/src-tauri/Info.plist`.
 
 ## Tests
 
 ```bash
-# deterministic parser
-python -m unittest -v test_scripture_parser
-
-# detection telemetry / gate classification
-python -m unittest -v test_detection_events
-
-# phonetic normalization and direct-reference integration
-python -m unittest -v test_phonetic_parser
-
-# FTS5 latency, full-verse payloads, and no-network detection
-python -m unittest -v test_local_retrieval
-
-# audio diagnostics and VAD defaults
-python -m unittest -v test_audio_diagnostics
-
-# FTS5 paraphrase matcher, rolling buffer, and direct-priority scanner
-python -m unittest -v test_paraphrase_matcher
-
-# immediate partial direct-reference parsing
-python -m unittest -v test_partial_reference
-
-# streaming Zipformer wrapper smoke test (skipped if model is missing)
-python -m unittest -v test_streaming_recognizer
-
-# fixed 1280-sample chunking + live preview deduplication
-python -m unittest -v test_streaming
+cd zoe-engine
+source .venv/bin/activate
+python -m pytest -q \
+  test_scripture_parser.py \
+  test_detection_events.py \
+  test_phonetic_parser.py \
+  test_local_retrieval.py \
+  test_paraphrase_matcher.py \
+  test_partial_reference.py \
+  test_muse_stream.py
 ```
 
-End-to-end harness:
-
-```bash
-python test_e2e.py --text        # parser + HTTP queue/trigger, no model
-python test_e2e.py --wav file.wav
-python test_e2e.py --duration 60
-```
-
-`--text` sends directly to `/queue-verse`; the live engine treats chapter-only
-references as paraphrase telemetry and does not auto-queue them.
+`test_muse_stream.py` covers the handshake and Bible keywords, cumulative
+partials, settled turns, close-code classification and automatic reconnection
+against a loopback WebSocket server. `fake_muse_ws.py` is a manual stand-in for
+browser/UI verification without a cloud key.
 
 ## File layout
 
 ```
 zoe-engine/
 ├── config.py                 # tunables and endpoints
-├── main.py                   # VAD + SenseVoice loop, headless stdin control
-├── scripture_parser.py       # deterministic parser (unchanged)
+├── main.py                   # engine state, parser pipeline, headless control
+├── muse_asr.py               # Muse realtime WebSocket client (mic -> PCM)
+├── scripture_parser.py       # deterministic parser
 ├── phonetic_parser.py        # word-bounded ASR reference normalization
 ├── paraphrase_matcher.py     # in-memory FTS5 paraphrase + verse text
-├── streaming_asr.py          # streaming Zipformer direct-reference path
 ├── ws_bridge.py              # WebSocket bridge for the React studio
 ├── zoe_client.py             # queue, trigger, detection, transcript clients
 ├── auto_trigger.py           # restartable 2 s quiet-period timer
 ├── requirements.txt
-├── models/                   # downloaded ONNX models (gitignored)
+├── zoe-engine-bin.spec       # PyInstaller build
+├── fake_muse_ws.py           # loopback Muse stand-in for local verification
 ├── dist/zoe-engine-bin       # PyInstaller output
 ├── test_scripture_parser.py
 ├── test_detection_events.py
 ├── test_phonetic_parser.py
 ├── test_local_retrieval.py
-├── test_audio_diagnostics.py
 ├── test_paraphrase_matcher.py
 ├── test_partial_reference.py
-├── test_streaming_recognizer.py
-├── test_streaming.py
-├── test_e2e.py
+├── test_muse_stream.py
 ├── NOTICE.md
 ├── PHASE2_REPORT.md          # historical
 ├── PHASE3_REPORT.md          # historical
@@ -576,23 +380,25 @@ zoe-engine/
 
 **No live transcript, but the engine is listening** — check macOS microphone
 permission for the packaged app (`System Settings → Privacy & Security →
-Microphone`) and confirm `audio input status` is not reporting an error.
+Microphone`). The Live Transcript footer should say "Muse live transcription";
+if it says "Engine offline", the local WebSocket bridge is down.
 
-**Transcripts look like hallucinations** — watch the `[AUDIO]` lines. A peak
-below `0.05` means the microphone is muted, attenuated, or too far away; raise
-the input gain or move closer. A peak above `0.3` means gain is fine, so reduce
-background noise or speak closer to the mic. If quiet speech is being missed,
-lower `ZOE_VAD_THRESHOLD` to `0.3`; if room noise is still transcribed, raise
-`ZOE_RMS_THRESHOLD` and/or `ZOE_VAD_THRESHOLD`.
+**Muse rejects the API key** — add a valid Meta Model API key in Zoe Studio
+Settings. A `1008` close or an `error` event mentioning authentication stops
+the stream instead of retrying.
 
-**`Missing SenseVoice model file`** — run `npm run prepare:sensevoice` from
-`zoe-ui`, or set `ZOE_SENSEVOICE_MODEL_DIR` to a directory containing
-`sensevoice/model.int8.onnx`, `sensevoice/tokens.txt`, and
-`vad/silero_vad.onnx`.
+**The stream reconnects repeatedly** — Muse allows one realtime session for 60
+minutes. The engine rotates at a turn boundary near 55 minutes and reconnects
+with backoff after unexpected closes. Check the engine log for the close reason;
+persistent `1013` means rate limiting.
 
-**`Zoe Studio is not reachable`** — start the Java backend; GET on
-`http://127.0.0.1:17890/queue-verse` should return 405.
+**No audio reaches Muse** — confirm the microphone is not muted, the correct
+input device is selected (`--device N`), and the macOS input level is audible.
 
-**Engine crashes repeatedly** — check the Java `ZoeProcessManager` log; the
-watchdog restarts up to 5 times. Launch the binary manually with `--debug-asr`
-and inspect the sherpa-onnx error.
+**Zoe Studio is not reachable** — the Tauri app starts the sidecar and its
+WebSocket bridge on `127.0.0.1:17893`; the legacy HTTP endpoints on
+`127.0.0.1:17890` are disabled by `ZOE_HTTP_DISABLED=1`.
+
+**Engine crashes repeatedly** — launch the binary manually with
+`--headless --verbose` and inspect the traceback; the Tauri supervisor restarts
+the sidecar a limited number of times.

@@ -1,61 +1,34 @@
 """Zoe Engine entry point.
 
-Captures microphone audio in 80 ms chunks, segments speech with Silero VAD,
-transcribes it with SenseVoiceSmall via sherpa-onnx, and sends confidently
-parsed scripture references to Zoe Studio.
+Streams 16 kHz mono PCM microphone audio to Meta Muse Voice Transcribe over a
+realtime WebSocket.  Cumulative partials reach the studio as they arrive and
+each settled speech turn runs through the deterministic scripture parser.
+Verse text still comes from the local SQLite Bible database.
 
 Use ``--headless`` when Zoe Studio owns the process.  In that mode the engine
-does not touch the microphone until it receives ``START_LISTENING`` on stdin.
-``STOP_LISTENING`` stops the stream and releases the device.  Progress is
-reported back to the parent as ``ZOE_EVENT:`` lines on stdout.
-
-SenseVoice is an offline CTC model.  VAD segments are the authoritative text
-used for parsing and queueing; the in-progress VAD segment is decoded
-periodically for the gray live transcript preview.
+does not touch the microphone until it receives ``START_RECORDING`` on stdin
+or over the WebSocket bridge.  ``STOP_RECORDING`` ends the Muse stream and
+releases the device.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
-import os
 import queue
 import re
 import signal
 import sys
-import tempfile
 import threading
 import time
-import wave
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, Iterable, List, Optional, Sequence, Tuple
-
-import numpy as np
-import sherpa_onnx
+from typing import Any, List, Optional, Sequence, Tuple
 
 from config import (
-    AUDIO_DIAGNOSTIC_HIGH_THRESHOLD,
-    AUDIO_DIAGNOSTIC_LOW_SECONDS,
-    AUDIO_DIAGNOSTIC_LOW_THRESHOLD,
-    AUDIO_STARTUP_SECONDS,
-    CHUNK_SAMPLES,
     CONFIDENCE_THRESHOLD,
     DEDUP_WINDOW_SECONDS,
     HTTP_DISABLED,
     MIN_REFERENCE_CONFIDENCE,
-    SAMPLE_RATE,
-    SENSEVOICE_MODEL_DIR,
-    SENSEVOICE_LANGUAGE,
-    SENSEVOICE_NUM_THREADS,
-    SENSEVOICE_PARTIAL_INTERVAL_SECONDS,
-    SENSEVOICE_PARTIAL_WINDOW_SECONDS,
-    SENSEVOICE_RMS_THRESHOLD,
-    SENSEVOICE_TRANSCRIBE_MIN_RMS,
-    SENSEVOICE_VAD_MAX_SPEECH_SECONDS,
-    SENSEVOICE_VAD_MIN_SILENCE_SECONDS,
-    SENSEVOICE_VAD_MIN_SPEECH_SECONDS,
-    SENSEVOICE_VAD_THRESHOLD,
     TAIL_WORDS,
 )
 from scripture_parser import (
@@ -64,21 +37,13 @@ from scripture_parser import (
     format_reference,
 )
 import paraphrase_matcher
+from muse_asr import MuseListener
 import phonetic_parser
-import streaming_asr
-import config
 from auto_trigger import AutoTrigger
 from ws_bridge import bridge
 from zoe_client import send_detection_event, send_reference, send_transcript_update
 
 LOGGER = logging.getLogger("zoe.engine")
-
-# Raw microphone recording used by the Record -> Transcribe workflow. The UI
-# receives the exact path in the AUDIO_SAVED message.
-RECORDING_PATH = os.environ.get(
-    "ZOE_RECORDING_PATH",
-    os.path.join(tempfile.gettempdir(), "zoe_sermon.wav"),
-)
 
 # Built once per process and rebuilt when the studio changes translation.
 PARAPHRASE_MATCHER = paraphrase_matcher.ParaphraseMatcher()
@@ -263,164 +228,7 @@ class DetectionTracker:
 
 
 # ---------------------------------------------------------------------------
-# Streaming / ASR diagnostics
-# ---------------------------------------------------------------------------
-
-
-def _debug_asr_enabled() -> bool:
-    return os.environ.get("ZOE_DEBUG_ASR", "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
-
-
-def _pcm16_bytes(samples: Iterable[float]) -> bytes:
-    """Convert float32 samples in [-1, 1] to little-endian PCM16 bytes."""
-    data = np.asarray(samples, dtype=np.float32).reshape(-1)
-    if data.size == 0:
-        return b""
-    clipped = np.clip(data, -1.0, 1.0)
-    return (clipped * 32767.0).astype(np.int16).tobytes()
-
-
-class _RecordingSink:
-    """Thread-safe 16 kHz mono PCM16 WAV writer shared with the audio callback.
-
-    The PortAudio callback writes full chunks while the session thread flushes
-    the final partial chunk and closes the file. A lock keeps ``wave`` safe
-    across those two threads.
-    """
-
-    def __init__(self, path: str) -> None:
-        self.path = path
-        self._lock = threading.Lock()
-        self._wav: Optional[wave.Wave_write] = None
-        self._frames = 0
-
-    @property
-    def is_open(self) -> bool:
-        with self._lock:
-            return self._wav is not None
-
-    def open(self) -> None:
-        with self._lock:
-            if self._wav is not None:
-                return
-            wav = wave.open(self.path, "wb")
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(SAMPLE_RATE)
-            self._wav = wav
-            self._frames = 0
-
-    def write(self, samples: Iterable[float]) -> None:
-        payload = _pcm16_bytes(samples)
-        if not payload:
-            return
-        with self._lock:
-            if self._wav is None:
-                return
-            self._wav.writeframes(payload)
-            self._frames += len(payload) // 2
-
-    def close(self) -> Optional[dict]:
-        with self._lock:
-            wav = self._wav
-            if wav is None:
-                return None
-            self._wav = None
-            frames = self._frames
-            self._frames = 0
-            try:
-                wav.close()
-            except Exception:
-                LOGGER.debug("Could not close recording WAV", exc_info=True)
-        return {
-            "path": self.path,
-            "duration": round(frames / float(SAMPLE_RATE), 2),
-            "frames": frames,
-        }
-
-
-class FixedChunker:
-    """Accumulate arbitrary sounddevice callback sizes into exact 80 ms chunks."""
-
-    def __init__(self, chunk_samples: int = CHUNK_SAMPLES) -> None:
-        self.chunk_samples = chunk_samples
-        self.buffer = np.zeros(0, dtype=np.float32)
-
-    def push(self, samples: Iterable[float]) -> List[np.ndarray]:
-        data = np.asarray(samples, dtype=np.float32).reshape(-1)
-        if data.size:
-            self.buffer = np.concatenate([self.buffer, data])
-        chunks: List[np.ndarray] = []
-        while self.buffer.size >= self.chunk_samples:
-            chunks.append(self.buffer[:self.chunk_samples].copy())
-            self.buffer = self.buffer[self.chunk_samples:]
-        return chunks
-
-    def flush(self) -> Optional[np.ndarray]:
-        if self.buffer.size == 0:
-            return None
-        chunk = self.buffer.copy()
-        self.buffer = np.zeros(0, dtype=np.float32)
-        return chunk
-
-
-def _accept_audio(
-    engine,
-    chunk,
-    on_partial,
-    on_final,
-    partial_worker=None,
-    on_streaming_text=None,
-) -> None:
-    """Feed one exact audio chunk to the SenseVoice/VAD engine."""
-    data = np.asarray(chunk, dtype=np.float32).reshape(-1)
-    if data.size == 0:
-        return
-    if _debug_asr_enabled():
-        print(
-            f"[ASR] feed chunk_samples={data.size}",
-            file=sys.stderr,
-            flush=True,
-        )
-    engine.accept_audio(
-        data,
-        on_partial,
-        on_final,
-        partial_worker,
-        on_streaming_text,
-    )
-
-
-def _flush_chunker(
-    engine,
-    chunker: FixedChunker,
-    on_partial,
-    on_final,
-    partial_worker=None,
-    on_streaming_text=None,
-    on_audio=None,
-) -> None:
-    partial = chunker.flush()
-    if partial is not None:
-        if on_audio is not None:
-            on_audio(partial)
-        _accept_audio(
-            engine,
-            partial,
-            on_partial,
-            on_final,
-            partial_worker,
-            on_streaming_text,
-        )
-
-
-# ---------------------------------------------------------------------------
-# Update processing
+# Engine state
 # ---------------------------------------------------------------------------
 
 
@@ -443,12 +251,12 @@ class EngineState:
     # References already emitted from a partial, so the final segment does not
     # broadcast/queue them a second time.
     partial_references: dict = field(default_factory=dict)
-    # Last reference emitted from the streaming/SenseVoice partial path. The
-    # final SenseVoice pass corrects it if the two disagree.
+    # Last reference emitted from an earlier partial path. Retained so a
+    # settled turn can correct a tentative card if one is ever emitted again.
     last_partial_reference: Optional[str] = None
     last_partial_raw: str = ""
     last_partial_at: float = 0.0
-    # The streaming transducer's latest reference; used for final correction.
+    # Optional streaming reference; a settled turn can correct it.
     streaming_reference: Optional[str] = None
     streaming_raw: str = ""
     streaming_at: float = 0.0
@@ -530,8 +338,9 @@ def _emit_detection(
     passed: bool,
     kind: str,
     now: float,
-    source: str = "sensevoice",
+    source: str = "muse",
     matched_text: Optional[str] = None,
+    transcript: str = "",
 ) -> bool:
     """Send one throttled detection event and return whether it was emitted."""
     raw = (raw or "").strip()
@@ -554,6 +363,7 @@ def _emit_detection(
                 "source": source,
                 "raw": raw,
                 "matched_text": (matched_text or raw).strip(),
+                "transcript": (transcript or raw).strip(),
                 **_detection_verse_fields(reference),
             }
         )
@@ -608,8 +418,8 @@ def _maybe_emit_partial_reference(
         return
 
     raw = str(metadata.get("raw") or reference).strip()
-    # Remember the newest reference per source; the final SenseVoice segment
-    # corrects the streaming card when the two disagree.
+    # Remember the newest reference per source so a settled turn can correct
+    # a tentative card when the two disagree.
     previous_streaming = state.streaming_reference
     previous_streaming_at = state.streaming_at
     if source == "streaming":
@@ -791,10 +601,10 @@ def _clear_partial_reference(state: EngineState) -> None:
 
 
 def process_update(update, state: EngineState) -> None:
-    """Handle one finalized SenseVoice segment.
+    """Handle one settled speech turn from Muse.
 
-    The segment text is split into synthetic high-confidence words so the
-    existing deterministic parser and queue gate keep working unchanged.
+    The turn text is split into synthetic high-confidence words so the
+    deterministic parser and queue gate keep working unchanged.
     """
     _send_live_transcript(update, state)
     _print_update(update, state)
@@ -806,8 +616,8 @@ def process_update(update, state: EngineState) -> None:
     if not words:
         return
 
-    # Parse every finalized segment.  The VAD has already endpointed it, so
-    # there is no per-80ms churn to suppress here.
+    # Parse every settled turn.  Muse has already endpointed it, so there is
+    # no per-chunk churn to suppress here.
     tail = words[-TAIL_WORDS:]
     tail_text = phonetic_parser.normalize_text(
         " ".join(word for word, _ in tail)
@@ -824,8 +634,8 @@ def process_update(update, state: EngineState) -> None:
         raw = tail_text.strip()
         previous, previous_raw = _recent_partial_reference(state, now)
         if previous:
-            # The streaming/SenseVoice partial suggested a reference, but the
-            # final high-quality text has none. Remove the tentative card.
+            # An earlier partial suggested a reference, but the settled turn
+            # has none. Remove the tentative card.
             _emit_detection_correction(
                 state,
                 previous,
@@ -841,7 +651,14 @@ def process_update(update, state: EngineState) -> None:
                 (conf for _, conf in tail[-8:]), default=0.0
             )
             _emit_detection(
-                state, raw, None, confidence, False, "rejected", now
+                state,
+                raw,
+                None,
+                confidence,
+                False,
+                "rejected",
+                now,
+                transcript=update.text,
             )
         return
 
@@ -882,7 +699,15 @@ def process_update(update, state: EngineState) -> None:
         return
 
     emitted = _emit_detection(
-        state, raw, reference, minimum, passed, kind, now, matched_text=raw
+        state,
+        raw,
+        reference,
+        minimum,
+        passed,
+        kind,
+        now,
+        matched_text=raw,
+        transcript=update.text,
     )
     _clear_partial_reference(state)
 
@@ -953,7 +778,7 @@ def process_update(update, state: EngineState) -> None:
 
 
 # ---------------------------------------------------------------------------
-# SenseVoice / sherpa-onnx
+# ASR update type
 # ---------------------------------------------------------------------------
 
 
@@ -965,1274 +790,20 @@ class ASRUpdate:
     guess: List[Word] = field(default_factory=list)
 
 
-def _model_root() -> Path:
-    if SENSEVOICE_MODEL_DIR:
-        return Path(SENSEVOICE_MODEL_DIR).expanduser().resolve()
-    if getattr(sys, "frozen", False):
-        return Path(getattr(sys, "_MEIPASS")) / "models"
-    return Path(__file__).resolve().parent / "models"
-
-
-def _strip_sensevoice_tags(text: str) -> str:
-    cleaned = re.sub(r"<\|[^|]*\|>", " ", text or "")
-    # SenseVoice sometimes joins a numeric verse to the next word ("16For").
-    # Insert a boundary so the deterministic parser sees "16 For".
-    cleaned = re.sub(r"(?<=\d)(?=[A-Za-z])", " ", cleaned)
-    cleaned = re.sub(r"(?<=[A-Za-z])(?=\d)", " ", cleaned)
-    return " ".join(cleaned.split()).strip()
-
-
-def _audio_rms(samples) -> float:
-    """Root-mean-square level of an audio buffer."""
-    audio = np.asarray(samples, dtype=np.float32).reshape(-1)
-    if audio.size == 0:
-        return 0.0
-    return float(np.sqrt(np.mean(np.square(audio))))
-
-
-def _log_input_device(sd, device: Optional[int] = None) -> None:
-    """Log the selected (or default) microphone so setup issues are visible."""
-    try:
-        if device is None:
-            info = sd.query_devices(kind="input")
-            label = "Default microphone"
-        else:
-            info = sd.query_devices(device, "input")
-            label = "Selected microphone"
-        name = info.get("name", "unknown")
-        channels = info.get("max_input_channels", 0)
-        samplerate = info.get("default_samplerate", 0)
-        LOGGER.info(
-            "%s: %s (device %s, %s input channel(s), %.0f Hz default).",
-            label,
-            name,
-            info.get("index", "default" if device is None else device),
-            channels,
-            samplerate,
-        )
-    except Exception as exc:  # pragma: no cover - depends on host audio setup
-        LOGGER.warning("Could not query microphone device: %s", exc)
-
-
-class AudioDiagnostics:
-    """Print the microphone level once per second and flag input problems.
-
-    A full second of audio is accumulated so the log is stable regardless of
-    the PortAudio block size. The peak over the first few seconds is reported
-    once at startup; three consecutive low windows usually mean the operating
-    system is muting/attenuating the input or the microphone is too far away.
-    A high window means gain is fine and any remaining nonsense is more likely
-    background noise or an accent.
-    """
-
-    def __init__(self) -> None:
-        self.reset()
-
-    def reset(self) -> None:
-        """Reset counters for a fresh microphone session."""
-        self.window_max = 0.0
-        self.window_square_sum = 0.0
-        self.window_samples = 0
-        self.low_windows = 0
-        self.low_warning_printed = False
-        self.high_hint_printed = False
-        self.startup_max = 0.0
-        self.startup_samples = 0
-        self.startup_reported = False
-
-    def observe(self, samples) -> None:
-        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
-        if audio.size == 0:
-            return
-
-        if not self.startup_reported:
-            self.startup_max = max(
-                self.startup_max, float(np.max(np.abs(audio)))
-            )
-            self.startup_samples += audio.size
-
-        self.window_max = max(self.window_max, float(np.max(np.abs(audio))))
-        self.window_square_sum += float(np.sum(np.square(audio)))
-        self.window_samples += audio.size
-        if self.window_samples < SAMPLE_RATE:
-            return
-
-        rms = float(
-            np.sqrt(self.window_square_sum / max(1, self.window_samples))
-        )
-        print(
-            f"[AUDIO] Max amplitude: {self.window_max:.3f} (RMS {rms:.4f})",
-            file=sys.stderr,
-            flush=True,
-        )
-
-        if (
-            not self.startup_reported
-            and self.startup_samples
-            >= int(AUDIO_STARTUP_SECONDS * SAMPLE_RATE)
-        ):
-            self.startup_reported = True
-            print(
-                "[AUDIO] Startup peak amplitude over first "
-                f"{AUDIO_STARTUP_SECONDS:.1f}s: {self.startup_max:.3f}",
-                file=sys.stderr,
-                flush=True,
-            )
-            if self.startup_max < AUDIO_DIAGNOSTIC_LOW_THRESHOLD:
-                print(
-                    "[WARNING] Microphone volume is very low. Please check "
-                    "System Settings > Sound > Input, or use an external "
-                    "microphone.",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                self.low_warning_printed = True
-                self.low_windows = 0
-
-        if self.window_max < AUDIO_DIAGNOSTIC_LOW_THRESHOLD:
-            self.low_windows += 1
-            required = max(1, int(round(AUDIO_DIAGNOSTIC_LOW_SECONDS)))
-            if not self.low_warning_printed and self.low_windows >= required:
-                print(
-                    "[WARNING] Microphone volume is very low. Please check "
-                    "System Settings > Sound > Input, or use an external "
-                    "microphone.",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                self.low_warning_printed = True
-        else:
-            self.low_windows = 0
-            self.low_warning_printed = False
-
-        if (
-            self.window_max >= AUDIO_DIAGNOSTIC_HIGH_THRESHOLD
-            and not self.high_hint_printed
-        ):
-            print(
-                "[AUDIO] Strong input detected. If transcripts are still "
-                "nonsense, background noise or an accent may be challenging "
-                "SenseVoice; try a closer microphone or noise reduction.",
-                file=sys.stderr,
-                flush=True,
-            )
-            self.high_hint_printed = True
-
-        self.window_max = 0.0
-        self.window_square_sum = 0.0
-        self.window_samples = 0
-
-
-class PartialASRWorker:
-    """Dedicated ASR thread for partial and final decodes.
-
-    Partials are coalesced: the worker always decodes the newest snapshot and
-    drops stale ones. Finals are queued and prioritized; a pending partial is
-    discarded when a final arrives. This keeps the audio/VAD thread free.
-    """
-
-    def __init__(
-        self,
-        transcribe,
-        on_partial,
-        on_final,
-        max_partial_seconds: Optional[float] = None,
-    ) -> None:
-        self.transcribe = transcribe
-        self.on_partial = on_partial
-        self.on_final = on_final
-        self.max_samples = int(
-            (max_partial_seconds or SENSEVOICE_PARTIAL_WINDOW_SECONDS)
-            * SAMPLE_RATE
-        )
-        self._condition = threading.Condition()
-        self._partial: Optional[np.ndarray] = None
-        self._finals: "queue.Queue[np.ndarray]" = queue.Queue()
-        self._stop = False
-        self._active = False
-        self._last_partial_text = ""
-        self._thread = threading.Thread(
-            target=self._run, name="zoe-asr-worker", daemon=True
-        )
-        self._thread.start()
-
-    def submit_partial(self, audio) -> None:
-        data = np.asarray(audio, dtype=np.float32).reshape(-1)
-        if data.size == 0:
-            return
-        if data.size > self.max_samples:
-            data = data[-self.max_samples :].copy()
-        else:
-            data = data.copy()
-        with self._condition:
-            self._partial = data
-            self._condition.notify()
-
-    def submit_final(self, audio) -> None:
-        data = np.asarray(audio, dtype=np.float32).reshape(-1)
-        if data.size == 0:
-            return
-        with self._condition:
-            # The final supersedes any pending partial for this segment.
-            self._partial = None
-            self._finals.put(data.copy())
-            self._condition.notify()
-
-    def _run(self) -> None:
-        while True:
-            with self._condition:
-                while (
-                    not self._stop
-                    and self._partial is None
-                    and self._finals.empty()
-                ):
-                    self._condition.wait(timeout=0.25)
-                if self._stop:
-                    return
-
-                final = None
-                try:
-                    final = self._finals.get_nowait()
-                except queue.Empty:
-                    pass
-                partial = None if final is not None else self._partial
-                if partial is not None:
-                    self._partial = None
-                if final is None and partial is None:
-                    continue
-                self._active = True
-
-            try:
-                if final is not None:
-                    text = self.transcribe(final)
-                    with self._condition:
-                        self._last_partial_text = ""
-                        stopped = self._stop
-                    if text and not stopped:
-                        self.on_final(text)
-                elif partial is not None:
-                    text = self.transcribe(partial)
-                    with self._condition:
-                        stopped = self._stop
-                    if (
-                        text
-                        and text != self._last_partial_text
-                        and not stopped
-                    ):
-                        self._last_partial_text = text
-                        self.on_partial(text)
-            except Exception:
-                LOGGER.exception("ASR worker decode failed")
-            finally:
-                with self._condition:
-                    self._active = False
-                    self._condition.notify_all()
-
-    def wait_idle(self, timeout: float = 3.0) -> None:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            with self._condition:
-                busy = (
-                    self._active
-                    or self._partial is not None
-                    or not self._finals.empty()
-                )
-            if not busy:
-                return
-            time.sleep(0.02)
-
-    def stop(self) -> None:
-        with self._condition:
-            self._stop = True
-            self._partial = None
-            self._condition.notify_all()
-        if self._thread.is_alive():
-            self._thread.join(timeout=2.0)
-
-
-class SenseVoiceEngine:
-    """VAD-segmented SenseVoiceSmall recognizer with optional partials."""
-
-    def __init__(self, model_dir: Optional[str] = None) -> None:
-        root = Path(model_dir).expanduser().resolve() if model_dir else _model_root()
-        model_path = root / "sensevoice" / "model.int8.onnx"
-        if not model_path.is_file():
-            model_path = root / "sensevoice" / "model.onnx"
-        tokens_path = root / "sensevoice" / "tokens.txt"
-        vad_path = root / "vad" / "silero_vad.onnx"
-        for path in (model_path, tokens_path, vad_path):
-            if not path.is_file():
-                raise SystemExit(f"Missing SenseVoice model file: {path}")
-
-        LOGGER.info("Loading SenseVoice model from %s", model_path)
-        # The live ASR worker and the saved-audio transcription worker share
-        # this recognizer. Serialize decode calls so the ONNX runtime is never
-        # entered from two threads at once.
-        self._decode_lock = threading.Lock()
-        self.recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
-            model=str(model_path),
-            tokens=str(tokens_path),
-            num_threads=SENSEVOICE_NUM_THREADS,
-            use_itn=True,
-            language=SENSEVOICE_LANGUAGE,
-            debug=False,
-        )
-
-        vad_config = sherpa_onnx.VadModelConfig()
-        vad_config.silero_vad.model = str(vad_path)
-        vad_config.silero_vad.threshold = SENSEVOICE_VAD_THRESHOLD
-        vad_config.silero_vad.min_silence_duration = (
-            SENSEVOICE_VAD_MIN_SILENCE_SECONDS
-        )
-        vad_config.silero_vad.min_speech_duration = (
-            SENSEVOICE_VAD_MIN_SPEECH_SECONDS
-        )
-        vad_config.silero_vad.max_speech_duration = (
-            SENSEVOICE_VAD_MAX_SPEECH_SECONDS
-        )
-        vad_config.sample_rate = SAMPLE_RATE
-        vad_config.num_threads = 1
-        vad_config.provider = "cpu"
-        self.vad = sherpa_onnx.VoiceActivityDetector(
-            vad_config, buffer_size_in_seconds=30
-        )
-
-        self.total_samples = 0
-        self.last_partial_time = 0.0
-        self.last_partial_text = ""
-        self.audio_diagnostics = AudioDiagnostics()
-        self.last_speech_state = False
-        LOGGER.info(
-            "SenseVoice ready (VAD threshold=%.2f, min_silence=%.2fs, "
-            "rms_gate=%.4f).",
-            SENSEVOICE_VAD_THRESHOLD,
-            SENSEVOICE_VAD_MIN_SILENCE_SECONDS,
-            SENSEVOICE_RMS_THRESHOLD,
-        )
-
-        self.streaming = None
-        self.last_streaming_text = ""
-        if config.USE_STREAMING_PARTIALS:
-            stream_dir = config.STREAMING_MODEL_DIR or str(
-                root / config.STREAMING_MODEL_SUBDIR
-            )
-            try:
-                self.streaming = streaming_asr.StreamingRecognizer(
-                    stream_dir, config.STREAMING_NUM_THREADS
-                )
-                LOGGER.info("Streaming partials enabled: %s", stream_dir)
-            except Exception as exc:
-                LOGGER.warning("Streaming partials disabled: %s", exc)
-        else:
-            LOGGER.info("Streaming partials disabled by USE_STREAMING_PARTIALS")
-
-    def transcribe(self, samples: np.ndarray) -> str:
-        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
-        if audio.size < int(0.2 * SAMPLE_RATE):
-            return ""
-        with self._decode_lock:
-            stream = self.recognizer.create_stream()
-            stream.accept_waveform(SAMPLE_RATE, audio)
-            self.recognizer.decode_stream(stream)
-            raw_text = stream.result.text
-        print(f"[ASR] Raw text: {raw_text!r}", file=sys.stderr, flush=True)
-        return _strip_sensevoice_tags(raw_text)
-
-    def transcribe_file(
-        self,
-        samples: np.ndarray,
-        chunk_seconds: float = 30.0,
-    ) -> str:
-        """Transcribe a long recording without exceeding the model's memory.
-
-        Audio is decoded in roughly 30-second windows. Each boundary is nudged
-        to the quietest point within two seconds so a word is not cut in half.
-        This is the fallback used when the VAD is unavailable.
-        """
-        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
-        if audio.size == 0:
-            return ""
-
-        chunk_samples = max(int(chunk_seconds * SAMPLE_RATE), SAMPLE_RATE)
-        minimum_samples = int(5.0 * SAMPLE_RATE)
-        texts: List[str] = []
-        position = 0
-        total = audio.size
-
-        while position < total:
-            end = min(total, position + chunk_samples)
-            if end < total:
-                end = self._find_silence_boundary(audio, end)
-                if end < position + minimum_samples:
-                    end = min(total, position + chunk_samples)
-
-            chunk = audio[position:end]
-            position = end
-            if chunk.size < int(0.2 * SAMPLE_RATE):
-                continue
-
-            # Skip near-silent windows. SenseVoice otherwise invents a short
-            # phrase from room noise on long pauses.
-            rms = _audio_rms(chunk)
-            if rms < SENSEVOICE_TRANSCRIBE_MIN_RMS:
-                continue
-
-            text = self.transcribe(chunk).strip()
-            if text:
-                texts.append(text)
-
-        return " ".join(texts).strip()
-
-    def transcribe_vad(
-        self,
-        samples: np.ndarray,
-        chunk_seconds: float = 30.0,
-    ) -> str:
-        """Transcribe only VAD-confirmed speech, capped at ~30 second chunks.
-
-        Silero discards room noise and long pauses, which prevents SenseVoice
-        from inventing text on silence. Each speech segment is then decoded
-        through the normal 30-second splitter so a long utterance can never be
-        handed to the offline recognizer as one huge array.
-        """
-        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
-        if audio.size == 0:
-            return ""
-
-        vad = getattr(self, "vad", None)
-        if vad is None:
-            return self.transcribe_file(audio, chunk_seconds=chunk_seconds)
-
-        minimum_samples = int(0.2 * SAMPLE_RATE)
-        # Silero starts a segment a little after the first phoneme. Prepend the
-        # same gap from the original audio so the first word is not clipped.
-        prefix_samples = int(0.25 * SAMPLE_RATE)
-        texts: List[str] = []
-
-        def drain_segments() -> None:
-            while not vad.empty():
-                segment = vad.front
-                # The front reference is invalidated by pop().
-                segment_samples = np.asarray(
-                    segment.samples, dtype=np.float32
-                ).copy()
-                segment_start = int(getattr(segment, "start", 0) or 0)
-                vad.pop()
-                if segment_start > 0:
-                    prefix_start = max(0, segment_start - prefix_samples)
-                    prefix = audio[prefix_start:segment_start]
-                    if prefix.size:
-                        segment_samples = np.concatenate(
-                            [prefix, segment_samples]
-                        )
-                if segment_samples.size < minimum_samples:
-                    continue
-                if _audio_rms(segment_samples) < SENSEVOICE_TRANSCRIBE_MIN_RMS:
-                    continue
-                text = self.transcribe_file(
-                    segment_samples, chunk_seconds=chunk_seconds
-                ).strip()
-                if text:
-                    texts.append(text)
-
-        try:
-            vad.reset()
-        except Exception:
-            LOGGER.debug("Could not reset VAD for file transcription", exc_info=True)
-
-        block = max(int(0.5 * SAMPLE_RATE), 1)
-        for start in range(0, audio.size, block):
-            vad.accept_waveform(audio[start : start + block])
-            drain_segments()
-
-        vad.flush()
-        drain_segments()
-        return " ".join(texts).strip()
-
-    @staticmethod
-    def _find_silence_boundary(
-        audio: np.ndarray,
-        target: int,
-        search_seconds: float = 2.0,
-        window_seconds: float = 0.06,
-    ) -> int:
-        """Return the quietest sample position near ``target``."""
-        half = int(search_seconds * SAMPLE_RATE)
-        window = max(1, int(window_seconds * SAMPLE_RATE))
-        start = max(0, target - half)
-        stop = min(audio.size, target + half)
-        if stop - start <= window:
-            return target
-
-        best = target
-        best_energy = float("inf")
-        for offset in range(start, stop - window, window):
-            energy = float(np.mean(np.square(audio[offset : offset + window])))
-            if energy < best_energy:
-                best_energy = energy
-                best = offset + window // 2
-        return best
-
-    def transcribe_wav(
-        self,
-        path: str,
-        chunk_seconds: float = 30.0,
-    ) -> str:
-        """Load a 16 kHz mono PCM16 WAV file and transcribe all of it."""
-        with wave.open(path, "rb") as wav:
-            if (
-                wav.getframerate() != SAMPLE_RATE
-                or wav.getnchannels() != 1
-                or wav.getsampwidth() != 2
-            ):
-                raise ValueError(
-                    f"{path} must be 16 kHz mono PCM16 "
-                    f"(got {wav.getframerate()} Hz, "
-                    f"{wav.getnchannels()} channel(s), "
-                    f"{wav.getsampwidth() * 8}-bit)"
-                )
-            frames = wav.readframes(wav.getnframes())
-
-        samples = (
-            np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-        )
-        # Short clips benefit from VAD filtering because they often contain
-        # only room noise. Long sermons use the bounded 30-second splitter so a
-        # single continuous VAD segment cannot grow into a huge Python list.
-        duration = samples.size / float(SAMPLE_RATE)
-        if duration <= 60.0 and getattr(self, "vad", None) is not None:
-            return self.transcribe_vad(samples, chunk_seconds=chunk_seconds)
-        return self.transcribe_file(samples, chunk_seconds=chunk_seconds)
-
-    def accept_audio(
-        self,
-        samples,
-        on_partial,
-        on_final,
-        worker=None,
-        on_streaming_text=None,
-    ) -> None:
-        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
-        if audio.size == 0:
-            return
-
-        # Dual pipeline: the streaming transducer runs on every chunk for
-        # instant direct-reference detection; SenseVoice remains the final.
-        if self.streaming is not None and on_streaming_text is not None:
-            try:
-                stream_text = self.streaming.accept(audio)
-                if stream_text and stream_text != self.last_streaming_text:
-                    self.last_streaming_text = stream_text
-                    on_streaming_text(stream_text)
-                if self.streaming.is_endpoint():
-                    self.streaming.reset()
-                    self.last_streaming_text = ""
-            except Exception:
-                LOGGER.exception("Streaming ASR decode failed")
-
-        self.audio_diagnostics.observe(audio)
-
-        self.total_samples += audio.size
-        now = self.total_samples / SAMPLE_RATE
-        self.vad.accept_waveform(audio)
-        speech = self.vad.is_speech_detected()
-        if speech != self.last_speech_state:
-            self.last_speech_state = speech
-            if _debug_asr_enabled():
-                print(
-                    f"[ASR] VAD speech={speech}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-        self._drain_finals(on_final, worker)
-
-        if not speech:
-            self.last_partial_text = ""
-            return
-
-        if now - self.last_partial_time < SENSEVOICE_PARTIAL_INTERVAL_SECONDS:
-            return
-
-        try:
-            segment = self.vad.current_segment
-            partial_audio = np.asarray(segment.samples, dtype=np.float32)
-        except Exception:
-            LOGGER.debug("Could not read the in-progress VAD segment", exc_info=True)
-            return
-
-        if partial_audio.size < int(0.4 * SAMPLE_RATE):
-            return
-
-        partial_rms = _audio_rms(partial_audio)
-        if partial_rms < SENSEVOICE_RMS_THRESHOLD:
-            if _debug_asr_enabled():
-                print(
-                    f"[ASR] Skipped low-level partial "
-                    f"(rms={partial_rms:.4f} < {SENSEVOICE_RMS_THRESHOLD:.4f})",
-                    file=sys.stderr,
-                    flush=True,
-                )
-            return
-
-        if worker is not None:
-            worker.submit_partial(partial_audio)
-        else:
-            text = self.transcribe(partial_audio)
-            if text and text != self.last_partial_text:
-                self.last_partial_text = text
-                on_partial(text)
-        self.last_partial_time = now
-
-    def _drain_finals(self, on_final, worker=None) -> None:
-        while not self.vad.empty():
-            segment = self.vad.front
-            # The front reference is invalidated by pop(); copy the samples
-            # before advancing the VAD queue.
-            samples = np.asarray(segment.samples, dtype=np.float32).copy()
-            self.vad.pop()
-            rms = _audio_rms(samples)
-            if rms < SENSEVOICE_RMS_THRESHOLD:
-                # Silero occasionally emits a short noise burst as "speech".
-                # Feeding that to SenseVoice is what produces wild
-                # hallucinations, so drop low-energy segments entirely.
-                if _debug_asr_enabled():
-                    print(
-                        f"[ASR] Skipped low-level segment "
-                        f"(rms={rms:.4f} < {SENSEVOICE_RMS_THRESHOLD:.4f})",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                self.last_partial_text = ""
-                continue
-            if worker is not None:
-                worker.submit_final(samples)
-            else:
-                text = self.transcribe(samples)
-                if text:
-                    on_final(text)
-            self.last_partial_text = ""
-
-    def flush(self, on_final, worker=None) -> None:
-        # End the in-progress utterance so the VAD emits its final segment.
-        silence_seconds = max(0.5, SENSEVOICE_VAD_MIN_SILENCE_SECONDS + 0.2)
-        silence = np.zeros(int(SAMPLE_RATE * silence_seconds), dtype=np.float32)
-        self.vad.accept_waveform(silence)
-        self._drain_finals(on_final, worker)
-        self.vad.flush()
-        self._drain_finals(on_final, worker)
-        self.last_partial_text = ""
-        if self.streaming is not None:
-            self.streaming.reset()
-            self.last_streaming_text = ""
-
-
-def _final_update(text: str) -> ASRUpdate:
-    # SenseVoice is CTC-only and does not expose per-word confidences.  Treat
-    # final segments as high confidence so the existing deterministic parser
-    # and queue gate keep working unchanged.
-    words = [(word, 0.95) for word in text.split() if word]
-    return ASRUpdate(time=time.monotonic(), text=text, words=words, guess=[])
-
-
 def _log_paraphrase_status() -> None:
     status = PARAPHRASE_MATCHER.status()
-    if status["ready"]:
-        LOGGER.info(
-            "Paraphrase matching ready: translation=%s verses=%d",
-            status["translation"],
-            status["verses"],
-        )
-    else:
-        LOGGER.info(
-            "Paraphrase matching disabled (translation=%s, no accessible "
-            "Bible database).",
-            status["translation"],
-        )
-
-
-def _make_callbacks(state: EngineState, broadcast_partials: bool = True):
-    if state.paraphrase_scanner is None:
-        state.paraphrase_scanner = paraphrase_matcher.ParaphraseScanner(
-            PARAPHRASE_MATCHER,
-            on_match=lambda match: _apply_paraphrase_match(state, match),
-        )
-    scanner = state.paraphrase_scanner
-
-    def useful(text: str) -> bool:
-        # This is an English scripture parser.  SenseVoice occasionally emits
-        # an all-Japanese/CJK fragment for noise or silence; do not send those
-        # to the transcript pane.
-        return bool(re.search(r"[A-Za-z]", text))
-
-    def on_partial(text: str) -> None:
-        text = phonetic_parser.normalize_text(text.strip())
-        if not text or not useful(text):
-            return
-        if _debug_asr_enabled():
-            print(f"[ASR] partial text={text!r}", file=sys.stderr, flush=True)
-        send_transcript_update(text, "")
-        if broadcast_partials:
-            bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": text})
-        # Direct references must not wait for the VAD final segment.
-        _maybe_emit_partial_reference(state, text, time.monotonic())
-        scanner.feed_partial(text)
-
-    def on_streaming_text(text: str) -> None:
-        text = phonetic_parser.normalize_text(text.strip())
-        if not text or not useful(text):
-            return
-        bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": text})
-        # Instant direct-reference path; the paraphrase scanner stays on the
-        # higher-quality SenseVoice partials/finals.
-        _maybe_emit_partial_reference(
-            state, text, time.monotonic(), source="streaming"
-        )
-
-    def on_final(text: str) -> None:
-        text = phonetic_parser.normalize_text(text.strip())
-        if not text or not useful(text):
-            return
-        update = _final_update(text)
-        if _debug_asr_enabled():
-            print(f"[ASR] update={update!r}", file=sys.stderr, flush=True)
-            print(f"[ASR] update.text={update.text!r}", file=sys.stderr, flush=True)
-            print(f"[ASR] update.words={update.words!r}", file=sys.stderr, flush=True)
-            print(f"[ASR] update.guess={update.guess!r}", file=sys.stderr, flush=True)
-        process_update(update, state)
-        scanner.feed_final(text)
-
-    return on_partial, on_final, on_streaming_text
-
-
-def run_microphone(
-    duration: Optional[float] = None,
-    device: Optional[int] = None,
-    model_dir: Optional[str] = None,
-    quiet: bool = False,
-) -> EngineState:
-    """Capture the microphone for ``duration`` seconds (None = until Ctrl+C)."""
-    _log_paraphrase_status()
-    try:
-        import sounddevice as sd
-    except ImportError as exc:  # pragma: no cover
-        raise SystemExit(
-            "sounddevice is not installed. Run: pip install -r requirements.txt"
-        ) from exc
-
-    _log_input_device(sd, device)
-
-    engine = SenseVoiceEngine(model_dir)
-    state = EngineState(quiet=quiet)
-    streaming_enabled = getattr(engine, "streaming", None) is not None
-    on_partial, on_final, on_streaming_text = _make_callbacks(
-        state, broadcast_partials=not streaming_enabled
-    )
-    partial_worker = PartialASRWorker(
-        engine.transcribe, on_partial, on_final
-    )
-    chunker = FixedChunker()
-
-    audio_queue: "queue.Queue[np.ndarray]" = queue.Queue()
-
-    def callback(indata, frames, time_info, status) -> None:
-        if status:
-            LOGGER.warning("Audio input status: %s", status)
-        for chunk in chunker.push(indata.copy().reshape(-1)):
-            audio_queue.put(chunk)
-
     LOGGER.info(
-        "Listening on device %s at %d Hz, %d ms chunks. Press Ctrl+C to stop.",
-        "default" if device is None else device,
-        SAMPLE_RATE,
-        CHUNK_SAMPLES * 1000 // SAMPLE_RATE,
+        "Paraphrase index: translation=%s ready=%s verses=%s",
+        status.get("translation"),
+        status.get("ready"),
+        status.get("verses"),
     )
-
-    engine.audio_diagnostics.reset()
-
-    started = time.monotonic()
-    try:
-        with sd.InputStream(
-            samplerate=SAMPLE_RATE,
-            channels=1,
-            dtype="float32",
-            blocksize=CHUNK_SAMPLES,
-            device=device,
-            callback=callback,
-        ):
-            while duration is None or (time.monotonic() - started) < duration:
-                try:
-                    chunk = audio_queue.get(timeout=1.0)
-                except queue.Empty:
-                    continue
-                _accept_audio(
-                    engine,
-                    chunk,
-                    on_partial,
-                    on_final,
-                    partial_worker,
-                    on_streaming_text,
-                )
-    except KeyboardInterrupt:
-        LOGGER.info("Stopping microphone capture ...")
-    finally:
-        _flush_chunker(
-            engine,
-            chunker,
-            on_partial,
-            on_final,
-            partial_worker,
-            on_streaming_text,
-        )
-        engine.flush(on_final, partial_worker)
-        partial_worker.wait_idle(3.0)
-        partial_worker.stop()
-        if state.paraphrase_scanner is not None:
-            state.paraphrase_scanner.wait_for_pending(2.0)
-            state.paraphrase_scanner.stop()
-
-    # Let a reference queued by the final segment auto-display before returning.
-    state.trigger.wait()
-
-    LOGGER.info(
-        "Finished. detected=%d sent=%d confidence_rejected=%d duplicate_suppressed=%d",
-        state.detected,
-        state.sent,
-        state.rejected_confidence,
-        state.rejected_duplicate,
-    )
-    return state
-
-
-def run_audio_samples(
-    samples: Iterable[float],
-    model_dir: Optional[str] = None,
-    quiet: bool = False,
-) -> EngineState:
-    """Stream a pre-recorded 16 kHz mono float array (used by tests/--wav)."""
-    _log_paraphrase_status()
-    engine = SenseVoiceEngine(model_dir)
-    state = EngineState(quiet=quiet)
-    streaming_enabled = getattr(engine, "streaming", None) is not None
-    on_partial, on_final, on_streaming_text = _make_callbacks(
-        state, broadcast_partials=not streaming_enabled
-    )
-    partial_worker = PartialASRWorker(
-        engine.transcribe, on_partial, on_final
-    )
-    chunker = FixedChunker()
-
-    audio = np.asarray(list(samples), dtype=np.float32).reshape(-1)
-    for chunk in chunker.push(audio):
-        _accept_audio(
-            engine,
-            chunk,
-            on_partial,
-            on_final,
-            partial_worker,
-            on_streaming_text,
-        )
-    _flush_chunker(
-        engine,
-        chunker,
-        on_partial,
-        on_final,
-        partial_worker,
-        on_streaming_text,
-    )
-    engine.flush(on_final, partial_worker)
-    partial_worker.wait_idle(3.0)
-    partial_worker.stop()
-
-    if state.paraphrase_scanner is not None:
-        state.paraphrase_scanner.wait_for_pending(2.0)
-        state.paraphrase_scanner.stop()
-
-    # Honor the same quiet-period delay as the live microphone so the --wav
-    # harness exercises the real queue -> trigger flow.
-    state.trigger.wait()
-
-    LOGGER.info(
-        "Finished file. detected=%d sent=%d confidence_rejected=%d duplicate_suppressed=%d",
-        state.detected,
-        state.sent,
-        state.rejected_confidence,
-        state.rejected_duplicate,
-    )
-    return state
-
-
-# ---------------------------------------------------------------------------
-# Headless stdin control
-# ---------------------------------------------------------------------------
-
-EVENT_PREFIX = "ZOE_EVENT:"
 
 
 def _emit_event(name: str, detail: str = "") -> None:
-    """Send a control event to the parent process on stdout.
-
-    Events are intentionally a separate line-based protocol so they can never
-    be confused with transcript text.
-    """
-    payload = f"{EVENT_PREFIX} {name}"
-    if detail:
-        payload = f"{payload} {detail}"
-    print(payload, file=sys.stdout, flush=True)
-
-
-def _log_stats(state: EngineState, label: str) -> None:
-    LOGGER.info(
-        "%s. detected=%d sent=%d confidence_rejected=%d duplicate_suppressed=%d",
-        label,
-        state.detected,
-        state.sent,
-        state.rejected_confidence,
-        state.rejected_duplicate,
-    )
-
-
-def _emit_session_summary(state: EngineState) -> None:
-    """Send the finalized session transcript for the Sermon Notes pane."""
-    text = " ".join(part for part in state.session_text if part).strip()
-    LOGGER.info("Session summary ready: %d characters", len(text))
-    bridge.broadcast({"type": "SESSION_SUMMARY", "text": text})
-
-
-class MicrophoneListener:
-    """Owns one background microphone session driven by START/STOP commands.
-
-    A single worker thread waits for ``start()``.  While listening it feeds
-    80 ms chunks to the SenseVoice/VAD engine until ``stop()`` flips the desired
-    state.  Using a condition variable rather than spawning a thread per toggle
-    makes rapid ON/OFF changes safe: the last command wins, and a slow model
-    load is abandoned cleanly if STOP arrives first.
-    """
-
-    def __init__(
-        self,
-        model_dir: Optional[str] = None,
-        device: Optional[int] = None,
-        quiet: bool = False,
-    ) -> None:
-        self.model_dir = model_dir
-        self.device = device
-        self.quiet = quiet
-
-        self._engine = None
-        self._engine_lock = threading.Lock()
-        self._condition = threading.Condition()
-        self._desired = False
-        self._record_requested = False
-        self._recording = False
-        self._session_active = False
-        self._shutdown = False
-        self._thread = threading.Thread(
-            target=self._run, name="zoe-microphone", daemon=True
-        )
-        self._thread.start()
-
-    # -- public control -----------------------------------------------------
-
-    def start(self, record: bool = False) -> None:
-        with self._condition:
-            if self._shutdown:
-                return
-            if record and self._session_active and not self._recording:
-                # A session is already running without a WAV writer. Restarting
-                # from inside the control thread is unsafe, so ask the operator
-                # to stop first instead of silently recording nothing.
-                reject = True
-            else:
-                reject = False
-                self._record_requested = record
-                self._desired = True
-                self._condition.notify_all()
-        if reject:
-            bridge.broadcast(
-                {
-                    "type": "RECORDING_ERROR",
-                    "message": "Stop the current audio session before recording.",
-                }
-            )
-            LOGGER.warning("Rejected START_RECORDING while already listening.")
-            return
-        LOGGER.info("Microphone listen requested (record=%s).", record)
-
-    def stop(self) -> None:
-        with self._condition:
-            self._desired = False
-            self._condition.notify_all()
-        LOGGER.info("Microphone stop requested.")
-
-    def is_recording(self) -> bool:
-        with self._condition:
-            return self._recording
-
-    def is_session_active(self) -> bool:
-        with self._condition:
-            return self._session_active
-
-    def transcribe_saved_audio(self, path: Optional[str] = None) -> str:
-        """Transcribe the last recording offline, in ~30 second windows."""
-        if self.is_session_active():
-            raise RuntimeError("Stop the recording before transcribing.")
-        target = path or RECORDING_PATH
-        if not os.path.exists(target):
-            raise FileNotFoundError(f"No recording found at {target}")
-        engine = self._get_engine()
-        LOGGER.info("Transcribing saved audio from %s", target)
-        return engine.transcribe_wav(target)
-
-    def shutdown(self) -> None:
-        with self._condition:
-            self._desired = False
-            self._shutdown = True
-            self._condition.notify_all()
-        if self._thread is not threading.current_thread():
-            self._thread.join(timeout=15.0)
-            if self._thread.is_alive():
-                LOGGER.warning("Microphone thread did not stop within 15 seconds.")
-
-    # -- worker -------------------------------------------------------------
-
-    def _is_desired(self) -> bool:
-        with self._condition:
-            return self._desired and not self._shutdown
-
-    def _run(self) -> None:
-        while True:
-            with self._condition:
-                while not self._desired and not self._shutdown:
-                    self._condition.wait()
-                if self._shutdown:
-                    return
-                self._session_active = True
-            try:
-                self._listen_session()
-            except Exception:
-                # Never let the control worker die.
-                LOGGER.exception("Unexpected microphone listener failure")
-                self._fail("unexpected listener failure")
-            finally:
-                with self._condition:
-                    self._session_active = False
-                    self._recording = False
-
-    def _listen_session(self) -> None:
-        _emit_event("LISTENING_STARTING")
-        bridge.set_listening(False)
-        LOGGER.info("Starting microphone session ...")
-
-        try:
-            import sounddevice as sd
-        except ImportError:
-            self._fail(
-                "sounddevice is not installed; run pip install -r requirements.txt"
-            )
-            return
-
-        _log_input_device(sd, self.device)
-
-        try:
-            engine = self._get_engine()
-        except SystemExit as exc:
-            self._fail(str(exc))
-            return
-        except Exception as exc:  # pragma: no cover - environment dependent
-            LOGGER.exception("Failed to load SenseVoice")
-            self._fail(f"could not load SenseVoice: {exc}")
-            return
-
-        # STOP may have arrived while the model was loading.
-        if not self._is_desired():
-            LOGGER.info("Stop requested before the microphone opened.")
-            _emit_event("LISTENING_STOPPED")
-            bridge.set_listening(False)
-            return
-
-        with self._condition:
-            record = self._record_requested
-
-        sink: Optional[_RecordingSink] = None
-        if record:
-            sink = _RecordingSink(RECORDING_PATH)
-            try:
-                sink.open()
-            except Exception as exc:
-                LOGGER.exception("Could not open recording file")
-                bridge.broadcast(
-                    {
-                        "type": "RECORDING_ERROR",
-                        "message": f"Could not open {RECORDING_PATH}: {exc}",
-                    }
-                )
-                self._fail(f"could not open recording file: {exc}")
-                return
-            with self._condition:
-                self._recording = True
-            bridge.broadcast(
-                {"type": "RECORDING_STARTED", "path": RECORDING_PATH}
-            )
-            LOGGER.info("Recording microphone audio to %s", RECORDING_PATH)
-
-        state = EngineState(quiet=self.quiet)
-        streaming_enabled = getattr(engine, "streaming", None) is not None
-        on_partial, on_final, on_streaming_text = _make_callbacks(
-            state, broadcast_partials=not streaming_enabled
-        )
-        partial_worker = PartialASRWorker(
-            engine.transcribe, on_partial, on_final
-        )
-        chunker = FixedChunker()
-        audio_queue: "queue.Queue[np.ndarray]" = queue.Queue()
-        listening = False
-
-        def callback(indata, frames, time_info, status) -> None:
-            if status:
-                LOGGER.warning("Audio input status: %s", status)
-            # Copy because PortAudio reuses the buffer, then emit exact 80 ms
-            # chunks regardless of the block size PortAudio chose.
-            for chunk in chunker.push(indata.copy().reshape(-1)):
-                audio_queue.put(chunk)
-                if sink is not None:
-                    sink.write(chunk)
-
-        def finish_recording() -> None:
-            nonlocal sink
-            if sink is None:
-                return
-            info = sink.close()
-            sink = None
-            with self._condition:
-                self._recording = False
-                # The WAV is fully closed, so transcription may start as soon
-                # as the UI receives AUDIO_SAVED even if the worker thread has
-                # not unwound yet.
-                self._session_active = False
-            if info is not None:
-                LOGGER.info(
-                    "Saved %.2f s of audio to %s",
-                    info["duration"],
-                    info["path"],
-                )
-                bridge.broadcast({"type": "AUDIO_SAVED", **info})
-
-        engine.audio_diagnostics.reset()
-
-        try:
-            with sd.InputStream(
-                samplerate=SAMPLE_RATE,
-                channels=1,
-                dtype="float32",
-                blocksize=CHUNK_SAMPLES,
-                device=self.device,
-                callback=callback,
-            ):
-                listening = True
-                LOGGER.info(
-                    "Listening on device %s at %d Hz, %d ms chunks.",
-                    "default" if self.device is None else self.device,
-                    SAMPLE_RATE,
-                    CHUNK_SAMPLES * 1000 // SAMPLE_RATE,
-                )
-                _emit_event("LISTENING_STARTED")
-                bridge.set_listening(True)
-
-                while self._is_desired():
-                    try:
-                        chunk = audio_queue.get(timeout=0.25)
-                    except queue.Empty:
-                        continue
-                    _accept_audio(
-                        engine,
-                        chunk,
-                        on_partial,
-                        on_final,
-                        partial_worker,
-                        on_streaming_text,
-                    )
-        except Exception as exc:  # pragma: no cover - environment dependent
-            LOGGER.error("Microphone session failed: %s", exc)
-            if listening:
-                try:
-                    _flush_chunker(
-                        engine,
-                        chunker,
-                        on_partial,
-                        on_final,
-                        partial_worker,
-                        on_streaming_text,
-                        on_audio=sink.write if sink is not None else None,
-                    )
-                    engine.flush(on_final, partial_worker)
-                except Exception:
-                    LOGGER.debug("Could not finalize SenseVoice stream", exc_info=True)
-            partial_worker.wait_idle(3.0)
-            partial_worker.stop()
-            if state.paraphrase_scanner is not None:
-                state.paraphrase_scanner.stop()
-            # Keep the partial session notes even when the device failed.
-            _emit_session_summary(state)
-            # The operator did not ask to display anything; leave the verse
-            # queued for a manual push.
-            state.trigger.cancel()
-            finish_recording()
-            self._fail(f"microphone error: {exc}")
-            return
-        else:
-            # Normal stop.
-            try:
-                _flush_chunker(
-                    engine,
-                    chunker,
-                    on_partial,
-                    on_final,
-                    partial_worker,
-                    on_streaming_text,
-                    on_audio=sink.write if sink is not None else None,
-                )
-                engine.flush(on_final, partial_worker)
-            except Exception:
-                LOGGER.debug("Could not finalize SenseVoice stream", exc_info=True)
-
-            partial_worker.wait_idle(3.0)
-            partial_worker.stop()
-
-            if state.paraphrase_scanner is not None:
-                state.paraphrase_scanner.wait_for_pending(2.0)
-                state.paraphrase_scanner.stop()
-
-            # Stopping the listener cancels the auto-display; the queued verse
-            # is still available in the UI for a manual push.
-            state.trigger.cancel()
-
-            _emit_session_summary(state)
-            _log_stats(state, "Finished listening")
-            LOGGER.info("Microphone session stopped.")
-            _emit_event("LISTENING_STOPPED")
-            bridge.set_listening(False)
-        finally:
-            finish_recording()
-
-    def _get_engine(self):
-        with self._engine_lock:
-            if self._engine is None:
-                self._engine = SenseVoiceEngine(self.model_dir)
-            return self._engine
-
-    def _fail(self, message: str) -> None:
-        # Force the desired state off so the worker waits for a fresh START
-        # instead of retrying a failing device in a tight loop.
-        with self._condition:
-            self._desired = False
-        LOGGER.error("Zoe Engine listening failed: %s", message)
-        _emit_event("LISTENING_FAILED", message.replace("\n", " "))
-        bridge.set_listening(False)
-
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
+    suffix = f" {detail}" if detail else ""
+    print(f"ZOE_EVENT: {name}{suffix}", flush=True)
+    LOGGER.info("Event: %s%s", name, suffix)
 
 
 def _configure_logging(verbose: bool) -> None:
@@ -2252,115 +823,107 @@ def run_headless(
 
     Supported commands (one per line)::
 
-        START_LISTENING   load SenseVoice if needed and open the microphone
-        STOP_LISTENING    stop the stream and release the microphone
-        START_RECORDING   open the microphone and write a 16 kHz mono WAV
-        STOP_RECORDING    close the WAV and broadcast AUDIO_SAVED
-        TRANSCRIBE_AUDIO  transcribe the saved WAV offline with SenseVoice
+        START_RECORDING   open the Muse realtime stream and microphone
+        STOP_RECORDING    end the Muse stream and release the microphone
+        SET_ASR_KEY       update the Muse API key
         PING              reply with ``ZOE_EVENT: PONG``
 
-    The model is loaded lazily on the first START, so Zoe Studio starts
-    quickly and an audio/model problem never blocks application startup.
+    The microphone is opened lazily on the first START, so Zoe Studio starts
+    quickly and an audio/API problem never blocks application startup.
 
     The same commands are also accepted over the WebSocket bridge on
-    ``ws://127.0.0.1:17893``.
+    ``ws://127.0.0.1:17893``.  ``START_LISTENING``/``STOP_LISTENING`` remain
+    accepted as aliases for older clients.
     """
     LOGGER.info("Zoe Engine starting in headless mode (stdin + WebSocket control).")
     _log_paraphrase_status()
     print(
         "Zoe Engine started in headless mode. "
-        "Waiting for START_LISTENING/STOP_LISTENING...",
+        "Waiting for START_RECORDING/STOP_RECORDING...",
         flush=True,
     )
 
     stop = threading.Event()
-    listener = MicrophoneListener(model_dir=model_dir, device=device, quiet=quiet)
+    state = EngineState(quiet=quiet)
+    state.paraphrase_scanner = paraphrase_matcher.ParaphraseScanner(
+        PARAPHRASE_MATCHER,
+        on_match=lambda match: _apply_paraphrase_match(state, match),
+    )
+    scanner = state.paraphrase_scanner
 
-    transcription_lock = threading.Lock()
-    transcribing = False
+    def on_partial(text: str) -> None:
+        # Muse partials are cumulative: the UI replaces the gray interim text.
+        # An empty string clears it at a turn boundary.
+        clean = phonetic_parser.normalize_text((text or "").strip())
+        bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": clean})
+        if clean:
+            # The scanner expects the complete current turn, which is exactly
+            # what a cumulative Muse partial carries.
+            scanner.feed_partial(clean)
 
-    def start_transcription() -> None:
-        nonlocal transcribing
-        with transcription_lock:
-            if transcribing:
-                bridge.broadcast(
-                    {
-                        "type": "TRANSCRIPTION_ERROR",
-                        "message": "A transcription is already running.",
-                    }
-                )
-                return
-            if listener.is_session_active():
-                bridge.broadcast(
-                    {
-                        "type": "TRANSCRIPTION_ERROR",
-                        "message": "Stop the recording before transcribing.",
-                    }
-                )
-                return
-            if not os.path.exists(RECORDING_PATH):
-                bridge.broadcast(
-                    {
-                        "type": "TRANSCRIPTION_ERROR",
-                        "message": "No recording is available yet.",
-                    }
-                )
-                return
-            transcribing = True
-
-        bridge.broadcast(
-            {"type": "TRANSCRIPTION_STARTED", "path": RECORDING_PATH}
+    def on_final(text: str) -> None:
+        text = phonetic_parser.normalize_text((text or "").strip())
+        if not text:
+            return
+        words: List[Word] = [
+            (word, 0.97) for word in text.split() if word
+        ]
+        if not words:
+            return
+        # Each settled turn is new, so allow a repeated sentence to be
+        # broadcast again even if the operator said it verbatim.
+        state.last_live_guess = ""
+        state.last_live_settled = ""
+        process_update(
+            ASRUpdate(
+                time=time.monotonic(),
+                text=text,
+                words=words,
+                guess=[],
+            ),
+            state,
         )
-        LOGGER.info("Transcription requested for %s", RECORDING_PATH)
+        scanner.feed_final(text)
 
-        def work() -> None:
-            nonlocal transcribing
-            try:
-                text = listener.transcribe_saved_audio(RECORDING_PATH)
-                bridge.broadcast({"type": "SESSION_SUMMARY", "text": text})
-                bridge.broadcast({"type": "TRANSCRIPTION_DONE", "text": text})
-                LOGGER.info("Transcription finished: %d characters", len(text))
-            except Exception as exc:
-                LOGGER.exception("Saved-audio transcription failed")
-                bridge.broadcast(
-                    {"type": "TRANSCRIPTION_ERROR", "message": str(exc)}
-                )
-            finally:
-                with transcription_lock:
-                    transcribing = False
+    def on_state(active: bool) -> None:
+        if active:
+            bridge.broadcast({"type": "RECORDING_STARTED"})
+        bridge.set_listening(active)
 
-        threading.Thread(
-            target=work, name="zoe-transcribe", daemon=True
-        ).start()
+    def on_error(message: str) -> None:
+        LOGGER.warning("Muse live error: %s", message)
+        bridge.broadcast({"type": "ASR_ERROR", "message": message})
+        bridge.set_listening(False)
+
+    def on_status(message: str) -> None:
+        if message:
+            LOGGER.info("Muse status: %s", message)
+        bridge.broadcast({"type": "ASR_STATUS", "message": message or ""})
+
+    listener = MuseListener(
+        on_partial=on_partial,
+        on_final=on_final,
+        on_state=on_state,
+        on_error=on_error,
+        on_status=on_status,
+        device=device,
+        quiet=quiet,
+    )
 
     def handle_command(command: str) -> None:
-        if command == "START_LISTENING":
-            listener.start(record=False)
-        elif command == "STOP_LISTENING":
+        if command in {"START_RECORDING", "START_LISTENING"}:
+            listener.start()
+        elif command in {"STOP_RECORDING", "STOP_LISTENING"}:
             listener.stop()
-        elif command == "START_RECORDING":
-            if transcribing:
-                bridge.broadcast(
-                    {
-                        "type": "RECORDING_ERROR",
-                        "message": "Wait for transcription to finish before recording.",
-                    }
-                )
-            else:
-                listener.start(record=True)
-        elif command == "STOP_RECORDING":
-            listener.stop()
-        elif command == "TRANSCRIBE_AUDIO":
-            start_transcription()
         elif command == "PING":
             _emit_event("PONG")
-        else:
-            # Config commands are handled below, which receives the payload.
-            if command not in {
-                "SET_BIBLE_CONFIG",
-                "GET_BIBLE_CONFIG",
-            }:
-                LOGGER.warning("Unknown command: %r", command)
+        elif command not in {
+            "SET_ASR_KEY",
+            "SET_BIBLE_CONFIG",
+            "GET_BIBLE_CONFIG",
+            "SIMULATE_TRANSCRIPT",
+        }:
+            LOGGER.warning("Unknown command: %r", command)
 
     def handle_config(message: dict) -> None:
         command = str(message.get("command", "")).strip().upper()
@@ -2382,6 +945,24 @@ def run_headless(
             bridge.broadcast(
                 {"type": "BIBLE_CONFIG", **PARAPHRASE_MATCHER.status()}
             )
+        elif command == "SET_ASR_KEY":
+            key = message.get("apiKey") or message.get("api_key")
+            if isinstance(key, str):
+                listener.set_api_key(key)
+            bridge.broadcast(
+                {
+                    "type": "ASR_KEY_STATE",
+                    "configured": bool(listener.api_key),
+                }
+            )
+        elif command == "SIMULATE_TRANSCRIPT":
+            # Test hook: feed a sentence through the same settled-transcript
+            # path used by Muse. Useful for parser/UI verification without a
+            # cloud key; it never pretends to be live microphone audio.
+            text = str(message.get("text") or "").strip()
+            if text:
+                LOGGER.info("Simulated transcript: %s", text)
+                on_final(text)
 
     bridge.start(handle_command, handle_config)
     bridge.set_listening(False)
@@ -2432,6 +1013,9 @@ def run_headless(
         LOGGER.info("Headless shutdown requested.")
     finally:
         listener.shutdown()
+        if state.paraphrase_scanner is not None:
+            state.paraphrase_scanner.wait_for_pending(2.0)
+            state.paraphrase_scanner.stop()
         bridge.set_listening(False)
         bridge.stop()
 
@@ -2441,15 +1025,7 @@ def run_headless(
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Zoe Engine perception layer")
-    parser.add_argument(
-        "--model",
-        default=SENSEVOICE_MODEL_DIR,
-        help="SenseVoice model directory (defaults to bundled models)",
-    )
     parser.add_argument("--device", type=int, default=None, help="Input device index")
-    parser.add_argument(
-        "--duration", type=float, default=None, help="Stop after N seconds"
-    )
     parser.add_argument("--quiet", action="store_true", help="Hide per-update text")
     parser.add_argument("--verbose", action="store_true", help="Debug logging")
     parser.add_argument(
@@ -2458,57 +1034,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument(
         "--headless",
         action="store_true",
-        help="Start without the microphone and wait for START_LISTENING/STOP_LISTENING on stdin",
-    )
-    parser.add_argument(
-        "--debug-asr",
-        action="store_true",
-        help="Print raw SenseVoice updates and audio chunk sizes to stderr",
-    )
-    parser.add_argument(
-        "--wav",
-        default=None,
-        help="Transcribe a 16 kHz mono PCM16 WAV file and exit",
+        help="Wait for START_RECORDING/STOP_RECORDING on stdin and WebSocket",
     )
     args = parser.parse_args(argv)
 
-    if args.debug_asr:
-        os.environ["ZOE_DEBUG_ASR"] = "1"
-
     _configure_logging(args.verbose)
 
-    if args.wav:
-        import wave
-
-        try:
-            with wave.open(args.wav, "rb") as wav:
-                if (
-                    wav.getframerate() != SAMPLE_RATE
-                    or wav.getnchannels() != 1
-                    or wav.getsampwidth() != 2
-                ):
-                    raise SystemExit(
-                        f"{args.wav} must be 16 kHz mono PCM16 "
-                        f"(got {wav.getframerate()} Hz, "
-                        f"{wav.getnchannels()} channel(s), "
-                        f"{wav.getsampwidth() * 8}-bit)"
-                    )
-                frames = wav.readframes(wav.getnframes())
-        except (OSError, wave.Error) as exc:
-            raise SystemExit(f"Could not read {args.wav}: {exc}") from exc
-
-        samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-        state = run_audio_samples(
-            samples, model_dir=args.model or None, quiet=args.quiet
-        )
-        return 0 if state.sent else 1
-
     if args.headless:
-        return run_headless(
-            model_dir=args.model or None,
-            device=args.device,
-            quiet=args.quiet,
-        )
+        return run_headless(device=args.device, quiet=args.quiet)
 
     if args.list_devices:
         import sounddevice as sd
@@ -2516,13 +1049,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(sd.query_devices())
         return 0
 
-    run_microphone(
-        duration=args.duration,
-        device=args.device,
-        model_dir=args.model or None,
-        quiet=args.quiet,
+    print(
+        "Local ASR has been removed. Run with --headless; Zoe Studio streams "
+        "audio to Meta Muse Voice Transcribe.",
+        flush=True,
     )
-    return 0
+    return 1
 
 
 if __name__ == "__main__":
