@@ -1,8 +1,8 @@
-# Zoe Room
+# Room
 
 Live scripture detection and projection for church services.
 
-Zoe Room runs a local Silero VAD on the service microphone with a 10-second
+Room runs a local Silero VAD on the service microphone with a 10-second
 audio ring, a 500 ms speech confirmation, and a 150 ms pause cutoff. Only
 confirmed speech is sent to **Meta Muse Voice Transcribe**; silence and short
 noise bursts stay on the machine and are never billed. The live transcript is

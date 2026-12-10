@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Zoe Studio Lite",
+  "productName": "Room",
   "version": "1.0.3",
   "identifier": "com.zoestudio.lite",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Zoe Room",
+        "title": "Room",
         "width": 900,
         "height": 572,
         "minWidth": 900,
@@ -27,7 +27,7 @@
       },
       {
         "label": "splash",
-        "title": "Zoe Room",
+        "title": "Room",
         "url": "/splash.html",
         "width": 900,
         "height": 600,
@@ -46,7 +46,7 @@
       },
       {
         "label": "projector",
-        "title": "Zoe Room Projector",
+        "title": "Room Projector",
         "url": "/?view=projector",
         "width": 1280,
         "height": 720,

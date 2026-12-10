@@ -24,7 +24,7 @@ function ProjectorFooter({ color }: { color?: string }) {
       style={color ? { color, opacity: 0.38 } : undefined}
     >
       <img src={logo} alt="" className="size-6 opacity-60" draggable={false} />
-      Zoe Room
+      Room
     </div>
   );
 }

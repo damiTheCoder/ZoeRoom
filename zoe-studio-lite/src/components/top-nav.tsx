@@ -112,14 +112,14 @@ export function TopNav({
         <div className="relative size-10 shrink-0 overflow-hidden rounded-full">
           <img
             src={logo}
-            alt="Zoe Room"
+            alt="Room"
             className="size-full object-cover"
             draggable={false}
           />
         </div>
         <div className="hidden min-w-0 min-[1024px]:block">
           <div className="text-[15px] font-semibold leading-none tracking-[-0.01em] text-zinc-100">
-            Zoe Room
+            Room
           </div>
           <div className="mt-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-zinc-600">
             Live scripture
@@ -406,7 +406,7 @@ export function TopNav({
           <div className="flex items-start gap-2.5 rounded-lg border border-orange-500/15 bg-orange-500/[0.06] p-3">
             <Keyboard className="mt-0.5 size-4 shrink-0 text-orange-400" />
             <p className="text-[13px] leading-relaxed text-zinc-400">
-              Zoe listens for scripture references in your sermon and surfaces
+              Room listens for scripture references in your sermon and surfaces
               matches in real time. You always have the final say before
               anything reaches the screen.
             </p>
@@ -435,7 +435,7 @@ export function TopNav({
               Room settings
             </DialogTitle>
             <DialogDescription className="text-[14px] leading-relaxed text-zinc-500">
-              Configure how Zoe Room behaves during a live service.
+              Configure how Room behaves during a live service.
             </DialogDescription>
           </DialogHeader>
 

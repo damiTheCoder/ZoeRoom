@@ -1,8 +1,8 @@
-# Zoe Studio Lite
+# Room
 
 A premium, desktop-first live scripture presentation studio built with Tauri 2,
 React, TypeScript, Vite, Tailwind CSS v4, shadcn/ui, Lucide, and SQLite. The
-on-screen congregation brand is **Zoe Room**.
+on-screen congregation brand is **Room**.
 
 ## Brand
 
