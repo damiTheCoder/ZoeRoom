@@ -1,46 +1,52 @@
 # Zoe Engine
 
-> **Phase 30 update — Muse realtime streaming.** The engine streams 16 kHz mono
-> PCM to `wss://api.meta.ai/v1/asr/realtime` while Record is engaged, so partial
-> transcript text appears while the operator is still speaking. Muse's
-> cumulative partials replace the interim line; each `speechComplete` turn is
-> settled and parsed locally. The handshake biases the model with every Bible
-> book name, and the engine rotates the session just before Muse's 60 minute
-> limit and reconnects automatically after any unexpected close. Set the Muse API
-> key in Zoe Studio Settings (or provide `META_MODEL_API_KEY` /
-> `MODEL_API_KEY`). Scripture parsing, detection and verse text remain local.
-> The older SenseVoice/Zipformer offline pipeline has been removed; its model
-> files are no longer required or bundled.
+> **Phase 31 update — local VAD cost gate.** A Silero VAD runs on every
+> microphone chunk on the CPU. Only detected speech turns are uploaded to
+> `wss://api.meta.ai/v1/asr/realtime`; silence never leaves the machine and is
+> never billed. Because Muse has no per-turn commit and closes idle streams,
+> each speech turn gets its own short session: connect on speech onset, stream
+> that turn, send `{"type": "endStream"}` on the pause, and return to local
+> silence. Cumulative partials still appear in the studio while speaking, and
+> each `speechComplete` turn is parsed locally. Set the Muse API key in Zoe
+> Studio Settings (or provide `META_MODEL_API_KEY` / `MODEL_API_KEY`).
+> Scripture parsing, detection and verse text remain local.
 
 Zoe Engine is the **local speech perception layer** for Zoe Studio. While the
-operator records, it streams microphone audio to **Meta Muse Voice Transcribe**
-over a realtime WebSocket, parses settled speech turns with **deterministic rules
-only**, and sends the results to Zoe Studio over the local WebSocket bridge.
+operator records, a local VAD gate finds speech turns, those turns stream to
+**Meta Muse Voice Transcribe** over a realtime WebSocket, and settled text is
+parsed with **deterministic rules only** before results reach Zoe Studio over
+the local WebSocket bridge.
 
 The Python engine is compiled with **PyInstaller** into a standalone
 `zoe-engine-bin` sidecar. End users do **not** need Python or a terminal, and
 the only cloud dependency is the Muse speech-to-text hop.
 
 ```
-microphone ──16 kHz PCM16──▶ Muse realtime WebSocket ──partials/turns──▶ engine
-                                                                          │
-                                                                          ▼
-                                                         deterministic scripture parser
-                                                                          │
-                                                        local SQLite verse lookup
-                                                                          │
-                                                                          ▼
-                                              TRANSCRIPT_LIVE / TRANSCRIPT_SETTLED
-                                                       / DETECTION (bridge)
-                                                                          │
-                                                                          ▼
-                                                                React studio UI
+microphone ──16 kHz PCM16──▶ local Silero VAD gate
+                                  │              │
+                     silence stays local       speech turn
+                                  │              ▼
+                                  │      Muse realtime session
+                                  │      (connect → stream → endStream)
+                                  │              │
+                                  │       partials / speechComplete
+                                  │              ▼
+                                  └──────▶ deterministic scripture parser
+                                                 │
+                                        local SQLite verse lookup
+                                                 │
+                                                 ▼
+                              TRANSCRIPT_LIVE / TRANSCRIPT_SETTLED / DETECTION
+                                                 │
+                                                 ▼
+                                          React studio UI
 ```
 
 ## Current scope
 
 - English scripture references (the parser is English-first).
-- Meta Muse Voice Transcribe realtime streaming through `muse_asr.py`.
+- Local Silero VAD (`local_vad.py`) gates every microphone chunk before upload.
+- One Muse realtime session per detected speech turn through `muse_asr.py`.
 - Cumulative Muse partials drive the gray live transcript (`TRANSCRIPT_LIVE`);
   each settled `speechComplete` turn drives parsing, queuing and telemetry.
 - Chapter-only references (`Psalm 23`) are shown as **Paraphrase Match** but are
@@ -55,9 +61,13 @@ microphone ──16 kHz PCM16──▶ Muse realtime WebSocket ──partials/tu
 
 ## Muse Voice Transcribe (realtime)
 
-The engine opens `wss://api.meta.ai/v1/asr/realtime` on `START_RECORDING` and
-streams raw signed 16-bit little-endian mono PCM at 16 kHz (32,000 bytes per
-second) as binary frames in real time.
+`START_RECORDING` opens the microphone but **not** a Muse session. Each speech
+turn detected by the local VAD opens a short session, streams that turn's raw
+signed 16-bit little-endian mono PCM at 16 kHz (32,000 bytes per second), and
+sends `{"type": "endStream"}` on the pause. Muse has no client-side turn
+commit, and the server closes streams that stop sending audio, so a session per
+turn is how silence stays off the cloud. The 300 ms pause that closes the VAD
+gate is sent before `endStream` so Muse can endpoint the turn.
 
 The first JSON text frame is the handshake; the `Authorization` header is not
 read by this endpoint:
@@ -82,12 +92,12 @@ the studio. `speechComplete` settles a turn; that text runs through the
 deterministic parser / phonetic normalizer, and matching references become
 `DETECTION` messages whose verse text comes from the local SQLite Bible.
 
-`STOP_RECORDING` sends `{"type": "endStream"}`, drains the final turn, and waits
-for the server to close with `1000`. Muse caps a session at 60 minutes; the
-engine rotates proactively at about 55 minutes (at a turn boundary) and after a
-`1011` "Max session duration reached" close, reconnecting without dropping the
-microphone. Other `1011`/`1006` closes retry with backoff (`1008` and `1013`
-surface a clear operator message).
+`STOP_RECORDING` closes the microphone, flushes the in-flight turn, and waits
+for the server to close with `1000`. A single turn is rotated proactively at
+about 55 minutes and after a `1011` "Max session duration reached" close;
+unexpected closes retry with backoff (`1008` and `1013` surface a clear operator
+message). Because the VAD splits normal speech at pauses, this limit is rarely
+reached.
 
 Configuration:
 
@@ -102,6 +112,35 @@ Configuration:
 
 The studio sends `SET_ASR_KEY` over the local WebSocket when the key changes;
 recording refuses to start without a key.
+
+## Local VAD gate (cost control)
+
+`local_vad.py` runs `models/silero_vad.onnx` on the CPU through
+`onnxruntime`. Each 100 ms microphone chunk is split into 512-sample Silero
+frames and scored; a probability of `0.5` or more opens the gate.
+
+- **Onset** — 300 ms of pre-roll is included so the first syllable is not cut.
+- **Pause** — 300 ms of silence closes the gate. Those trailing chunks are sent
+  so Muse can endpoint the turn, then `endStream` finalizes the session.
+- **Idle** — no Muse session and no uploaded audio. The microphone and VAD keep
+  running locally, so the next word opens a new session immediately.
+- **Cost** — Muse bills processed audio seconds, so only speech plus about
+  0.3 s of pre-roll and 0.3 s of trailing pause per turn is billed.
+- **Verification** — the engine logs a counter at the end of every recording:
+  `Local VAD summary: 12 speech turns, sent 48.3s of speech, skipped 351.7s of
+  silence (88% saved)`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ZOE_VAD_MODEL` | bundled `models/silero_vad.onnx` | Override the model path. |
+| `ZOE_VAD_THRESHOLD` | `0.5` | Speech probability that opens the gate. |
+| `ZOE_VAD_SILENCE_MS` | `300` | Silence needed to close a turn. |
+| `ZOE_VAD_PREROLL_MS` | `300` | Audio kept before speech onset. |
+| `ZOE_VAD_ENERGY_RMS` | `0.01` | RMS threshold for the fallback detector. |
+
+If the model or `onnxruntime` cannot load, the gate logs a warning and falls
+back to an RMS energy detector; recording continues, but speech detection is
+less accurate. The model is ~2 MB and ships in the sidecar.
 
 ## Requirements (development/build)
 
@@ -121,14 +160,16 @@ python -m pip install -r requirements.txt
 ```
 
 The runtime uses `websockets` (Muse realtime client and the local studio
-control bridge), `sounddevice` (16 kHz PCM capture) and `requests` (local studio
-HTTP endpoints). `pyinstaller` builds the sidecar; `pytest` runs the tests.
+control bridge), `sounddevice` (16 kHz PCM capture), `onnxruntime` + `numpy`
+(local Silero VAD) and `requests` (local studio HTTP endpoints). `pyinstaller`
+builds the sidecar; `pytest` runs the tests.
 
 ## Models
 
-None. Speech-to-text runs in Meta Muse Voice Transcribe, so the engine no
-longer bundles SenseVoice/Zipformer ONNX models or VAD files. The bundled SQLite
-Bible is the only runtime data asset.
+The sidecar bundles `models/silero_vad.onnx` (~2 MB) for the local VAD gate.
+Speech-to-text runs in Meta Muse Voice Transcribe, so no SenseVoice/Zipformer
+ASR models are required; the bundled SQLite Bible is the only other runtime
+data asset.
 
 ## Run
 
@@ -310,9 +351,10 @@ cd zoe-engine
 .venv/bin/python -m PyInstaller --noconfirm zoe-engine-bin.spec
 ```
 
-The spec bundles sounddevice, websockets, requests and the local WebSocket
-server. The output is `zoe-engine/dist/zoe-engine-bin` (about 31 MB). No ASR
-model files are bundled; Muse performs the speech-to-text hop in the cloud.
+The spec bundles sounddevice, websockets, onnxruntime, the Silero VAD model,
+requests and the local WebSocket server. The output is
+`zoe-engine/dist/zoe-engine-bin` (about 49 MB with onnxruntime). No ASR model
+files are bundled; Muse performs the speech-to-text hop in the cloud.
 
 Copy the binary to the Tauri sidecar name for the host triple:
 
@@ -337,13 +379,16 @@ python -m pytest -q \
   test_local_retrieval.py \
   test_paraphrase_matcher.py \
   test_partial_reference.py \
-  test_muse_stream.py
+  test_muse_stream.py \
+  test_vad_gate.py
 ```
 
 `test_muse_stream.py` covers the handshake and Bible keywords, cumulative
 partials, settled turns, close-code classification and automatic reconnection
-against a loopback WebSocket server. `fake_muse_ws.py` is a manual stand-in for
-browser/UI verification without a cloud key.
+against a loopback WebSocket server. `test_vad_gate.py` verifies that silence
+opens no session and only speech (plus pre-roll/closing pause) is uploaded.
+`fake_muse_ws.py` is a manual stand-in for browser/UI verification without a
+cloud key.
 
 ## File layout
 
@@ -351,7 +396,9 @@ browser/UI verification without a cloud key.
 zoe-engine/
 ├── config.py                 # tunables and endpoints
 ├── main.py                   # engine state, parser pipeline, headless control
-├── muse_asr.py               # Muse realtime WebSocket client (mic -> PCM)
+├── muse_asr.py               # Muse per-turn realtime WebSocket client
+├── local_vad.py              # Silero VAD gate (speech-only upload)
+├── models/silero_vad.onnx    # ~2 MB local VAD model
 ├── scripture_parser.py       # deterministic parser
 ├── phonetic_parser.py        # word-bounded ASR reference normalization
 ├── paraphrase_matcher.py     # in-memory FTS5 paraphrase + verse text
@@ -369,6 +416,7 @@ zoe-engine/
 ├── test_paraphrase_matcher.py
 ├── test_partial_reference.py
 ├── test_muse_stream.py
+├── test_vad_gate.py
 ├── NOTICE.md
 ├── PHASE2_REPORT.md          # historical
 ├── PHASE3_REPORT.md          # historical

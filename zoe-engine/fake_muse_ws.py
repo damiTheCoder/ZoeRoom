@@ -24,6 +24,7 @@ PARTIALS = [
 
 
 async def handle(websocket, number: int) -> None:
+    audio_bytes = 0
     handshake = json.loads(await websocket.recv())
     print(
         "[fake] handshake:",
@@ -89,6 +90,7 @@ async def handle(websocket, number: int) -> None:
     try:
         async for message in websocket:
             if isinstance(message, (bytes, bytearray)):
+                audio_bytes += len(message)
                 continue
             try:
                 payload = json.loads(message)
@@ -123,7 +125,11 @@ async def handler(websocket) -> None:
         await handle(websocket, number)
     except ConnectionClosed:
         pass
-    print(f"[fake] connection {number} closed", flush=True)
+    print(
+        f"[fake] connection {number} closed after {audio_bytes} audio bytes "
+        f"({audio_bytes / 32000.0:.1f}s)",
+        flush=True,
+    )
 
 
 async def main() -> None:

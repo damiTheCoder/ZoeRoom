@@ -2,12 +2,14 @@
 
 Live scripture detection and projection for church services.
 
-Zoe Room streams the service microphone to **Meta Muse Voice Transcribe** over a
-realtime WebSocket, detects scripture references from the live transcript, and
-lets the operator push a verse to the congregation display. Reference detection,
-verse lookup and manual search stay local: a deterministic parser, phonetic
-normalization, smart search and SQLite FTS5 operate against the offline Bible
-database. Only the speech-to-text hop uses the cloud and needs a Muse API key.
+Zoe Room runs a local Silero VAD on the service microphone, sends **only
+detected speech** to **Meta Muse Voice Transcribe** over a realtime WebSocket,
+detects scripture references from the live transcript, and lets the operator
+push a verse to the congregation display. Silence stays on the machine and is
+never billed. Reference detection, verse lookup and manual search stay local: a
+deterministic parser, phonetic normalization, smart search and SQLite FTS5
+operate against the offline Bible database. Only the speech-to-text hop uses
+the cloud and needs a Muse API key.
 
 ## Repository layout
 
@@ -47,7 +49,7 @@ committed:
 | Asset | Location | How to obtain it |
 | --- | --- | --- |
 | Bible database (~288 MB) | `zoe-studio-lite/src-tauri/resources/bible.db` | `npm run bible:build` |
-| Packaged sidecar (~31 MB) | `zoe-studio-lite/src-tauri/binaries/` | Build with PyInstaller (above) |
+| Packaged sidecar (~49 MB) | `zoe-studio-lite/src-tauri/binaries/` | Build with PyInstaller (above) |
 
 ## Verification
 
@@ -60,7 +62,8 @@ cd zoe-engine
   test_local_retrieval.py \
   test_paraphrase_matcher.py \
   test_partial_reference.py \
-  test_muse_stream.py
+  test_muse_stream.py \
+  test_vad_gate.py
 ```
 
 ```bash

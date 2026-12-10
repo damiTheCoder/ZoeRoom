@@ -799,11 +799,11 @@ Septuagint, Tanakh-only, or New-Testament-only).
   database from the old development identifier
   `com.daminathan.zoe-studio-lite` into `com.zoestudio.lite`.
 
-## Phase 30 — Muse realtime streaming
+## Phase 30 — Muse realtime streaming (gated in Phase 31)
 
-- **Record** opens `wss://api.meta.ai/v1/asr/realtime` and streams 16 kHz mono
-  PCM while the operator speaks; **Stop** sends `endStream` and releases the
-  microphone.
+- **Record** opens the microphone; detected speech turns stream 16 kHz mono PCM
+  to `wss://api.meta.ai/v1/asr/realtime`; **Stop** sends `endStream` and
+  releases the microphone.
 - Muse partials are cumulative: the gray interim line is replaced in place, and
   each `speechComplete` turn is appended as white settled text.
 - The handshake biases all 66 Bible book names. The engine rotates the session
@@ -816,6 +816,21 @@ Septuagint, Tanakh-only, or New-Testament-only).
   `localStorage` on this computer.
 - This replaces Phase 21's WAV Record/Transcribe workflow; the Audio Capture
   and Sermon Notes panels have been removed.
+
+## Phase 31 — Local VAD cost gate
+
+- A local Silero VAD runs on the CPU for every microphone chunk, so silence
+  never opens a Muse session and is never billed.
+- Speech onset includes 300 ms of pre-roll. A 300 ms pause closes the turn and
+  finalizes its short Muse session with `endStream`; the next words open a new
+  session.
+- The Live Transcript footer now reads "Listening for speech. Only your voice
+  is sent to Muse."
+- The engine logs a per-recording counter, for example
+  `Local VAD summary: 12 speech turns, sent 48.3s of speech, skipped 351.7s of
+  silence (88% saved)`.
+- If the VAD model cannot load, the engine falls back to an RMS energy gate so
+  recording still works, and logs a warning.
 
 ## Install
 

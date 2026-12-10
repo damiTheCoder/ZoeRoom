@@ -1,39 +1,24 @@
 # Third-party notices
 
-## SenseVoiceSmall
+## Historical ASR models (removed)
 
-Zoe Engine uses the SenseVoiceSmall ONNX model from FunAudioLLM / Alibaba
-DAMO. The model is distributed separately from this source tree.
-
-- Model: <https://huggingface.co/FunAudioLLM/SenseVoiceSmall>
-- GGUF/ONNX runtime project: <https://github.com/QwenAudio/SenseVoice>
-- Model card: see the Hugging Face page for the current license terms.
-
-## Streaming Zipformer
-
-The optional streaming partial model is
-`sherpa-onnx-streaming-zipformer-en-2023-06-26`, distributed through the
-sherpa-onnx `asr-models` release.
-
-- Source: <https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models>
-- Training model: <https://huggingface.co/Zengwei/icefall-asr-librispeech-streaming-zipformer-2023-05-17>
-- License: Apache License 2.0 (per the model archive's README)
-
-## sherpa-onnx
-
-The Python runtime and native libraries are provided by **sherpa-onnx**.
-
-- Source: <https://github.com/k2-fsa/sherpa-onnx>
-- License: Apache License 2.0
-
-The SenseVoice ONNX export and Silero VAD assets used here are downloaded from
-the official sherpa-onnx model releases.
+Earlier phases used SenseVoiceSmall and a streaming Zipformer through
+sherpa-onnx. Those models and the sherpa-onnx runtime are no longer bundled or
+required; the engine uses Meta Muse Voice Transcribe for speech-to-text.
 
 ## Silero VAD
 
-Voice activity detection uses the Silero VAD ONNX model.
+The local speech gate uses the Silero VAD ONNX model, bundled at
+`models/silero_vad.onnx` (~2 MB).
 
 - Source: <https://github.com/snakers4/silero-vad>
+- License: MIT
+
+## ONNX Runtime
+
+The Silero model runs on **ONNX Runtime**.
+
+- Source: <https://github.com/microsoft/onnxruntime>
 - License: MIT
 
 ## PyInstaller
@@ -47,9 +32,8 @@ applications.
 
 ## Python dependencies
 
-`numpy`, `sounddevice`, `requests`, `websockets`, `soundfile`, `sherpa-onnx`
-and `pytest` retain their own licenses. See the installed package metadata for
-details.
+`numpy`, `onnxruntime`, `sounddevice`, `requests`, `websockets` and `pytest`
+retain their own licenses. See the installed package metadata for details.
 
 ## Historical Earlybird code
 
