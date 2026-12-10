@@ -1,0 +1,37 @@
+name: Publish Room 1.0.4
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 48661158139
+          pattern: zoe-studio-lite-*
+          path: installers
+          merge-multiple: true
+
+      - name: Show installers
+        run: find installers -type f -ls
+
+      - name: Create release and upload installers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find installers -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \))
+          gh release create v1.0.4 \
+            --repo "${{ github.repository }}" \
+            --verify-tag \
+            --title "Room 1.0.4" \
+            --notes "Room 1.0.4 — direct Muse streaming, instant partial detections, and the Room rename." \
+            "${files[@]}"
