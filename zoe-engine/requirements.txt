@@ -4,8 +4,6 @@
 # The PyInstaller build bundles the Python runtime, sounddevice/PortAudio,
 # websockets and requests into a single executable, so end users do not need
 # Python installed.
-numpy==1.26.4
-onnxruntime==1.20.1
 sounddevice==0.5.6
 requests==2.34.2
 websockets==17.4

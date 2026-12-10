@@ -269,7 +269,7 @@ export function LiveTranscriptPanel({
           ) : recording ? (
             <p className="mt-2 flex items-center gap-1.5 text-[11px] text-zinc-600">
               <span className="size-2 animate-pulse rounded-full bg-emerald-500" />
-              Listening for speech. Only your voice is sent to Muse.
+              Streaming to Muse. Text appears while you speak.
             </p>
           ) : null}
         </div>

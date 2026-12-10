@@ -860,6 +860,11 @@ def run_headless(
             # The scanner expects the complete current turn, which is exactly
             # what a cumulative Muse partial carries.
             scanner.feed_partial(clean)
+            # Detect a reference from the partial itself; do not wait for
+            # speechComplete. The settled turn suppresses the duplicate.
+            _maybe_emit_partial_reference(
+                state, clean, time.monotonic(), source="muse"
+            )
 
     def on_final(text: str) -> None:
         text = phonetic_parser.normalize_text((text or "").strip())

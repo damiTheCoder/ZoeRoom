@@ -1,11 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('models/silero_vad.onnx', 'models')]
+datas = []
 binaries = []
 hiddenimports = ['sounddevice', '_sounddevice']
 hiddenimports += ['websockets', 'websockets.asyncio', 'websockets.asyncio.server', 'websockets.asyncio.client']
-hiddenimports += ['muse_asr', 'local_vad', 'onnxruntime', 'onnxruntime.capi._pybind_state']
+hiddenimports += ['muse_asr']
 hiddenimports += ['requests', 'urllib3', 'certifi', 'idna', 'charset_normalizer']
 tmp_ret = collect_all('sounddevice')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]

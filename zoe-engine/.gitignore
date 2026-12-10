@@ -1,6 +1,5 @@
 .venv/
-models/*
-!models/silero_vad.onnx
+models/
 build/
 dist/
 __pycache__/

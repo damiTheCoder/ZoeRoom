@@ -817,7 +817,7 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - This replaces Phase 21's WAV Record/Transcribe workflow; the Audio Capture
   and Sermon Notes panels have been removed.
 
-## Phase 31 — Local VAD cost gate
+## Phase 31 — Local VAD cost gate (superseded by Phase 37)
 
 - A local Silero VAD runs on the CPU for every microphone chunk, so silence
   never opens a Muse session and is never billed.
@@ -832,7 +832,7 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - If the VAD model cannot load, the engine falls back to an RMS energy gate so
   recording still works, and logs a warning.
 
-## Phase 34 — Instant latency and strict cost protection
+## Phase 34 — Instant latency and strict cost protection (superseded by Phase 37)
 
 - The engine keeps a **10-second local audio ring** but only uploads confirmed
   speech; silence and background noise never reach Muse.
@@ -846,6 +846,17 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - The log summary now includes ignored noise bursts, for example:
   `Local VAD summary: 12 speech turns, 2 noise bursts ignored, sent 48.3s of
   speech, skipped 351.7s of silence (88% saved)`.
+
+## Phase 37 — Direct Muse streaming (max speed)
+
+- **Record** opens one Muse WebSocket immediately and streams 80 ms PCM blocks
+  continuously until **Stop** sends `endStream`.
+- The local VAD gate, 10-second ring, silence cutoff and pre-warm logic are
+  removed. Muse performs its own endpointing.
+- Partial `TRANSCRIPT_LIVE` text is displayed immediately and also parsed for
+  scripture references, so `DETECTION` can fire before `speechComplete`.
+- The Live Transcript footer reads "Streaming to Muse. Text appears while you
+  speak." No silence/cost summary is logged.
 
 ## Install
 

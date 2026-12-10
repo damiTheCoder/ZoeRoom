@@ -17,27 +17,7 @@ from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
 
-class AlwaysSpeech:
-    backend = "test-speech"
-
-    def reset(self) -> None:
-        return
-
-    def process(self, pcm: bytes) -> float:
-        return 1.0
-
-
-class NeverSpeech:
-    backend = "test-silence"
-
-    def reset(self) -> None:
-        return
-
-    def process(self, pcm: bytes) -> float:
-        return 0.0
-
-
-def make_listener(vad=None):
+def make_listener():
     partials: list = []
     finals: list = []
     states: list = []
@@ -49,7 +29,6 @@ def make_listener(vad=None):
         on_state=states.append,
         on_error=errors.append,
         on_status=statuses.append,
-        vad=vad,
     )
     listener.set_api_key("test-key")
     return listener, partials, finals, states, errors, statuses
@@ -164,16 +143,6 @@ class EventHandlingTests(unittest.TestCase):
         self.assertEqual(errors, [])
 
 
-async def _feed(listener, count: int) -> None:
-    """Push raw microphone chunks after the session queue exists."""
-
-    while listener._audio_queue is None:
-        await asyncio.sleep(0.01)
-    for _ in range(count):
-        listener._offer_audio(b"\x00\x00" * 1600)
-        await asyncio.sleep(0.05)
-
-
 class ReconnectTests(unittest.IsolatedAsyncioTestCase):
     async def test_reconnects_after_session_limit_and_settles(self) -> None:
         handshakes: list = []
@@ -240,9 +209,7 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
         original_url = muse_asr.DEFAULT_WS_URL
         muse_asr.DEFAULT_WS_URL = f"ws://127.0.0.1:{port}/v1/asr/realtime"
 
-        listener, partials, finals, states, errors, statuses = make_listener(
-            AlwaysSpeech()
-        )
+        listener, partials, finals, states, errors, statuses = make_listener()
         listener._active = True
 
         async def feed_audio() -> None:
@@ -321,13 +288,10 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
         muse_asr.DEFAULT_WS_URL = f"ws://127.0.0.1:{port}/v1/asr/realtime"
         muse_asr.MAX_SESSION_SECONDS = 0
 
-        listener, _partials, finals, _states, errors, statuses = make_listener(
-            AlwaysSpeech()
-        )
+        listener, _partials, finals, _states, errors, statuses = make_listener()
         listener._active = True
         try:
             session = asyncio.create_task(listener._run_session())
-            feeder = asyncio.create_task(_feed(listener, 10))
             deadline = asyncio.get_running_loop().time() + 8
             while (
                 connection_count < 2
@@ -338,7 +302,6 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
             listener._active = False
             listener._stop_event.set()
             await asyncio.wait_for(session, timeout=8)
-            await asyncio.wait_for(feeder, timeout=5)
         finally:
             muse_asr.DEFAULT_WS_URL = original_url
             muse_asr.MAX_SESSION_SECONDS = original_max
@@ -371,15 +334,11 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
         original_url = muse_asr.DEFAULT_WS_URL
         muse_asr.DEFAULT_WS_URL = f"ws://127.0.0.1:{port}/v1/asr/realtime"
 
-        listener, _partials, _finals, _states, errors, _statuses = make_listener(
-            AlwaysSpeech()
-        )
+        listener, _partials, _finals, _states, errors, _statuses = make_listener()
         listener._active = True
-        feeder = asyncio.create_task(_feed(listener, 5))
         try:
             await asyncio.wait_for(listener._run_session(), timeout=8)
         finally:
-            await asyncio.wait_for(feeder, timeout=5)
             muse_asr.DEFAULT_WS_URL = original_url
             server.close()
             await server.wait_closed()

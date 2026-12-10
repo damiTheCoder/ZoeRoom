@@ -1,21 +1,21 @@
 """Meta Muse Voice Transcribe realtime WebSocket client.
 
 The engine streams 16 kHz mono signed-16-bit PCM microphone audio to
-``wss://api.meta.ai/v1/asr/realtime``.  A local Silero VAD gate runs on every
-microphone chunk first, so only detected speech turns are uploaded.
-
-Muse has no client-side turn commit: ``endStream`` ends the whole session, and
-the server closes a stream that stops sending audio.  Each detected speech turn
-therefore gets its own short WebSocket session.  Silence costs nothing and never
-leaves the machine.
+``wss://api.meta.ai/v1/asr/realtime`` while the operator has Record engaged.
+The first JSON text frame is the handshake (the credential travels there, not in
+an HTTP header); every later client frame is raw binary audio.  ``Stop`` sends
+``{"type": "endStream"}`` and keeps reading until the server closes.
 
 Muse reports ``transcript`` events whose partials are cumulative: each event
 replaces the previous partial for the current turn.  ``speechComplete`` carries
 the settled text for a turn.  This module forwards partials and settled turns to
 the engine, which owns the deterministic scripture parser and the local Bible.
 
-A single turn is rotated before Muse's 60 minute cap and any unexpected close
-reconnects with backoff.  Only the speech-to-text hop leaves the machine.
+Sessions are capped at 60 minutes.  A graceful rotation is attempted just before
+the cap (at a turn boundary) and any unexpected close reconnects with backoff, so
+a long service keeps transcribing without operator intervention.
+
+Only the speech-to-text hop leaves the machine.
 """
 
 from __future__ import annotations
@@ -26,13 +26,10 @@ import json
 import logging
 import os
 import re
-import socket
 import threading
 import time
 import uuid
-from collections import deque
-from typing import Callable, Deque, Optional, Tuple
-from urllib.parse import urlparse
+from typing import Callable, Optional, Tuple
 
 import sounddevice as sd
 from websockets.asyncio.client import connect
@@ -42,7 +39,6 @@ from websockets.exceptions import (
     InvalidStatus,
 )
 
-from local_vad import BYTES_PER_SECOND, GateResult, LocalVad, SpeechGate
 from scripture_parser import CANONICAL_BOOKS
 
 LOGGER = logging.getLogger("zoe.muse")
@@ -63,7 +59,7 @@ AUDIO_ENCODING = "PCM_16KHZ"
 SAMPLE_RATE = 16000
 CHANNELS = 1
 SAMPLE_WIDTH = 2  # 16-bit PCM
-BLOCK_SAMPLES = 800  # 50 ms frames (150 ms gate resolution)
+BLOCK_SAMPLES = 1280  # 80 ms frames
 
 # Muse closes a realtime session after 60 minutes. Rotate a little early so the
 # reconnect lands on a turn boundary instead of mid-sentence.
@@ -75,32 +71,9 @@ RECONNECT_BASE_DELAY_SECONDS = 0.5
 RECONNECT_MAX_DELAY_SECONDS = 8.0
 MAX_RECONNECT_ATTEMPTS = 4
 
-# Keep at most ~3 seconds of microphone audio in the capture queue; a slow VAD or
-# reconnect must not accumulate a backlog the caller cannot drain.
-MAX_BUFFERED_CHUNKS = 60
-
-# Muse rejects streams that run more than about five seconds ahead of processing.
-# Stay just under that when catching up after a slow handshake.
-MAX_AUDIO_LEAD_SECONDS = 4.0
-
-# Keep 10 seconds of local audio for context and diagnostics.  Only the most
-# recent 1.5 seconds are uploaded when speech is confirmed.
-ROLLING_BUFFER_SECONDS = 10.0
-ROLLING_BUFFER_CHUNKS = int(ROLLING_BUFFER_SECONDS * SAMPLE_RATE / BLOCK_SAMPLES)
-
-# Reuse a pre-connected TCP socket for the next Muse upgrade.  TLS and the
-# WebSocket handshake still happen at speech onset.
-PREWARM_SECONDS = float(os.environ.get("ZOE_MUSE_PREWARM_SECONDS", "10"))
-PREWARM_ENABLED = os.environ.get("ZOE_MUSE_PREWARM", "1").strip().lower() not in {
-    "0",
-    "false",
-    "no",
-    "off",
-}
-
-# A turn queue can grow while a session is connecting or briefly stalled.  Cap it
-# at 30 seconds and drop the oldest audio so the stream stays near real time.
-MAX_TURN_BUFFERED_CHUNKS = 600
+# Keep at most ~3 seconds of audio buffered; a slow or reconnecting link must not
+# accumulate a backlog that Muse would reject as below-real-time ingress.
+MAX_BUFFERED_CHUNKS = 30
 
 # The Bible book names bias Muse toward scripture vocabulary.  Numbered books
 # also contribute their bare name (``1 Corinthians`` -> ``Corinthians``) because
@@ -129,95 +102,6 @@ _AUTH_HINTS = (
 
 class MuseStreamError(RuntimeError):
     """A user-facing Muse streaming failure (bad key, rejected session)."""
-
-
-class _TcpPrewarm:
-    """A pre-connected TCP socket for the next Muse WebSocket upgrade."""
-
-    def __init__(self, url: str, enabled: bool = True) -> None:
-        parsed = urlparse(url)
-        self.host = parsed.hostname or ""
-        self.port = parsed.port or (443 if parsed.scheme == "wss" else 80)
-        self.enabled = bool(enabled and parsed.scheme == "wss" and self.host)
-        self._socket: Optional[socket.socket] = None
-        self._created = 0.0
-        self._lock = asyncio.Lock()
-
-    async def ensure(self) -> None:
-        if not self.enabled:
-            return
-        async with self._lock:
-            if self._socket is not None:
-                if time.monotonic() - self._created < PREWARM_SECONDS:
-                    return
-                self.close()
-            loop = asyncio.get_running_loop()
-            try:
-                infos = await loop.getaddrinfo(
-                    self.host, self.port, type=socket.SOCK_STREAM
-                )
-            except OSError:
-                return
-            if not infos:
-                return
-            for family, sock_type, proto, _canon, address in infos[:4]:
-                sock = socket.socket(family, sock_type, proto)
-                sock.setblocking(False)
-                try:
-                    await loop.sock_connect(sock, address)
-                except asyncio.CancelledError:
-                    sock.close()
-                    raise
-                except OSError:
-                    sock.close()
-                    continue
-                self._socket = sock
-                self._created = time.monotonic()
-                return
-
-    def take(self) -> Optional[socket.socket]:
-        if not self.enabled or self._socket is None:
-            return None
-        if time.monotonic() - self._created >= PREWARM_SECONDS:
-            self.close()
-            return None
-        sock, self._socket = self._socket, None
-        self._created = 0.0
-        return sock
-
-    def close(self) -> None:
-        sock, self._socket = self._socket, None
-        self._created = 0.0
-        if sock is not None:
-            with contextlib.suppress(OSError):
-                sock.close()
-
-
-class _Turn:
-    """One VAD-delimited speech turn and its not-yet-sent audio."""
-
-    def __init__(self, number: int) -> None:
-        self.number = number
-        self.queue: "asyncio.Queue[Optional[bytes]]" = asyncio.Queue()
-        self.ended = False
-        self.started_at = time.monotonic()
-        self.sent_chunks = 0
-
-    def put(self, chunk: Optional[bytes]) -> None:
-        if chunk is None:
-            self.queue.put_nowait(None)
-            return
-        if self.queue.qsize() >= MAX_TURN_BUFFERED_CHUNKS:
-            # Keep up with real time rather than building an unbounded backlog.
-            with contextlib.suppress(asyncio.QueueEmpty):
-                self.queue.get_nowait()
-        self.queue.put_nowait(bytes(chunk))
-
-    def end(self) -> None:
-        if self.ended:
-            return
-        self.ended = True
-        self.put(None)
 
 
 def _close_info(exc: ConnectionClosed) -> Tuple[Optional[int], str]:
@@ -272,7 +156,6 @@ class MuseListener:
         on_status: Optional[Callable[[str], None]] = None,
         device: Optional[int] = None,
         quiet: bool = False,
-        vad: Optional[object] = None,
     ) -> None:
         self.on_partial = on_partial
         self.on_final = on_final
@@ -281,13 +164,6 @@ class MuseListener:
         self.on_status = on_status
         self.device = device
         self.quiet = quiet
-        self._vad_override = vad
-        self._gate: Optional[SpeechGate] = None
-        self._turns: Optional["asyncio.Queue[_Turn]"] = None
-        self._current_turn: Optional["_Turn"] = None
-        self._turn_number = 0
-        self._rolling_audio: Optional[Deque[bytes]] = None
-        self._prewarm: Optional[_TcpPrewarm] = None
 
         self._api_key = (
             os.environ.get("META_MODEL_API_KEY")
@@ -450,160 +326,29 @@ class MuseListener:
             self.on_state(False)
             self._safe_partial("")
 
-    async def _run_session(self) -> None:
-        self._loop = asyncio.get_running_loop()
-        self._audio_queue = asyncio.Queue(maxsize=MAX_BUFFERED_CHUNKS)
-        self._stop_event = asyncio.Event()
-        self._rotate_event = asyncio.Event()
-        self._turns = asyncio.Queue()
-        self._current_turn = None
-        self._turn_number = 0
-        self._rolling_audio = deque(maxlen=ROLLING_BUFFER_CHUNKS)
-        self._prewarm = _TcpPrewarm(DEFAULT_WS_URL, PREWARM_ENABLED)
-
-        vad = self._vad_override or LocalVad()
-        self._gate = SpeechGate(vad)
-        if not self._active:
-            self._stop_event.set()
-
-        pump = asyncio.create_task(self._audio_pump())
-        prewarm_task = asyncio.create_task(self._prewarm_loop())
-        try:
-            while True:
-                turn: Optional[_Turn] = None
-                if self._turns is not None and not self._turns.empty():
-                    turn = self._turns.get_nowait()
-                else:
-                    try:
-                        turn = await asyncio.wait_for(
-                            self._turns.get(), timeout=0.2
-                        )
-                    except asyncio.TimeoutError:
-                        turn = None
-
-                if turn is None:
-                    if not self._active and self._current_turn is None:
-                        break
-                    continue
-
-                await self._run_turn(turn)
-                if (
-                    not self._active
-                    and self._current_turn is None
-                    and (self._turns is None or self._turns.empty())
-                ):
-                    break
-        finally:
-            pump.cancel()
-            prewarm_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await pump
-            with contextlib.suppress(asyncio.CancelledError):
-                await prewarm_task
-            if self._prewarm is not None:
-                self._prewarm.close()
-            if self._gate is not None:
-                LOGGER.info("Local VAD summary: %s", self._gate.summary())
-            self._safe_status("")
-
-    async def _audio_pump(self) -> None:
-        """Run the VAD on every microphone chunk and emit speech turns."""
-
-        queue = self._audio_queue
-        if queue is None:
-            return
-
-        while self._active:
-            try:
-                chunk = await asyncio.wait_for(queue.get(), timeout=0.1)
-            except asyncio.TimeoutError:
-                continue
-            if chunk is None:
-                break
-
-            if self._rolling_audio is not None:
-                self._rolling_audio.append(chunk)
-
-            result: GateResult = self._gate.feed(chunk)  # type: ignore[union-attr]
-            if result.start:
-                self._turn_number += 1
-                turn = _Turn(self._turn_number)
-                self._current_turn = turn
-                if self._turns is not None:
-                    self._turns.put_nowait(turn)
-                LOGGER.info(
-                    "VAD gate open after %.0f ms confirmation (p=%.2f); "
-                    "streaming turn %d with %.1f s local history",
-                    self._gate.confirm_ms if self._gate is not None else 0.0,
-                    result.probability,
-                    turn.number,
-                    (
-                        len(self._rolling_audio)
-                        * BLOCK_SAMPLES
-                        / float(SAMPLE_RATE)
-                        if self._rolling_audio is not None
-                        else 0.0
-                    ),
-                )
-
-            turn = self._current_turn
-            if turn is not None:
-                for item in result.chunks:
-                    turn.put(item)
-
-            if result.end and turn is not None:
-                turn.end()
-                self._current_turn = None
-                LOGGER.info(
-                    "VAD gate closed after %.0f ms silence; turn %d buffered %.1f s",
-                    result.chunk_ms,
-                    turn.number,
-                    (
-                        time.monotonic() - turn.started_at
-                    ),
-                )
-
-        # Stop: flush the in-flight turn instead of abandoning it.
-        turn = self._current_turn
-        if turn is not None:
-            turn.end()
-            self._current_turn = None
-
-    async def _prewarm_loop(self) -> None:
-        """Keep a raw TCP socket ready while waiting for the next turn."""
-
-        if self._prewarm is None or not self._prewarm.enabled:
-            return
-        while self._active:
-            idle = (
-                self._current_turn is None
-                and (self._turns is None or self._turns.empty())
-            )
-            if idle:
-                try:
-                    await self._prewarm.ensure()
-                except Exception:  # pragma: no cover - network dependent
-                    LOGGER.debug("Muse pre-warm failed", exc_info=True)
-            await asyncio.sleep(1.0)
-
     def _fatal(self, message: str) -> None:
         """Report a terminal Muse failure and release the microphone."""
 
         self._safe_error(message)
         self.stop()
 
-    async def _run_turn(self, turn: _Turn) -> None:
-        """Stream one speech turn, reconnecting if Muse drops the session."""
+    async def _run_session(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._audio_queue = asyncio.Queue(maxsize=MAX_BUFFERED_CHUNKS)
+        self._stop_event = asyncio.Event()
+        self._rotate_event = asyncio.Event()
+        if not self._active:
+            self._stop_event.set()
 
         attempt = 0
         while True:
-            if not self._active and turn.ended and turn.queue.empty():
+            if not self._active:
                 return
 
             outcome = "retry"
             detail = ""
             try:
-                outcome, detail = await self._run_connection(turn)
+                outcome, detail = await self._run_connection()
             except MuseStreamError as exc:
                 LOGGER.warning("Muse session failed: %s", exc)
                 self._fatal(str(exc))
@@ -639,17 +384,7 @@ class MuseListener:
                 LOGGER.exception("Muse connection crashed")
                 outcome, detail = "retry", str(exc) or exc.__class__.__name__
 
-            if outcome == "stopped":
-                return
-            if turn.ended and outcome in {"ended", "rotate"}:
-                LOGGER.info(
-                    "Muse settled turn %d (%.1f s audio)",
-                    turn.number,
-                    time.monotonic() - turn.started_at,
-                )
-                self._safe_partial("")
-                return
-            if not self._active and turn.ended and turn.queue.empty():
+            if outcome == "stopped" or not self._active:
                 return
 
             if outcome == "rotate":
@@ -682,7 +417,8 @@ class MuseListener:
             self._safe_partial("")
             self._safe_status(status)
             await self._sleep(delay)
-            if not self._active and turn.ended and turn.queue.empty():
+            await self._drain_audio()
+            if not self._active:
                 return
 
     async def _sleep(self, seconds: float) -> None:
@@ -692,6 +428,16 @@ class MuseListener:
             return
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(stop_event.wait(), timeout=seconds)
+
+    async def _drain_audio(self) -> None:
+        queue = self._audio_queue
+        if queue is None:
+            return
+        while True:
+            try:
+                queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
 
     # -- one WebSocket session --------------------------------------------
 
@@ -708,20 +454,13 @@ class MuseListener:
             payload["languageBias"] = [LANGUAGE]
         return payload
 
-    async def _run_connection(self, turn: _Turn) -> Tuple[str, str]:
+    async def _run_connection(self) -> Tuple[str, str]:
         if self._rotate_event is not None:
             self._rotate_event.clear()
         session_id = f"zoe-{uuid.uuid4()}"
         separator = "&" if "?" in DEFAULT_WS_URL else "?"
         url = f"{DEFAULT_WS_URL}{separator}sessionId={session_id}"
         LOGGER.info("Connecting to Muse realtime (%s mode)", MODE)
-
-        prewarmed = self._prewarm.take() if self._prewarm is not None else None
-        connect_kwargs = {}
-        if prewarmed is not None:
-            # Reuse the TCP connection opened during silence; websockets still
-            # performs TLS and the HTTP upgrade here, at speech onset.
-            connect_kwargs["sock"] = prewarmed
 
         async with connect(
             url,
@@ -730,7 +469,6 @@ class MuseListener:
             max_size=8 * 1024 * 1024,
             ping_interval=20,
             ping_timeout=20,
-            **connect_kwargs,
         ) as websocket:
             await websocket.send(json.dumps(self._handshake()))
             try:
@@ -769,7 +507,7 @@ class MuseListener:
 
             receiver = asyncio.create_task(self._receive(websocket))
             try:
-                return await self._send(websocket, receiver, turn)
+                return await self._send(websocket, receiver)
             finally:
                 if not receiver.done():
                     receiver.cancel()
@@ -777,15 +515,13 @@ class MuseListener:
                     await receiver
 
     async def _send(
-        self,
-        websocket,
-        receiver: "asyncio.Task[Tuple[str, str]]",
-        turn: _Turn,
+        self, websocket, receiver: "asyncio.Task[Tuple[str, str]]"
     ) -> Tuple[str, str]:
+        queue = self._audio_queue
+        stop_event = self._stop_event
         rotate_event = self._rotate_event
+        stopping = stop_event is not None and stop_event.is_set()
         rotating = False
-        send_started = time.monotonic()
-        sent_audio_ms = 0.0
 
         while True:
             if receiver.done():
@@ -793,30 +529,21 @@ class MuseListener:
             if rotate_event is not None and rotate_event.is_set():
                 rotating = True
                 break
-            if turn.ended and turn.queue.empty():
+            if not stopping and stop_event is not None and stop_event.is_set():
+                stopping = True
+            if stopping and (queue is None or queue.empty()):
                 break
             try:
-                chunk = await asyncio.wait_for(turn.queue.get(), timeout=0.25)
+                chunk = await asyncio.wait_for(
+                    queue.get() if queue is not None else asyncio.sleep(0.25),
+                    timeout=0.25,
+                )
             except asyncio.TimeoutError:
-                if not self._active and turn.ended and turn.queue.empty():
-                    break
-                continue
-            if chunk is None:
                 continue
             if not isinstance(chunk, (bytes, bytearray)):
                 continue
-
-            chunk_ms = len(chunk) / float(BYTES_PER_SECOND) * 1000.0
-            ahead = (sent_audio_ms + chunk_ms) / 1000.0 - (
-                time.monotonic() - send_started
-            )
-            if ahead > MAX_AUDIO_LEAD_SECONDS:
-                await asyncio.sleep(ahead - MAX_AUDIO_LEAD_SECONDS)
-
             try:
                 await websocket.send(bytes(chunk))
-                turn.sent_chunks += 1
-                sent_audio_ms += chunk_ms
             except ConnectionClosed:
                 # The server closed while we were sending. Let the receiver
                 # deliver the final events and the close reason.
