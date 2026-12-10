@@ -832,6 +832,21 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - If the VAD model cannot load, the engine falls back to an RMS energy gate so
   recording still works, and logs a warning.
 
+## Phase 34 — Instant latency and strict cost protection
+
+- The engine keeps a **10-second local audio ring** but only uploads confirmed
+  speech; silence and background noise never reach Muse.
+- Speech must last **500 ms** before a session opens, so a cough or chair squeak
+  is ignored and counted in the log.
+- Confirmed turns send **1.5 s of pre-speech context**, then stream live audio.
+- A **150 ms pause** ends the turn immediately with `endStream`, so the final
+  transcript and detection arrive without the old 300 ms wait.
+- During silence the engine keeps a pre-connected TCP socket to Muse. TLS and
+  the WebSocket upgrade still happen only after speech is confirmed.
+- The log summary now includes ignored noise bursts, for example:
+  `Local VAD summary: 12 speech turns, 2 noise bursts ignored, sent 48.3s of
+  speech, skipped 351.7s of silence (88% saved)`.
+
 ## Install
 
 ### macOS

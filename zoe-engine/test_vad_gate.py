@@ -29,58 +29,51 @@ class ScriptedVad:
 
 
 class SpeechGateTests(unittest.TestCase):
-    def test_gate_sends_preroll_speech_and_trailing_silence(self) -> None:
-        probabilities = [
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.9,
-            0.9,
-            0.0,
-            0.0,
-            0.0,
-            0.9,
-            0.0,
-            0.0,
-            0.0,
-        ]
+    def test_cough_is_rejected_before_opening(self) -> None:
         gate = SpeechGate(
-            ScriptedVad(probabilities),
+            ScriptedVad([0.0, 0.9, 0.9, 0.9, 0.0, 0.0, 0.0]),
             threshold=0.5,
-            silence_ms=300,
-            preroll_ms=300,
+            confirm_ms=500,
+            silence_ms=150,
         )
-        results = [gate.feed(CHUNK) for _ in probabilities]
-
-        # The first four chunks are silence; only the last three are pre-roll.
-        self.assertFalse(any(result.start for result in results[:4]))
-        self.assertTrue(results[4].start)
-        self.assertEqual(len(results[4].chunks), 4)
-
-        self.assertFalse(any(result.end for result in results[:8]))
-        self.assertTrue(results[8].end)
-        self.assertEqual(len(results[8].chunks), 1)
-        self.assertFalse(gate.active)
-
-        # A new utterance after the pause opens a fresh turn.
-        self.assertTrue(results[9].start)
-        self.assertTrue(results[12].end)
-        self.assertEqual(gate.turns, 2)
-        self.assertGreater(gate.sent_audio_ms, 0)
-        self.assertIn("2 speech turns", gate.summary())
-
-    def test_gate_keeps_silence_out_of_the_turn(self) -> None:
-        gate = SpeechGate(
-            ScriptedVad([0.0] * 20),
-            threshold=0.5,
-            silence_ms=300,
-            preroll_ms=300,
-        )
-        results = [gate.feed(CHUNK) for _ in range(20)]
+        results = [gate.feed(CHUNK) for _ in range(7)]
 
         self.assertFalse(any(result.start for result in results))
         self.assertFalse(any(result.chunks for result in results))
+        self.assertEqual(gate.rejected_bursts, 1)
+        self.assertEqual(gate.turns, 0)
+        self.assertEqual(gate.sent_audio_ms, 0)
+
+    def test_confirmation_includes_context_and_closes_on_150ms(self) -> None:
+        probabilities = [0.0] * 4 + [0.9] * 5 + [0.0] * 2
+        gate = SpeechGate(
+            ScriptedVad(probabilities),
+            threshold=0.5,
+            confirm_ms=500,
+            silence_ms=150,
+            preroll_ms=1500,
+        )
+        results = [gate.feed(CHUNK) for _ in probabilities]
+
+        # Four leading silence chunks are kept as context.
+        self.assertFalse(any(result.start for result in results[:8]))
+        self.assertTrue(results[8].start)  # 500 ms of speech confirmed
+        self.assertEqual(len(results[8].chunks), 9)  # 4 context + 5 speech
+        self.assertFalse(results[9].end)
+        self.assertTrue(results[10].end)  # 150 ms pause
+        self.assertEqual(gate.turns, 1)
+        self.assertIn("1 speech turns", gate.summary())
+
+    def test_gate_never_starts_for_a_cough(self) -> None:
+        gate = SpeechGate(
+            ScriptedVad([0.0] * 5 + [0.9] * 3 + [0.0] * 20),
+            threshold=0.5,
+            confirm_ms=500,
+            silence_ms=150,
+        )
+        results = [gate.feed(CHUNK) for _ in range(28)]
+
+        self.assertFalse(any(result.start for result in results))
         self.assertEqual(gate.sent_audio_ms, 0)
 
 
@@ -122,7 +115,7 @@ class GatedSessionTests(unittest.IsolatedAsyncioTestCase):
         original_url = muse_asr.DEFAULT_WS_URL
         muse_asr.DEFAULT_WS_URL = f"ws://127.0.0.1:{port}/v1/asr/realtime"
 
-        vad = ScriptedVad([0.0] * 6 + [0.9] * 6 + [0.0] * 4)
+        vad = ScriptedVad([0.0] * 100 + [0.9] * 6 + [0.0] * 4)
         listener = muse_asr.MuseListener(
             on_partial=lambda _text: None,
             on_final=finals.append,
@@ -143,13 +136,14 @@ class GatedSessionTests(unittest.IsolatedAsyncioTestCase):
 
         try:
             session = asyncio.create_task(listener._run_session())
-            await feed(4)  # pure silence
+            await feed(100)  # ten seconds of pure silence
             await asyncio.sleep(0.4)
             self.assertEqual(
                 connection_count, 0, "silence must not open a Muse session"
             )
+            self.assertEqual(len(listener._rolling_audio), 100)
 
-            await feed(12)  # speech plus the trailing pause
+            await feed(10)  # confirmed speech plus the trailing pause
             deadline = asyncio.get_running_loop().time() + 8
             while not finals and asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(0.02)
@@ -167,10 +161,11 @@ class GatedSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             finals, ["Turn with me to Genesis chapter one verse eight."]
         )
-        # Six pre-roll/speech chunks plus the 300 ms closing pause are uploaded;
-        # the leading silence and post-turn silence are not.
+        # 1.5 s of context, the confirmed speech turn, and the 150 ms closing
+        # pause are uploaded; the other ~8.7 s of silence is not.
         self.assertGreater(audio_bytes, 0)
-        self.assertLess(audio_bytes, 14 * len(CHUNK))
+        self.assertLess(audio_bytes, 110 * len(CHUNK))
+        self.assertLess(audio_bytes, 30 * len(CHUNK))
 
 
 if __name__ == "__main__":

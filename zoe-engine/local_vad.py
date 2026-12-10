@@ -33,8 +33,12 @@ WINDOW_BYTES = WINDOW_SAMPLES * 2
 BYTES_PER_SECOND = SAMPLE_RATE * 2
 
 DEFAULT_THRESHOLD = float(os.environ.get("ZOE_VAD_THRESHOLD", "0.5"))
-DEFAULT_SILENCE_MS = float(os.environ.get("ZOE_VAD_SILENCE_MS", "300"))
-DEFAULT_PREROLL_MS = float(os.environ.get("ZOE_VAD_PREROLL_MS", "300"))
+# A 150 ms pause is enough to end a turn; shorter than Phase 31's 300 ms.
+DEFAULT_SILENCE_MS = float(os.environ.get("ZOE_VAD_SILENCE_MS", "150"))
+# Keep 1.5 s of pre-speech context in the rolling buffer.
+DEFAULT_PREROLL_MS = float(os.environ.get("ZOE_VAD_PREROLL_MS", "1500"))
+# Do not open Muse until speech has lasted half a second (rejects coughs).
+DEFAULT_CONFIRM_MS = float(os.environ.get("ZOE_VAD_CONFIRM_MS", "500"))
 DEFAULT_ENERGY_RMS = float(os.environ.get("ZOE_VAD_ENERGY_RMS", "0.01"))
 
 
@@ -235,7 +239,12 @@ class GateResult:
 
 
 class SpeechGate:
-    """Turn a continuous microphone stream into speech-only turn segments."""
+    """Confirm real speech, then emit one uploadable audio turn.
+
+    A single cough or chair squeak does not open Muse: the gate waits for
+    ``confirm_ms`` of continuous speech.  Short rejected bursts are discarded,
+    while confirmed turns include ``preroll_ms`` of audio from before onset.
+    """
 
     def __init__(
         self,
@@ -243,27 +252,59 @@ class SpeechGate:
         threshold: float = DEFAULT_THRESHOLD,
         silence_ms: float = DEFAULT_SILENCE_MS,
         preroll_ms: float = DEFAULT_PREROLL_MS,
+        confirm_ms: float = DEFAULT_CONFIRM_MS,
     ) -> None:
         self.vad = vad
         self.threshold = float(threshold)
         self.silence_ms = float(silence_ms)
         self.preroll_ms = float(preroll_ms)
+        self.confirm_ms = float(confirm_ms)
         self.active = False
+        self.pending = False
         self._silence = 0.0
-        self._preroll: List[bytes] = []
-        self._preroll_limit = max(1, int(round(preroll_ms / 100.0)))
+        self._context: List[bytes] = []
+        self._context_ms = 0.0
+        self._candidate: List[bytes] = []
+        self._candidate_ms = 0.0
         self.captured_audio_ms = 0.0
         self.sent_audio_ms = 0.0
         self.turns = 0
+        self.rejected_bursts = 0
 
     def reset(self) -> None:
         self.active = False
+        self.pending = False
         self._silence = 0.0
-        self._preroll.clear()
+        self._context.clear()
+        self._context_ms = 0.0
+        self._candidate.clear()
+        self._candidate_ms = 0.0
         self.captured_audio_ms = 0.0
         self.sent_audio_ms = 0.0
         self.turns = 0
+        self.rejected_bursts = 0
         self.vad.reset()
+
+    def _remember_context(self, chunk: bytes) -> None:
+        chunk_ms = _chunk_ms(chunk)
+        self._context.append(chunk)
+        self._context_ms += chunk_ms
+        while self._context and self._context_ms > self.preroll_ms:
+            dropped = self._context.pop(0)
+            self._context_ms -= _chunk_ms(dropped)
+
+    def _confirm(self, result: GateResult) -> None:
+        self.pending = False
+        self.active = True
+        self.turns += 1
+        self._silence = 0.0
+        result.start = True
+        result.chunks.extend(self._context)
+        result.chunks.extend(self._candidate)
+        self._context.clear()
+        self._context_ms = 0.0
+        self._candidate.clear()
+        self._candidate_ms = 0.0
 
     def feed(self, chunk: bytes) -> GateResult:
         chunk_ms = _chunk_ms(chunk)
@@ -276,27 +317,31 @@ class SpeechGate:
             chunk_ms=chunk_ms,
         )
 
-        if speech:
-            if not self.active:
-                self.active = True
-                self.turns += 1
-                result.start = True
-                result.chunks.extend(self._preroll)
-                self._preroll.clear()
+        if self.active:
             result.chunks.append(chunk)
-            self._silence = 0.0
-        elif self.active:
-            # Send the first part of the pause so Muse can endpoint the turn.
-            result.chunks.append(chunk)
-            self._silence += chunk_ms
-            if self._silence >= self.silence_ms:
-                self.active = False
-                result.end = True
+            if speech:
                 self._silence = 0.0
+            else:
+                self._silence += chunk_ms
+                if self._silence >= self.silence_ms:
+                    self.active = False
+                    result.end = True
+                    self._silence = 0.0
+        elif speech:
+            self._candidate.append(chunk)
+            self._candidate_ms += chunk_ms
+            self.pending = True
+            if self._candidate_ms >= self.confirm_ms:
+                self._confirm(result)
+        elif self.pending:
+            # Not enough continuous speech: a cough or transient noise.
+            self.pending = False
+            self.rejected_bursts += 1
+            self._candidate.clear()
+            self._candidate_ms = 0.0
+            self._remember_context(chunk)
         else:
-            self._preroll.append(chunk)
-            if len(self._preroll) > self._preroll_limit:
-                self._preroll.pop(0)
+            self._remember_context(chunk)
 
         if result.chunks:
             self.sent_audio_ms += sum(_chunk_ms(item) for item in result.chunks)
@@ -305,8 +350,13 @@ class SpeechGate:
     def summary(self) -> str:
         skipped = max(0.0, self.captured_audio_ms - self.sent_audio_ms)
         saved = (skipped / self.captured_audio_ms * 100.0) if self.captured_audio_ms else 0.0
+        ignored = (
+            f", {self.rejected_bursts} noise bursts ignored"
+            if self.rejected_bursts
+            else ""
+        )
         return (
-            f"{self.turns} speech turns, "
+            f"{self.turns} speech turns{ignored}, "
             f"sent {self.sent_audio_ms / 1000.0:.1f}s of speech, "
             f"skipped {skipped / 1000.0:.1f}s of silence "
             f"({saved:.0f}% saved)"

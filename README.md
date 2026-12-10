@@ -2,11 +2,12 @@
 
 Live scripture detection and projection for church services.
 
-Zoe Room runs a local Silero VAD on the service microphone, sends **only
-detected speech** to **Meta Muse Voice Transcribe** over a realtime WebSocket,
-detects scripture references from the live transcript, and lets the operator
-push a verse to the congregation display. Silence stays on the machine and is
-never billed. Reference detection, verse lookup and manual search stay local: a
+Zoe Room runs a local Silero VAD on the service microphone with a 10-second
+audio ring, a 500 ms speech confirmation, and a 150 ms pause cutoff. Only
+confirmed speech is sent to **Meta Muse Voice Transcribe**; silence and short
+noise bursts stay on the machine and are never billed. The live transcript is
+parsed for scripture references, and the operator pushes a verse to the
+congregation display. Reference detection, verse lookup and manual search stay local: a
 deterministic parser, phonetic normalization, smart search and SQLite FTS5
 operate against the offline Bible database. Only the speech-to-text hop uses
 the cloud and needs a Muse API key.
