@@ -3,13 +3,13 @@ import {
   Loader2,
   Play,
   Radio,
-  Sparkles,
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Panel, PanelHeader, StatusDot } from "@/components/studio-panel";
+import museIcon from "@/assets/muse-icon.svg";
 import type { Detection, Verse } from "@/data/bible";
 
 type RecentDetectionsPanelProps = {
@@ -105,10 +105,14 @@ export function RecentDetectionsPanel({
                           </span>
                         </div>
                       </div>
-                      <Sparkles
+                      <img
+                        src={museIcon}
+                        alt="Muse"
+                        title="Muse"
+                        draggable={false}
                         className={cn(
-                          "mt-0.5 size-3.5 shrink-0",
-                          direct ? "text-orange-400/70" : "text-zinc-700",
+                          "mt-0.5 size-4 shrink-0 rounded-[4px]",
+                          direct ? "" : "opacity-45",
                         )}
                       />
                     </div>
