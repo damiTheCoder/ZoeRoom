@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import ssl
 import unittest
 from unittest.mock import patch
 
@@ -35,6 +36,13 @@ def make_listener():
 
 
 class HandshakeTests(unittest.TestCase):
+    def test_tls_context_verifies_certificates(self):
+        context = muse_asr._tls_context()
+
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        # The certifi bundle must be loaded even inside a frozen executable.
+        self.assertGreater(len(context.get_ca_certs()), 50)
     def test_handshake_carries_credentials_audio_and_keywords(self) -> None:
         listener, *_ = make_listener()
         payload = listener._handshake()

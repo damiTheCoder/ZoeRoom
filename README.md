@@ -51,6 +51,19 @@ committed:
 | Bible database (~288 MB) | `zoe-studio-lite/src-tauri/resources/bible.db` | `npm run bible:build` |
 | Packaged sidecar (~13 MB) | `zoe-studio-lite/src-tauri/binaries/` | Build with PyInstaller (above) |
 
+## Troubleshooting the packaged app
+
+The desktop shell restarts the Python sidecar automatically if it exits. Its
+output is written to `<app_config_dir>/logs/zoe-engine.log`:
+
+- macOS: `~/Library/Application Support/com.zoestudio.lite/logs/zoe-engine.log`
+- Windows: `%APPDATA%\com.zoestudio.lite\logs\zoe-engine.log`
+
+If Record stays disabled, check that this file ends with `WebSocket bridge
+listening on ws://127.0.0.1:17893`. Muse TLS uses the CA store bundled by
+`certifi`; a certificate failure is reported in the Live Transcript pane and
+in this log.
+
 ## Verification
 
 ```bash

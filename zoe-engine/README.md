@@ -18,6 +18,13 @@
 > `MODEL_API_KEY`). Scripture parsing, detection and verse text remain local.
 > The older SenseVoice/Zipformer offline pipeline has been removed; its model
 > files are no longer required or bundled.
+>
+> **Phase 38 update — production TLS and supervision.** The Muse WebSocket
+> builds its TLS context from the bundled **certifi** CA store instead of the
+> frozen interpreter's default trust paths. The desktop app restarts this
+> sidecar if it ever exits and writes its output to
+> `<app_config_dir>/logs/zoe-engine.log`. Microphone streams are closed on the
+> streaming worker to avoid a PortAudio callback race during Stop.
 
 Zoe Engine is the **local speech perception layer** for Zoe Studio. While the
 operator records, it streams microphone audio to **Meta Muse Voice Transcribe**

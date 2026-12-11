@@ -1,3 +1,5 @@
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -32,6 +34,7 @@ const SPLASH_FADE_MS: u64 = 220;
 static BIBLE_DB_INSTALL_LOCK: Mutex<()> = Mutex::new(());
 static SPLASH_STARTED: OnceLock<Instant> = OnceLock::new();
 static APP_READY_HANDLED: AtomicBool = AtomicBool::new(false);
+static ENGINE_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 struct SidecarState {
     child: Mutex<Option<CommandChild>>,
@@ -1574,60 +1577,176 @@ fn resolve_ai_engine(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     ))
 }
 
-/// Launch the packaged Python engine.  The engine builds its WebSocket bridge
-/// immediately and only touches the microphone after a START_LISTENING
-/// command, so app startup stays fast.
-fn start_ai_engine(app: &tauri::AppHandle) -> Result<CommandChild, String> {
-    // The paraphrase matcher reads the same database the studio uses. If the
-    // copy is unavailable, still start the engine; paraphrase search will be
-    // disabled but explicit reference detection keeps working.
-    let bible_db = copy_bible_database(app).ok();
+fn engine_log_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join("logs").join("zoe-engine.log"))
+}
 
+/// Append a timestamped line to the engine log, rotating at 2 MB.  In a
+/// packaged build stderr is invisible, so this file is the only way to see why
+/// the sidecar failed on a user's machine.
+fn write_engine_log(path: Option<&Path>, message: &str) {
+    let Some(path) = path else {
+        return;
+    };
+
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+
+    if let Ok(metadata) = std::fs::metadata(path) {
+        if metadata.len() > 2 * 1024 * 1024 {
+            let _ = std::fs::rename(path, path.with_extension("log.1"));
+        }
+    }
+
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(file, "[{stamp}] {message}");
+    }
+}
+
+fn record_engine_output(log_path: Option<&Path>, line: &[u8]) {
+    let text = String::from_utf8_lossy(line);
+    let text = text.trim_end();
+    if text.is_empty() {
+        return;
+    }
+    eprintln!("[zoe-engine] {text}");
+    write_engine_log(log_path, text);
+}
+
+fn start_ai_engine(
+    app: &tauri::AppHandle,
+    bible_db: Option<&Path>,
+    log_path: Option<&Path>,
+) -> Result<(tauri::async_runtime::Receiver<CommandEvent>, CommandChild), String> {
     let engine = resolve_ai_engine(app)?;
 
     let mut command = app
         .shell()
-        .command(engine)
+        .command(engine.clone())
         .args(["--headless", "--quiet"])
         .env("ZOE_HTTP_DISABLED", "1")
         .env("ZOE_WS_PORT", AI_WS_PORT);
 
-    if let Some(path) = &bible_db {
+    if let Some(path) = bible_db {
         command = command.env("ZOE_BIBLE_DB", path);
     }
 
-    let (mut events, child) = command
+    let (events, child) = command
         .spawn()
         .map_err(|error| format!("Could not start the AI sidecar: {error}"))?;
 
-    tauri::async_runtime::spawn(async move {
-        while let Some(event) = events.recv().await {
-            match event {
-                CommandEvent::Stdout(line) => {
-                    eprintln!("[zoe-engine] {}", String::from_utf8_lossy(&line));
-                }
-                CommandEvent::Stderr(line) => {
-                    eprintln!("[zoe-engine] {}", String::from_utf8_lossy(&line));
-                }
-                CommandEvent::Error(error) => eprintln!("[zoe-engine] error: {error}"),
-                CommandEvent::Terminated(payload) => {
-                    eprintln!(
-                        "[zoe-engine] exited code={:?} signal={:?}",
-                        payload.code, payload.signal
-                    );
-                    break;
-                }
-                _ => {}
-            }
-        }
-    });
+    write_engine_log(
+        log_path,
+        &format!("engine started: {}", engine.display()),
+    );
 
-    Ok(child)
+    Ok((events, child))
+}
+
+/// Keep the Python engine alive for the life of the app.  A crash (for example
+/// a PortAudio fault on an unusual audio device) used to leave the UI with no
+/// engine and a permanently disabled Record button.
+fn supervise_ai_engine(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let log_path = engine_log_path(&app);
+        // The paraphrase matcher reads the same database the studio uses. If
+        // the copy is unavailable, still start the engine; paraphrase search
+        // is disabled but explicit reference detection keeps working.
+        let bible_db = copy_bible_database(&app).ok();
+        let mut consecutive_failures: u32 = 0;
+
+        write_engine_log(log_path.as_deref(), "--- engine supervisor started ---");
+
+        loop {
+            if ENGINE_SHUTTING_DOWN.load(Ordering::SeqCst) {
+                break;
+            }
+
+            match start_ai_engine(&app, bible_db.as_deref(), log_path.as_deref()) {
+                Ok((mut events, child)) => {
+                    consecutive_failures = 0;
+                    if let Some(state) = app.try_state::<SidecarState>() {
+                        if let Ok(mut guard) = state.child.lock() {
+                            *guard = Some(child);
+                        }
+                    }
+
+                    while let Some(event) = events.recv().await {
+                        match event {
+                            CommandEvent::Stdout(line) | CommandEvent::Stderr(line) => {
+                                record_engine_output(log_path.as_deref(), &line);
+                            }
+                            CommandEvent::Error(error) => {
+                                let message = format!("engine error: {error}");
+                                eprintln!("[zoe-engine] {message}");
+                                write_engine_log(log_path.as_deref(), &message);
+                            }
+                            CommandEvent::Terminated(payload) => {
+                                let message = format!(
+                                    "engine exited code={:?} signal={:?}",
+                                    payload.code, payload.signal
+                                );
+                                eprintln!("[zoe-engine] {message}");
+                                write_engine_log(log_path.as_deref(), &message);
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+
+                    if let Some(state) = app.try_state::<SidecarState>() {
+                        if let Ok(mut guard) = state.child.lock() {
+                            *guard = None;
+                        }
+                    }
+                }
+                Err(error) => {
+                    consecutive_failures = consecutive_failures.saturating_add(1);
+                    eprintln!("[zoe-engine] {error}");
+                    write_engine_log(log_path.as_deref(), &error);
+                }
+            }
+
+            if ENGINE_SHUTTING_DOWN.load(Ordering::SeqCst) {
+                break;
+            }
+
+            let delay = if consecutive_failures == 0 {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_secs(2)
+            };
+            write_engine_log(
+                log_path.as_deref(),
+                &format!(
+                    "engine stopped unexpectedly; restarting in {} ms",
+                    delay.as_millis()
+                ),
+            );
+            tokio::time::sleep(delay).await;
+        }
+
+        write_engine_log(log_path.as_deref(), "--- engine supervisor stopped ---");
+    });
 }
 
 /// Ask the engine to stop the microphone, then terminate it.  A short grace
 /// period lets the final VAD segment flush before the process is killed.
 fn stop_ai_engine(app: &tauri::AppHandle) {
+    ENGINE_SHUTTING_DOWN.store(true, Ordering::SeqCst);
+    let log_path = engine_log_path(app);
+    write_engine_log(log_path.as_deref(), "application exiting; stopping engine");
+
     let Some(state) = app.try_state::<SidecarState>() else {
         return;
     };
@@ -1905,17 +2024,9 @@ pub fn run() {
                 }
             });
 
-            match start_ai_engine(app.handle()) {
-                Ok(child) => {
-                    if let Some(state) = app.try_state::<SidecarState>() {
-                        if let Ok(mut guard) = state.child.lock() {
-                            *guard = Some(child);
-                        }
-                    }
-                    eprintln!("[zoe-engine] sidecar started");
-                }
-                Err(error) => eprintln!("[zoe-engine] {error}"),
-            }
+            // Start the engine under a supervisor so an unexpected crash is
+            // recovered automatically instead of leaving Record disabled.
+            supervise_ai_engine(app.handle().clone());
 
             Ok(())
         })

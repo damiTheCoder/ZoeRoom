@@ -3,6 +3,11 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Zoe Studio listens to your microphone to transcribe scripture references in real time.</string>
+  <string>Room listens to your microphone to transcribe scripture references in real time.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
 </dict>
 </plist>

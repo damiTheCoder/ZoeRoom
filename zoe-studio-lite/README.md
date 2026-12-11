@@ -858,20 +858,39 @@ Septuagint, Tanakh-only, or New-Testament-only).
 - The Live Transcript footer reads "Streaming to Muse. Text appears while you
   speak." No silence/cost summary is logged.
 
+## Phase 38 — Production reliability
+
+- Muse TLS now uses the CA bundle shipped with **certifi** (pinned in
+  `zoe-engine/requirements.txt` and collected by the PyInstaller spec), so
+  `wss://` verification no longer depends on the build machine's OpenSSL
+  directory.
+- The Rust backend supervises the sidecar. If the Python engine exits
+  unexpectedly it is restarted after 500 ms, and the Record button recovers as
+  soon as the bridge reconnects.
+- Engine stdout/stderr is appended to
+  `~/Library/Application Support/com.zoestudio.lite/logs/zoe-engine.log`
+  (rotated at 2 MB) on macOS, or the equivalent `app_config_dir/logs` path on
+  Windows/Linux.
+- Microphone streams are stopped on the control thread but closed on the
+  streaming worker, avoiding a PortAudio callback race during Stop.
+- Release builds ad-hoc sign the app bundle (`signingIdentity: "-"`) and both
+  engine sidecars, so an unsigned `arm64` slice cannot be rejected on Apple
+  Silicon. Notarization still requires a Developer ID certificate.
+
 ## Install
 
 ### macOS
 
 1. Download the `.dmg` from the GitHub Actions artifact or release.
-2. Open the DMG and drag **Zoe Studio Lite** into **Applications**.
+2. Open the DMG and drag **Room** into **Applications**.
 3. For an ad-hoc/local build, right-click the app and choose **Open**, or use
    **System Settings → Privacy & Security → Open Anyway**.
 4. On first launch, click **Record** and allow microphone access when macOS
-   asks. If it was denied, enable **Zoe Studio Lite** under
+   asks. If it was denied, enable **Room** under
    **System Settings → Privacy & Security → Microphone**.
 5. App data lives in
    `~/Library/Application Support/com.zoestudio.lite` (`bible.db`,
-   `studio.db`, and `media/`).
+   `studio.db`, `media/`, and `logs/zoe-engine.log`).
 
 ### Windows
 

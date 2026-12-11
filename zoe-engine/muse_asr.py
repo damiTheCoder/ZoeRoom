@@ -26,6 +26,7 @@ import json
 import logging
 import os
 import re
+import ssl
 import threading
 import time
 import uuid
@@ -74,6 +75,30 @@ MAX_RECONNECT_ATTEMPTS = 4
 # Keep at most ~3 seconds of audio buffered; a slow or reconnecting link must not
 # accumulate a backlog that Muse would reject as below-real-time ingress.
 MAX_BUFFERED_CHUNKS = 30
+
+
+def _tls_context() -> ssl.SSLContext:
+    """Build the TLS context used for the Muse WebSocket.
+
+    A PyInstaller bundle owns its own OpenSSL build, so the compiled-in
+    ``OPENSSLDIR`` may point at a path that only existed on the build machine.
+    Loading the CA bundle that ships inside the executable keeps certificate
+    verification working on a clean install.
+    """
+
+    try:
+        import certifi  # type: ignore[import-not-found]
+
+        cafile = certifi.where()
+        if cafile and os.path.isfile(cafile):
+            LOGGER.debug("Using bundled CA bundle at %s", cafile)
+            return ssl.create_default_context(cafile=cafile)
+    except Exception:  # pragma: no cover - certifi is bundled at build time
+        LOGGER.debug("certifi CA bundle unavailable", exc_info=True)
+
+    # Fall back to the interpreter's default trust store. Never disable
+    # verification: a failed handshake must be reported, not bypassed.
+    return ssl.create_default_context()
 
 # The Bible book names bias Muse toward scripture vocabulary.  Numbered books
 # also contribute their bare name (``1 Corinthians`` -> ``Corinthians``) because
@@ -172,6 +197,7 @@ class MuseListener:
         ).strip()
         self._lock = threading.Lock()
         self._stream: Optional[sd.RawInputStream] = None
+        self._closing_stream: Optional[sd.RawInputStream] = None
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._audio_queue: Optional["asyncio.Queue[bytes]"] = None
@@ -205,6 +231,8 @@ class MuseListener:
     def _audio_callback(self, indata, frames, time_info, status) -> None:  # noqa: ANN001
         if status:
             LOGGER.warning("Muse audio input status: %s", status)
+        if self._shutdown:
+            return
         loop = self._loop
         if loop is None or not self._active:
             return
@@ -213,6 +241,25 @@ class MuseListener:
         except RuntimeError:
             # The session loop already closed; the recording is over.
             pass
+
+    def _close_stream(self) -> None:
+        """Close the microphone from the streaming worker, never the callback.
+
+        PortAudio may still be inside the Python callback when a Stop arrives.
+        Closing the stream from the control thread in that window can crash the
+        interpreter, so the stream is only stopped there and closed here once
+        the worker has unwound.
+        """
+
+        with self._lock:
+            stream = self._closing_stream
+            self._closing_stream = None
+        if stream is None:
+            return
+        try:
+            stream.close()
+        except Exception:
+            LOGGER.debug("Could not close the microphone cleanly", exc_info=True)
 
     def _offer_audio(self, data: bytes) -> None:
         queue = self._audio_queue
@@ -228,6 +275,8 @@ class MuseListener:
     # -- lifecycle ---------------------------------------------------------
 
     def start(self) -> None:
+        # A previous Stop may still be releasing its PortAudio handle.
+        self._close_stream()
         with self._lock:
             previous = self._thread
         if previous is not None and previous.is_alive():
@@ -284,15 +333,18 @@ class MuseListener:
                 return
             self._active = False
             stream, self._stream = self._stream, None
+            if stream is not None and self._closing_stream is None:
+                self._closing_stream = stream
             loop = self._loop
             stop_event = self._stop_event
 
         if stream is not None:
             try:
+                # Pa_StopStream waits for the callback to return; close happens
+                # on the worker thread after the session loop unwinds.
                 stream.stop()
-                stream.close()
             except Exception:
-                LOGGER.debug("Could not close the microphone cleanly", exc_info=True)
+                LOGGER.debug("Could not stop the microphone cleanly", exc_info=True)
 
         if loop is not None and stop_event is not None:
             with contextlib.suppress(RuntimeError):
@@ -309,6 +361,7 @@ class MuseListener:
             thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=20.0)
+        self._close_stream()
 
     # -- worker thread -----------------------------------------------------
 
@@ -323,6 +376,10 @@ class MuseListener:
                 self._active = False
                 self._loop = None
                 self._audio_queue = None
+                if self._stream is not None and self._closing_stream is None:
+                    self._closing_stream = self._stream
+                self._stream = None
+            self._close_stream()
             self.on_state(False)
             self._safe_partial("")
 
@@ -378,6 +435,16 @@ class MuseListener:
                     "connection and try again."
                 )
                 return
+            except ssl.SSLCertVerificationError as exc:
+                LOGGER.warning("Muse TLS certificate verification failed: %s", exc)
+                self._fatal(
+                    "Could not verify the Muse TLS certificate. Check the "
+                    "Mac's date and time, or any network proxy, and try again."
+                )
+                return
+            except ssl.SSLError as exc:
+                LOGGER.warning("Muse TLS handshake failed: %s", exc)
+                outcome, detail = "retry", f"TLS: {exc}"
             except (OSError, asyncio.TimeoutError) as exc:
                 outcome, detail = "retry", str(exc) or exc.__class__.__name__
             except Exception as exc:  # pragma: no cover - defensive
@@ -464,6 +531,7 @@ class MuseListener:
 
         async with connect(
             url,
+            ssl=_tls_context() if url.startswith("wss://") else None,
             open_timeout=CONNECT_TIMEOUT_SECONDS,
             close_timeout=5,
             max_size=8 * 1024 * 1024,

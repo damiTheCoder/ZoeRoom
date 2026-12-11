@@ -105,7 +105,13 @@ jobs:
           merge-multiple: true
 
       - name: Make engines executable
-        run: chmod +x zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-*
+        run: |
+          chmod +x zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-*
+          # Ad-hoc sign the sidecars so macOS can execute them even when the
+          # app is built without a Developer ID certificate.
+          for engine in zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-*; do
+            codesign --force --sign - "$engine"
+          done
 
       - name: Install JavaScript dependencies
         working-directory: zoe-studio-lite
