@@ -1775,6 +1775,43 @@ fn prepare_bible_database(app: tauri::AppHandle) -> Result<String, String> {
     copy_bible_database(&app).map(|path| path.to_string_lossy().into_owned())
 }
 
+/// Operator-requested restart. The supervisor owns the event stream, so killing
+/// the child here simply produces a Terminated event and the supervisor starts
+/// a fresh engine within its normal 500 ms restart delay.
+#[tauri::command]
+async fn restart_ai_engine(app: tauri::AppHandle) -> Result<(), String> {
+    let log_path = engine_log_path(&app);
+    write_engine_log(log_path.as_deref(), "operator requested engine restart");
+
+    let child = {
+        let Some(state) = app.try_state::<SidecarState>() else {
+            return Err("The engine supervisor is not running.".to_string());
+        };
+        let Ok(mut guard) = state.child.lock() else {
+            return Err("The engine state lock is poisoned.".to_string());
+        };
+        guard.take()
+    };
+
+    let Some(mut child) = child else {
+        // The supervisor is already between attempts; let its next start win.
+        return Ok(());
+    };
+
+    let pid = child.pid();
+    let _ = child.write(b"STOP_LISTENING\n");
+
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGTERM);
+    }
+
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    let _ = child.kill();
+    eprintln!("[zoe-engine] sidecar restarted by operator");
+    Ok(())
+}
+
 fn copy_dir_missing(source: &Path, destination: &Path) -> Result<(), String> {
     std::fs::create_dir_all(destination)
         .map_err(|error| format!("Could not create {}: {error}", destination.display()))?;
@@ -1938,7 +1975,8 @@ pub fn run() {
             get_all_songs,
             create_song,
             update_song,
-            delete_song
+            delete_song,
+            restart_ai_engine
         ])
         .setup(|app| {
             SPLASH_STARTED.set(Instant::now()).ok();

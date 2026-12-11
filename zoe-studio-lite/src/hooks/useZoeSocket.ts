@@ -82,6 +82,7 @@ type UseZoeSocketOptions = {
 type UseZoeSocketResult = {
   status: ZoeSocketStatus;
   connected: boolean;
+  reconnecting: boolean;
   listening: boolean;
   recording: boolean;
   asrStatus: string;
@@ -94,6 +95,8 @@ type UseZoeSocketResult = {
   setAsrKey: (apiKey: string) => boolean;
   sendBibleConfig: (translationId: string) => boolean;
   clearTranscript: () => void;
+  /** Clear transcript/errors and force a brand-new socket connection. */
+  refresh: () => void;
 };
 
 const clockTime = () =>
@@ -113,6 +116,7 @@ export function useZoeSocket({
   apiKey = "",
 }: UseZoeSocketOptions = {}): UseZoeSocketResult {
   const [status, setStatus] = useState<ZoeSocketStatus>("connecting");
+  const [reconnecting, setReconnecting] = useState(false);
   const [listening, setListening] = useState(false);
   const [recording, setRecording] = useState(false);
   const [asrStatus, setAsrStatus] = useState("");
@@ -126,6 +130,7 @@ export function useZoeSocket({
 
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectRef = useRef<number | null>(null);
+  const connectRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
   const sequenceRef = useRef(0);
   const onDetectionRef = useRef(onDetection);
@@ -255,6 +260,7 @@ export function useZoeSocket({
         socket = new WebSocket(url);
       } catch {
         setStatus("closed");
+        setReconnecting(false);
         scheduleReconnect();
         return;
       }
@@ -265,6 +271,7 @@ export function useZoeSocket({
         if (!mountedRef.current || socketRef.current !== socket) return;
         // The config effect below pushes the current AI settings whenever the
         // status flips to "open", so reconnects are covered too.
+        setReconnecting(false);
         setStatus("open");
       };
 
@@ -282,6 +289,7 @@ export function useZoeSocket({
         socketRef.current = null;
         if (!mountedRef.current) return;
         setStatus("closed");
+        setReconnecting(false);
         setListening(false);
         setRecording(false);
         setAsrStatus("");
@@ -290,10 +298,12 @@ export function useZoeSocket({
       };
     };
 
+    connectRef.current = connect;
     connect();
 
     return () => {
       mountedRef.current = false;
+      connectRef.current = null;
       if (reconnectRef.current !== null) {
         window.clearTimeout(reconnectRef.current);
         reconnectRef.current = null;
@@ -370,10 +380,44 @@ export function useZoeSocket({
     setAsrKey(apiKey);
   }, [apiKey, setAsrKey, status]);
 
+  // Close the current socket and open a new one immediately. The old socket's
+  // onclose is ignored because socketRef no longer points at it, so it cannot
+  // schedule a second competing reconnect.
+  const forceReconnect = useCallback(() => {
+    if (reconnectRef.current !== null) {
+      window.clearTimeout(reconnectRef.current);
+      reconnectRef.current = null;
+    }
+
+    const socket = socketRef.current;
+    socketRef.current = null;
+    setReconnecting(true);
+
+    if (socket && socket.readyState !== WebSocket.CLOSED) {
+      try {
+        socket.close();
+      } catch {
+        // Ignore; a new connection is opened below regardless.
+      }
+    }
+
+    connectRef.current?.();
+  }, []);
+
   const clearTranscript = useCallback(() => {
     setSettled([]);
     setLiveText("");
   }, []);
+
+  const refresh = useCallback(() => {
+    setSettled([]);
+    setLiveText("");
+    setAsrError(null);
+    setAsrStatus("");
+    setListening(false);
+    setRecording(false);
+    forceReconnect();
+  }, [forceReconnect]);
 
   const chunks = useMemo(() => {
     if (!liveText.trim()) return settled;
@@ -391,6 +435,7 @@ export function useZoeSocket({
   return {
     status,
     connected: status === "open",
+    reconnecting,
     listening,
     recording,
     asrStatus,
@@ -403,5 +448,6 @@ export function useZoeSocket({
     setAsrKey,
     sendBibleConfig,
     clearTranscript,
+    refresh,
   };
 }

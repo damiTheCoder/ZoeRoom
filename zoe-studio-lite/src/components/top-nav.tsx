@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   Bell,
@@ -16,6 +16,7 @@ import {
   Music2,
   Paintbrush,
   Palette,
+  RefreshCw,
   Settings,
   Timer,
 } from "lucide-react";
@@ -63,6 +64,9 @@ type TopNavProps = {
   installedTranslationCount?: number;
   museApiKey: string;
   onMuseApiKeyChange: (key: string) => void;
+  refreshing: boolean;
+  onRefresh: () => void;
+  onRestartEngine: () => void;
 };
 
 const tabs: { label: StudioTab; icon: typeof BookOpen }[] = [
@@ -93,6 +97,9 @@ export function TopNav({
   installedTranslationCount = 0,
   museApiKey,
   onMuseApiKeyChange,
+  refreshing,
+  onRefresh,
+  onRestartEngine,
 }: TopNavProps) {
   const [theme, setTheme] = useState("midnight");
   const [helpOpen, setHelpOpen] = useState(false);
@@ -102,6 +109,35 @@ export function TopNav({
   >("general");
   const [projector, setProjector] = useState(true);
   const [stageDisplay, setStageDisplay] = useState(true);
+
+  // A short hold on the refresh button escalates to a full engine restart.
+  const refreshHoldRef = useRef<number | null>(null);
+  const refreshLongPressedRef = useRef(false);
+
+  const cancelRefreshHold = () => {
+    if (refreshHoldRef.current !== null) {
+      window.clearTimeout(refreshHoldRef.current);
+      refreshHoldRef.current = null;
+    }
+  };
+
+  const handleRefreshPointerDown = () => {
+    refreshLongPressedRef.current = false;
+    cancelRefreshHold();
+    refreshHoldRef.current = window.setTimeout(() => {
+      refreshHoldRef.current = null;
+      refreshLongPressedRef.current = true;
+      onRestartEngine();
+    }, 650);
+  };
+
+  const handleRefreshClick = () => {
+    if (refreshLongPressedRef.current) {
+      refreshLongPressedRef.current = false;
+      return;
+    }
+    onRefresh();
+  };
 
   return (
     <header
@@ -361,6 +397,21 @@ export function TopNav({
           onClick={() => setHelpOpen(true)}
         >
           <CircleHelp />
+        </StudioIconButton>
+
+        <StudioIconButton
+          label="Refresh — hold to restart the AI engine"
+          onClick={handleRefreshClick}
+          onPointerDown={handleRefreshPointerDown}
+          onPointerUp={cancelRefreshHold}
+          onPointerLeave={cancelRefreshHold}
+          onPointerCancel={cancelRefreshHold}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            onRestartEngine();
+          }}
+        >
+          <RefreshCw className={cn(refreshing && "animate-spin")} />
         </StudioIconButton>
 
         <StudioIconButton

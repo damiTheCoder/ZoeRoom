@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isTauri } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { CheckCircle2 } from "lucide-react";
 import { TopNav, type StudioTab } from "@/components/top-nav";
 import { LiveTranscriptPanel } from "@/components/panels/live-transcript-panel";
 import { RecentDetectionsPanel } from "@/components/panels/recent-detections-panel";
@@ -136,6 +137,23 @@ function App() {
       return "";
     }
   });
+
+  const [toast, setToast] = useState<{ id: number; message: string } | null>(
+    null,
+  );
+  const toastTimerRef = useRef<number | null>(null);
+  const pendingRefreshToastRef = useRef(false);
+
+  const showToast = (message: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ id: Date.now(), message });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  };
 
   const slidesLibrary = useSlides();
   const songsLibrary = useSongs();
@@ -325,6 +343,15 @@ function App() {
     () => () => {
       if (searchErrorTimerRef.current !== null) {
         window.clearTimeout(searchErrorTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
       }
     },
     [],
@@ -525,18 +552,29 @@ function App() {
 
   const {
     connected: engineConnected,
+    reconnecting: engineReconnecting,
     recording,
     chunks,
     asrError,
     asrStatus,
     sendCommand,
     clearTranscript,
+    refresh: refreshEngine,
   } = useZoeSocket({
     onDetection: handleDetection,
     onDetectionCorrection: handleDetectionCorrection,
     translationId: selectedTranslationId,
     apiKey: museApiKey,
   });
+
+  // Announce a successful refresh only after the new socket is actually open,
+  // so "Connections restored." is true rather than optimistic.
+  useEffect(() => {
+    if (!engineConnected || !pendingRefreshToastRef.current) return;
+    pendingRefreshToastRef.current = false;
+    showToast("App refreshed. Connections restored.");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engineConnected]);
 
   // The native shell keeps the splash window on top until React confirms that
   // the local database and Python engine are ready.
@@ -1208,6 +1246,41 @@ function App() {
     setLive(true);
   };
 
+  // Soft reset: clears transient UI state and forces a fresh engine socket.
+  // Saved content (API key, slides, songs) is never touched.
+  const handleRefresh = () => {
+    flushPendingSaves();
+    pendingRefreshToastRef.current = true;
+    refreshEngine();
+
+    setDetections([]);
+    setQueue([]);
+    setHistory([]);
+    setActiveVerse(null);
+    setActivePayload(null);
+    setActiveSlideId(null);
+    setActiveSongId(null);
+    setBlackout(false);
+    setLive(true);
+    setSearchError(false);
+    setSearchStatus(null);
+    void clearProjector();
+  };
+
+  const handleRestartEngine = async () => {
+    showToast("Restarting AI Engine...");
+    if (!isTauri()) return;
+    try {
+      await invoke("restart_ai_engine");
+    } catch (error) {
+      showToast(
+        `Could not restart the AI engine: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  };
+
   const selectVerse = (verse: Verse) => {
     setSelectedVerse(verse);
   };
@@ -1426,6 +1499,9 @@ function App() {
         installedTranslationCount={versions.installed.length}
         museApiKey={museApiKey}
         onMuseApiKeyChange={handleMuseKeyChange}
+        refreshing={engineReconnecting}
+        onRefresh={handleRefresh}
+        onRestartEngine={() => void handleRestartEngine()}
         versionsPanel={
           <VersionManager
             installed={versions.installed}
@@ -1643,6 +1719,18 @@ function App() {
           </div>
         )}
       </main>
+
+      {toast ? (
+        <div
+          key={toast.id}
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-lg border border-[#2a2a2e] bg-[#141416]/95 px-3.5 py-2.5 text-[13px] font-medium text-zinc-200 shadow-2xl shadow-black/60 backdrop-blur"
+        >
+          <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />
+          {toast.message}
+        </div>
+      ) : null}
     </div>
   );
 }
