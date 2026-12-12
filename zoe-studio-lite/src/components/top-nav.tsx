@@ -174,7 +174,7 @@ export function TopNav({
           <img
             src={liteRoomLogo}
             alt="Lite Room"
-            className="size-full rounded-lg object-cover ring-1 ring-white/10"
+            className="size-full object-contain"
             draggable={false}
           />
         </div>

@@ -26,7 +26,7 @@ function ProjectorFooter({ color }: { color?: string }) {
       <img
         src={logo}
         alt=""
-        className="size-6 rounded object-cover opacity-60"
+        className="size-6 object-contain opacity-60"
         draggable={false}
       />
       Lite Room

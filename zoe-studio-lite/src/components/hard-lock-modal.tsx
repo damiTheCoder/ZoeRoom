@@ -44,7 +44,7 @@ export function HardLockModal({
           <img
             src={liteRoomLogo}
             alt=""
-            className="size-10 rounded-lg object-cover ring-1 ring-white/10"
+            className="size-10 object-contain"
             draggable={false}
           />
           <div>
