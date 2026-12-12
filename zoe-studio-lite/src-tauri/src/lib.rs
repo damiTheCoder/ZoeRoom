@@ -3,14 +3,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Connection, Row};
 use tokio::sync::Mutex as AsyncMutex;
 use tauri::path::BaseDirectory;
-use tauri::{Listener, Manager, RunEvent};
+use tauri::{Manager, RunEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
@@ -28,12 +28,7 @@ const AI_ENGINE_BINARY: &str = "zoe-engine-bin-x86_64-pc-windows-msvc.exe";
 const AI_ENGINE_BINARY: &str = "zoe-engine-bin";
 
 const AI_WS_PORT: &str = "17893";
-const SPLASH_MIN_VISIBLE: Duration = Duration::from_millis(350);
-const SPLASH_FADE_MS: u64 = 220;
-
 static BIBLE_DB_INSTALL_LOCK: Mutex<()> = Mutex::new(());
-static SPLASH_STARTED: OnceLock<Instant> = OnceLock::new();
-static APP_READY_HANDLED: AtomicBool = AtomicBool::new(false);
 static ENGINE_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 struct SidecarState {
@@ -2193,25 +2188,14 @@ fn reveal_main_window(app: &tauri::AppHandle) {
     }
 }
 
-fn finish_splash(app: &tauri::AppHandle) {
+/// The splash stays up until the operator presses Continue, so the app never
+/// appears behind their back. This opens the main window and closes the splash.
+#[tauri::command]
+fn continue_from_splash(app: tauri::AppHandle) {
+    reveal_main_window(&app);
     if let Some(splash) = app.get_webview_window("splash") {
-        // Let the splash finish its orange progress bar and fade out before
-        // the native window is closed.
-        let _ = splash.eval("window.finishSplash && window.finishSplash()");
+        let _ = splash.close();
     }
-
-    let app_handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(SPLASH_FADE_MS));
-
-        let app_for_main = app_handle.clone();
-        let _ = app_handle.run_on_main_thread(move || {
-            if let Some(splash) = app_for_main.get_webview_window("splash") {
-                let _ = splash.close();
-            }
-            reveal_main_window(&app_for_main);
-        });
-    });
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -2238,14 +2222,13 @@ pub fn run() {
             get_subscription_state,
             set_subscription_email,
             activate_subscription,
-            restart_ai_engine
+            restart_ai_engine,
+            continue_from_splash
         ])
         .setup(|app| {
-            SPLASH_STARTED.set(Instant::now()).ok();
-
             // The main React window loads at splash size behind the always-on-
             // top splash. Keeping it visible prevents WKWebView from
-            // suspending the webview, so app_ready arrives immediately.
+            // suspending the webview while the splash waits for Continue.
             if let Some(main) = app.get_webview_window("main") {
                 let _ = main.show();
             }
@@ -2253,41 +2236,6 @@ pub fn run() {
                 let _ = splash.show();
                 let _ = splash.set_focus();
             }
-
-            let ready_app = app.handle().clone();
-            app.listen("app_ready", move |_| {
-                if APP_READY_HANDLED.swap(true, Ordering::SeqCst) {
-                    return;
-                }
-
-                let app = ready_app.clone();
-                let elapsed = SPLASH_STARTED
-                    .get()
-                    .map(|started| started.elapsed())
-                    .unwrap_or_default();
-                let wait = SPLASH_MIN_VISIBLE.saturating_sub(elapsed);
-
-                tauri::async_runtime::spawn(async move {
-                    if !wait.is_zero() {
-                        tokio::time::sleep(wait).await;
-                    }
-                    finish_splash(&app);
-                });
-            });
-
-            // Never leave the operator staring at a splash screen if React
-            // fails before it can emit app_ready.
-            let fallback_app = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_secs(15)).await;
-                if APP_READY_HANDLED.swap(true, Ordering::SeqCst) {
-                    return;
-                }
-                if let Some(splash) = fallback_app.get_webview_window("splash") {
-                    let _ = splash.close();
-                }
-                reveal_main_window(&fallback_app);
-            });
 
             // Carry validation data across the identifier change. The splash
             // is already visible, so this work stays hidden from the operator.

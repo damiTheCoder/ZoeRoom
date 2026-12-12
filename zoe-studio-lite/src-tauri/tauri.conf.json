@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Lite Room",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "identifier": "com.literoom.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -42,7 +42,7 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "theme": "Dark",
-        "backgroundColor": "#0b1a2f"
+        "transparent": true
       },
       {
         "label": "projector",
