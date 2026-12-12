@@ -19,7 +19,7 @@ import { TimerPanel } from "@/components/panels/timer-panel";
 import { BackgroundsPanel } from "@/components/panels/backgrounds-panel";
 import { VersionManager } from "@/components/version-manager";
 import { HardLockModal } from "@/components/hard-lock-modal";
-import { useBroadcast } from "@/hooks/useBroadcast";
+import { generateRoomCode, useBroadcast } from "@/hooks/useBroadcast";
 import {
   SEED_TRANSLATION,
   chapterLabel,
@@ -579,12 +579,13 @@ function App() {
   });
 
   // Congregation live bridge. Every settled transcript line and every verse
-  // that goes to the projector is mirrored to phones on `service-live`.
+  // that goes to the projector is mirrored to this service's room.
+  const [roomCode, setRoomCode] = useState<string | null>(null);
   const {
     broadcastVerse,
     broadcastTranscript,
     broadcastClear,
-  } = useBroadcast();
+  } = useBroadcast(roomCode);
 
   const lastBroadcastTranscriptRef = useRef<string | null>(null);
   useEffect(() => {
@@ -707,6 +708,10 @@ function App() {
       return;
     }
     if (!museApiKey.trim()) return;
+    // A new recording starts a fresh congregation room. Reset any phones still
+    // on the previous room before switching channels.
+    broadcastClear();
+    setRoomCode(generateRoomCode());
     sendCommand("START_RECORDING");
   };
 
@@ -1666,6 +1671,7 @@ function App() {
               onRemoveQueue={removeFromQueue}
               onClearQueue={clearQueue}
               onAddQueue={addToQueue}
+              roomCode={roomCode}
             />
 
             <ScriptureBrowserPanel

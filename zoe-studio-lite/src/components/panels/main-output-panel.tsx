@@ -6,6 +6,7 @@ import {
   Monitor,
   Play,
   Presentation,
+  Radio,
   SlidersHorizontal,
   X,
 } from "lucide-react";
@@ -46,6 +47,8 @@ type MainOutputPanelProps = {
   onRemoveQueue: (verse: Verse) => void;
   onClearQueue: () => void;
   onAddQueue: (verse: Verse) => void;
+  /** Congregation room code shown while this service is broadcasting. */
+  roomCode?: string | null;
   className?: string;
 };
 
@@ -91,6 +94,7 @@ export function MainOutputPanel({
   onRemoveQueue,
   onClearQueue,
   onAddQueue,
+  roomCode,
   className,
 }: MainOutputPanelProps) {
   const [dropActive, setDropActive] = useState(false);
@@ -157,11 +161,30 @@ export function MainOutputPanel({
           </Badge>
         }
         actions={
-          <StudioIconButton label="Output settings">
-            <SlidersHorizontal />
-          </StudioIconButton>
+          <>
+            {roomCode ? (
+              <span className="flex h-5 items-center gap-1 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 text-[10px] font-bold tracking-[0.14em] text-emerald-300">
+                <Radio className="size-3" />
+                {roomCode}
+              </span>
+            ) : null}
+            <StudioIconButton label="Output settings">
+              <SlidersHorizontal />
+            </StudioIconButton>
+          </>
         }
       />
+
+      {roomCode ? (
+        <div className="mx-3 mt-3 flex items-center justify-between gap-3 rounded-md border border-emerald-500/20 bg-emerald-500/[0.06] px-2.5 py-1.5">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-emerald-300/80">
+            Congregation room
+          </span>
+          <span className="font-mono text-[15px] font-bold leading-none tracking-[0.28em] text-emerald-200">
+            {roomCode}
+          </span>
+        </div>
+      ) : null}
 
       <div className="px-3 pt-3">
         <div

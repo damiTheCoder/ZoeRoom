@@ -4,7 +4,6 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import {
   getSupabaseClient,
   isLiveBridgeConfigured,
-  LIVE_CHANNEL,
 } from "@/lib/supabase";
 
 export type LiveBroadcastMessage =
@@ -12,19 +11,36 @@ export type LiveBroadcastMessage =
   | { type: "TRANSCRIPT"; text: string }
   | { type: "CLEAR" };
 
+const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/** Four-character room code, e.g. `K7QM`. Avoids look-alike characters. */
+export function generateRoomCode(): string {
+  let code = "";
+  for (let index = 0; index < 4; index += 1) {
+    code += ROOM_ALPHABET[Math.floor(Math.random() * ROOM_ALPHABET.length)];
+  }
+  return code;
+}
+
+export function roomChannelName(roomCode: string) {
+  return `service-live-${roomCode.trim().toUpperCase()}`;
+}
+
 /**
- * Publishes ephemeral live-service updates on the public `service-live`
- * Broadcast channel. Phones join the same channel with the anon key.
+ * Publishes ephemeral live-service updates on the room's Broadcast channel.
+ * Each recording session gets its own room so congregations never overlap.
  */
-export function useBroadcast() {
+export function useBroadcast(roomCode: string | null) {
   const channelRef = useRef<RealtimeChannel | null>(null);
   const [connected, setConnected] = useState(false);
 
   useEffect(() => {
     const client = getSupabaseClient();
-    if (!client) return;
+    const room = roomCode?.trim().toUpperCase() ?? "";
+    if (!client || room.length === 0) return;
 
-    const channel = client.channel(LIVE_CHANNEL, {
+    setConnected(false);
+    const channel = client.channel(roomChannelName(room), {
       config: { broadcast: { self: false, ack: true } },
     });
 
@@ -39,7 +55,7 @@ export function useBroadcast() {
       setConnected(false);
       void client.removeChannel(channel);
     };
-  }, []);
+  }, [roomCode]);
 
   const send = useCallback((message: LiveBroadcastMessage) => {
     const channel = channelRef.current;
@@ -52,7 +68,10 @@ export function useBroadcast() {
   }, []);
 
   const broadcastVerse = useCallback(
-    (verse: { book: string; chapter: number; verse: number; text: string }, translation?: string) => {
+    (
+      verse: { book: string; chapter: number; verse: number; text: string },
+      translation?: string,
+    ) => {
       send({
         type: "VERSE",
         reference: `${verse.book} ${verse.chapter}:${verse.verse}`,
