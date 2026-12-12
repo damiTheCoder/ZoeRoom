@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
+import { IS_CHURCH_EDITION } from "@/lib/edition";
+
 export type SubscriptionStatus = "active" | "trial" | "expired";
 
 export type SubscriptionState = {
@@ -17,6 +19,19 @@ export type SubscriptionState = {
 export type ActivationResult =
   | { ok: true; expiresAt: string }
   | { ok: false; reason: "email_mismatch" | "token_expired" | "token_invalid" };
+
+// Church Edition installs never trial, expire, or lock. This state is reported
+// regardless of the local database so the app always stays unlocked.
+const CHURCH_STATE: SubscriptionState = {
+  status: "active",
+  trialStartDate: "",
+  isSubscribed: true,
+  renewsOn: null,
+  daysRemaining: 0,
+  email: null,
+  expiresAt: null,
+  subscriptionDaysRemaining: 0,
+};
 
 const TRIAL_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -128,6 +143,11 @@ export function useSubscription() {
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    if (IS_CHURCH_EDITION) {
+      setState(CHURCH_STATE);
+      setLoading(false);
+      return;
+    }
     if (isTauri()) {
       try {
         const value = await invoke<SubscriptionState>(
@@ -146,6 +166,7 @@ export function useSubscription() {
   }, []);
 
   const saveEmail = useCallback(async (email: string) => {
+    if (IS_CHURCH_EDITION) return;
     const normalized = email.trim().toLowerCase();
     try {
       localStorage.setItem(EMAIL_KEY, normalized);
@@ -163,6 +184,9 @@ export function useSubscription() {
 
   const activate = useCallback(
     async (token: string, email: string): Promise<ActivationResult> => {
+      if (IS_CHURCH_EDITION) {
+        return { ok: true, expiresAt: new Date().toISOString() };
+      }
       const normalized = email.trim().toLowerCase();
 
       if (isTauri()) {

@@ -65,6 +65,7 @@ jobs:
 
   build-macos:
     name: macOS (Universal)
+    if: ${{ !contains(github.ref_name, '-church') }}
     runs-on: macos-15
     needs: build-macos-engine
     steps:
@@ -134,6 +135,7 @@ jobs:
 
   build-windows:
     name: Windows (x64)
+    if: ${{ !contains(github.ref_name, '-church') }}
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -205,4 +207,149 @@ jobs:
           path: |
             zoe-studio-lite/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
             zoe-studio-lite/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Local Church edition: same app with VITE_CHURCH_EDITION=true, compiled as
+  # "Lite Room Church Edition" with its own identifier. Triggered by tags such
+  # as v1.1.0-church; the paid-edition jobs above skip those tags.
+  # ---------------------------------------------------------------------------
+  build-macos-church:
+    name: macOS Church Edition (Universal)
+    if: ${{ contains(github.ref_name, '-church') }}
+    runs-on: macos-15
+    needs: build-macos-engine
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: zoe-studio-lite/package-lock.json
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Download bundled runtime assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p zoe-assets
+          gh release download runtime-assets \
+            --pattern "zoe-runtime-assets.tar.gz" \
+            --dir zoe-assets \
+            --clobber
+          mkdir -p zoe-studio-lite/src-tauri/resources
+          tar -xzf zoe-assets/zoe-runtime-assets.tar.gz \
+            -C zoe-studio-lite/src-tauri/resources
+
+      - name: Download engine binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: zoe-engine-*
+          path: zoe-studio-lite/src-tauri/binaries
+          merge-multiple: true
+
+      - name: Make engines executable
+        run: |
+          chmod +x zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-*
+          for engine in zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-*; do
+            codesign --force --sign - "$engine"
+          done
+
+      - name: Install JavaScript dependencies
+        working-directory: zoe-studio-lite
+        run: npm ci
+
+      - name: Build universal Lite Room Church Edition
+        working-directory: zoe-studio-lite
+        env:
+          VITE_CHURCH_EDITION: "true"
+        run: npm run tauri build -- --target universal-apple-darwin --bundles dmg --config src-tauri/tauri.church.conf.json
+
+      - name: Upload church DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: lite-room-church-macos
+          path: zoe-studio-lite/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  build-windows-church:
+    name: Windows Church Edition (x64)
+    if: ${{ contains(github.ref_name, '-church') }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: zoe-studio-lite/package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Download bundled runtime assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p zoe-assets
+          gh release download runtime-assets \
+            --pattern "zoe-runtime-assets.tar.gz" \
+            --dir zoe-assets \
+            --clobber
+          mkdir -p zoe-studio-lite/src-tauri/resources
+          tar -xzf zoe-assets/zoe-runtime-assets.tar.gz \
+            -C zoe-studio-lite/src-tauri/resources
+
+      - name: Install Python dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r zoe-engine/requirements.txt
+
+      - name: Build engine sidecar
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd zoe-engine
+          python -m PyInstaller --noconfirm zoe-engine-bin.spec
+          mkdir -p ../zoe-studio-lite/src-tauri/binaries
+          cp dist/zoe-engine-bin.exe \
+            ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-x86_64-pc-windows-msvc.exe
+
+      - name: Install JavaScript dependencies
+        working-directory: zoe-studio-lite
+        run: npm ci --ignore-scripts
+
+      - name: Build Lite Room Church Edition
+        working-directory: zoe-studio-lite
+        env:
+          VITE_CHURCH_EDITION: "true"
+        run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles msi --config src-tauri/tauri.church.conf.json
+
+      - name: Upload church MSI
+        uses: actions/upload-artifact@v4
+        with:
+          name: lite-room-church-windows
+          path: zoe-studio-lite/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
           if-no-files-found: error

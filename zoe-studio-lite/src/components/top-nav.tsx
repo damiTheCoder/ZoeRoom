@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ActivationForm } from "@/components/activation-form";
 import liteRoomLogo from "@/assets/lite-room-logo.png";
+import { IS_CHURCH_EDITION } from "@/lib/edition";
 import type { SubscriptionState } from "@/hooks/useSubscription";
 import {
   Dialog,
@@ -571,31 +572,33 @@ export function TopNav({
                 )}
               />
             </button>
-            <button
-              type="button"
-              onClick={() => setSettingsTab("subscription")}
-              className={cn(
-                "flex h-7 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition-colors",
-                settingsTab === "subscription"
-                  ? "brand-gradient text-white"
-                  : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200",
-              )}
-            >
-              <CreditCard className="size-3" />
-              Subscription
-              <span
+            {IS_CHURCH_EDITION ? null : (
+              <button
+                type="button"
+                onClick={() => setSettingsTab("subscription")}
                 className={cn(
-                  "size-1.5 rounded-full",
+                  "flex h-7 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition-colors",
                   settingsTab === "subscription"
-                    ? "bg-white"
-                    : subscriptionStatus === "active"
-                      ? "bg-emerald-400"
-                      : subscriptionStatus === "trial"
-                        ? "bg-orange-400"
-                        : "bg-red-400",
+                    ? "brand-gradient text-white"
+                    : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200",
                 )}
-              />
-            </button>
+              >
+                <CreditCard className="size-3" />
+                Subscription
+                <span
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    settingsTab === "subscription"
+                      ? "bg-white"
+                      : subscriptionStatus === "active"
+                        ? "bg-emerald-400"
+                        : subscriptionStatus === "trial"
+                          ? "bg-orange-400"
+                          : "bg-red-400",
+                  )}
+                />
+              </button>
+            )}
           </div>
 
           {settingsTab === "general" ? (
@@ -682,7 +685,7 @@ export function TopNav({
             </>
           ) : settingsTab === "versions" ? (
             <div>{versionsPanel}</div>
-          ) : settingsTab === "subscription" ? (
+          ) : settingsTab === "subscription" && !IS_CHURCH_EDITION ? (
             <div className="space-y-2">
               <ActivationForm
                 subscription={subscription}
