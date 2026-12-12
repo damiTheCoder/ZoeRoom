@@ -28,6 +28,7 @@ import { ActivationForm } from "@/components/activation-form";
 import liteRoomLogo from "@/assets/lite-room-logo.png";
 import { IS_CHURCH_EDITION } from "@/lib/edition";
 import type { SubscriptionState } from "@/hooks/useSubscription";
+import type { WalletState } from "@/hooks/useWallet";
 import {
   Dialog,
   DialogContent,
@@ -74,6 +75,7 @@ type TopNavProps = {
   subscription: SubscriptionState | null;
   subscriptionLoading: boolean;
   subscriptionBusy: boolean;
+  wallet: WalletState | null;
   onSubscribe: (email: string) => void;
   onActivate: (email: string, code: string) => void;
   onEmailSaved: (email: string) => void;
@@ -113,6 +115,7 @@ export function TopNav({
   subscription,
   subscriptionLoading,
   subscriptionBusy,
+  wallet,
   onSubscribe,
   onActivate,
   onEmailSaved,
@@ -687,6 +690,37 @@ export function TopNav({
             <div>{versionsPanel}</div>
           ) : settingsTab === "subscription" && !IS_CHURCH_EDITION ? (
             <div className="space-y-2">
+              {wallet && wallet.purchasedMinutes > 0 ? (
+                <div className="rounded-lg border border-[#27272a] bg-[#0f0f11] p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500">
+                      AI credit
+                    </span>
+                    <span className="font-mono text-[13px] font-semibold text-zinc-100">
+                      {Math.floor(wallet.remainingMinutes / 60)}h{" "}
+                      {wallet.remainingMinutes % 60}m remaining
+                    </span>
+                  </div>
+                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className="h-full rounded-full bg-[#4d7cff]"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          (wallet.remainingMinutes /
+                            wallet.purchasedMinutes) *
+                            100,
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <p className="mt-2 text-[11.5px] leading-relaxed text-zinc-600">
+                    {wallet.usedMinutes} of {wallet.purchasedMinutes} minutes
+                    used. Credit only drains while the AI is recording.
+                  </p>
+                </div>
+              ) : null}
+
               <ActivationForm
                 subscription={subscription}
                 loading={subscriptionLoading}
@@ -697,10 +731,10 @@ export function TopNav({
               />
 
               <div className="rounded-lg border border-[#27272a] bg-[#0f0f11] p-3 text-[12px] leading-relaxed text-zinc-500">
-                Every new install includes a 14-day free trial. Each activation
-                code unlocks 30 days for the email address that paid. Manual
-                scripture search and presentation stay available even after the
-                subscription ends.
+                Every new install includes a 14-day free trial. After that, buy
+                prepaid credit at ₦750/hour — minutes roll over and only count
+                while you record. Manual scripture search and presentation stay
+                available without credit.
               </div>
             </div>
           ) : (

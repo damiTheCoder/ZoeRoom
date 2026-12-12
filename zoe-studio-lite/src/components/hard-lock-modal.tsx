@@ -61,11 +61,11 @@ export function HardLockModal({
           id="hard-lock-title"
           className="mt-5 text-[22px] font-semibold leading-tight tracking-[-0.02em] text-white"
         >
-          Your Lite Room subscription has expired.
+          Your AI credit has run out.
         </h2>
         <p className="mt-2 text-[13px] leading-relaxed text-zinc-400">
-          Renew for ₦3,500/month to keep live scripture detection and
-          presentation. Manual search remains available in the meantime.
+          Top up at ₦750/hour to continue using AI transcription. Manual
+          scripture search and presentation stay available in the meantime.
         </p>
 
         <div className="mt-5 space-y-2">
@@ -75,7 +75,7 @@ export function HardLockModal({
             onClick={onRenew}
           >
             <CreditCard className="size-4" />
-            Renew Subscription (₦3,500)
+            Buy Hours (₦750/hr)
           </Button>
           <Button
             type="button"
@@ -104,7 +104,7 @@ export function HardLockModal({
 
         <div className="mt-4 flex items-center justify-between border-t border-[#1f1f23] pt-3">
           <span className="text-[11px] text-zinc-600">
-            14-day trial · 30 days per activation
+            14-day trial · ₦750/hour · minutes roll over
           </span>
           <button
             type="button"

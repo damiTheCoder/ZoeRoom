@@ -192,8 +192,24 @@ const LICENSE_SIGNING_SECRET: &str = match option_env!("LICENSE_SIGNING_SECRET")
 #[derive(Debug, Deserialize)]
 struct ActivationPayload {
     email: String,
-    expires_at: i64,
+    /// Prepaid credit tokens carry the number of hours purchased.
+    #[serde(default)]
+    hours: Option<i64>,
+    /// Issued-at seconds, used in the credit signature.
+    #[serde(default)]
+    iat: Option<i64>,
+    /// Legacy 30-day tokens carry an expiry instead.
+    #[serde(default)]
+    expires_at: Option<i64>,
     sig: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WalletState {
+    purchased_minutes: i64,
+    used_minutes: i64,
+    remaining_minutes: i64,
 }
 
 const CANONICAL_BOOKS: &[&str] = &[
@@ -1592,18 +1608,37 @@ async fn delete_song(app: tauri::AppHandle, id: i64) -> Result<(), String> {
 }
 
 /// Reusable HMAC for activation tokens. Mirrors the landing page signer.
-fn activation_hash(email: &str, expires_at_ms: i64) -> String {
+fn hmac_hex(input: &str) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
 
     let mut mac = Hmac::<Sha256>::new_from_slice(LICENSE_SIGNING_SECRET.as_bytes())
         .expect("HMAC accepts keys of any length");
-    mac.update(format!("{}|{}", email.trim().to_lowercase(), expires_at_ms).as_bytes());
+    mac.update(input.as_bytes());
     mac.finalize()
         .into_bytes()
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// Legacy 30-day token signature: `email|expires_at`.
+fn activation_hash(email: &str, expires_at_ms: i64) -> String {
+    hmac_hex(&format!(
+        "{}|{}",
+        email.trim().to_lowercase(),
+        expires_at_ms
+    ))
+}
+
+/// Prepaid credit signature: `email|hours|issued_at`.
+fn credit_hash(email: &str, hours: i64, issued_at: i64) -> String {
+    hmac_hex(&format!(
+        "{}|{}|{}",
+        email.trim().to_lowercase(),
+        hours,
+        issued_at
+    ))
 }
 
 fn verify_activation_token(
@@ -1627,17 +1662,33 @@ fn verify_activation_token(
     let payload: ActivationPayload =
         serde_json::from_slice(&decoded).map_err(|_| "token_invalid".to_string())?;
 
-    let expected = activation_hash(&payload.email, payload.expires_at);
-    if !expected.eq_ignore_ascii_case(&payload.sig) {
-        return Err("token_invalid".to_string());
-    }
+    if let Some(hours) = payload.hours {
+        if !(1..=10_000).contains(&hours) {
+            return Err("token_invalid".to_string());
+        }
+        let expected = credit_hash(
+            &payload.email,
+            hours,
+            payload.iat.unwrap_or(0),
+        );
+        if !expected.eq_ignore_ascii_case(&payload.sig) {
+            return Err("token_invalid".to_string());
+        }
+    } else if let Some(expires_at) = payload.expires_at {
+        let expected = activation_hash(&payload.email, expires_at);
+        if !expected.eq_ignore_ascii_case(&payload.sig) {
+            return Err("token_invalid".to_string());
+        }
 
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as i64)
-        .unwrap_or(0);
-    if payload.expires_at <= now_ms {
-        return Err("token_expired".to_string());
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        if expires_at <= now_ms {
+            return Err("token_expired".to_string());
+        }
+    } else {
+        return Err("token_invalid".to_string());
     }
 
     if payload.email.trim().to_lowercase() != entered_email.trim().to_lowercase() {
@@ -1645,6 +1696,47 @@ fn verify_activation_token(
     }
 
     Ok(payload)
+}
+
+async fn ensure_wallet(conn: &mut SqliteConnection) -> Result<(), String> {
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS wallet (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            total_minutes_purchased INTEGER NOT NULL DEFAULT 0,
+            total_minutes_used INTEGER NOT NULL DEFAULT 0
+        )",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| format!("Could not create the wallet table: {error}"))?;
+
+    sqlx::query("INSERT OR IGNORE INTO wallet (id) VALUES (1)")
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| format!("Could not initialize the wallet: {error}"))?;
+
+    Ok(())
+}
+
+async fn read_wallet(conn: &mut SqliteConnection) -> Result<WalletState, String> {
+    ensure_wallet(conn).await?;
+
+    let row = sqlx::query(
+        "SELECT total_minutes_purchased,
+                total_minutes_used,
+                MAX(0, total_minutes_purchased - total_minutes_used) AS remaining
+           FROM wallet
+          WHERE id = 1",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|error| format!("Could not read the wallet: {error}"))?;
+
+    Ok(WalletState {
+        purchased_minutes: row.get::<i64, _>("total_minutes_purchased"),
+        used_minutes: row.get::<i64, _>("total_minutes_used"),
+        remaining_minutes: row.get::<i64, _>("remaining"),
+    })
 }
 
 async fn read_subscription_state(
@@ -1748,22 +1840,70 @@ async fn activate_subscription(
 ) -> Result<SubscriptionState, String> {
     let payload = verify_activation_token(&token, &email)?;
     let mut conn = connect_studio_db(&app).await?;
+    let normalized_email = payload.email.trim().to_lowercase();
 
-    sqlx::query(
-        "UPDATE subscription
-            SET email = ?1,
-                expires_at = MAX(COALESCE(expires_at, 0), ?2),
-                is_subscribed = 1,
-                renews_on = datetime(?2, 'unixepoch')
-          WHERE id = 1",
-    )
-    .bind(payload.email.trim().to_lowercase())
-    .bind(payload.expires_at / 1000)
-    .execute(&mut conn)
-    .await
-    .map_err(|error| format!("Could not activate the subscription: {error}"))?;
+    sqlx::query("UPDATE subscription SET email = ?1 WHERE id = 1")
+        .bind(&normalized_email)
+        .execute(&mut conn)
+        .await
+        .map_err(|error| format!("Could not save the subscription email: {error}"))?;
+
+    if let Some(hours) = payload.hours {
+        ensure_wallet(&mut conn).await?;
+        sqlx::query(
+            "UPDATE wallet
+                SET total_minutes_purchased = total_minutes_purchased + ?1
+              WHERE id = 1",
+        )
+        .bind(hours.saturating_mul(60))
+        .execute(&mut conn)
+        .await
+        .map_err(|error| format!("Could not add the wallet credit: {error}"))?;
+    } else if let Some(expires_at_ms) = payload.expires_at {
+        sqlx::query(
+            "UPDATE subscription
+                SET expires_at = MAX(COALESCE(expires_at, 0), ?2),
+                    is_subscribed = 1,
+                    renews_on = datetime(?2, 'unixepoch')
+              WHERE id = 1",
+        )
+        .bind(&normalized_email)
+        .bind(expires_at_ms / 1000)
+        .execute(&mut conn)
+        .await
+        .map_err(|error| format!("Could not activate the subscription: {error}"))?;
+    }
 
     read_subscription_state(&mut conn).await
+}
+
+/// Remaining prepaid AI credit for the UI.
+#[tauri::command]
+async fn get_wallet_state(app: tauri::AppHandle) -> Result<WalletState, String> {
+    let mut conn = connect_studio_db(&app).await?;
+    read_wallet(&mut conn).await
+}
+
+/// Deduct one minute of credit. Called only while the AI is recording.
+#[tauri::command]
+async fn consume_wallet_minute(app: tauri::AppHandle) -> Result<WalletState, String> {
+    let mut conn = connect_studio_db(&app).await?;
+    ensure_wallet(&mut conn).await?;
+
+    sqlx::query(
+        "UPDATE wallet
+            SET total_minutes_used = CASE
+                WHEN total_minutes_used < total_minutes_purchased
+                THEN total_minutes_used + 1
+                ELSE total_minutes_used
+            END
+          WHERE id = 1",
+    )
+    .execute(&mut conn)
+    .await
+    .map_err(|error| format!("Could not update the wallet: {error}"))?;
+
+    read_wallet(&mut conn).await
 }
 
 #[tauri::command]
@@ -2222,6 +2362,8 @@ pub fn run() {
             get_subscription_state,
             set_subscription_email,
             activate_subscription,
+            get_wallet_state,
+            consume_wallet_minute,
             restart_ai_engine,
             continue_from_splash
         ])
@@ -3073,7 +3215,7 @@ mod activation_tests {
         let payload = verify_activation_token(&token, "Pastor@Church.com")
             .expect("token should verify");
         assert_eq!(payload.email, "pastor@church.com");
-        assert_eq!(payload.expires_at, expires_at);
+        assert_eq!(payload.expires_at, Some(expires_at));
     }
 
     #[test]
@@ -3123,6 +3265,61 @@ mod activation_tests {
         let payload = verify_activation_token(token, "pastor@church.com")
             .expect("landing-page token should verify");
         assert_eq!(payload.email, "pastor@church.com");
-        assert_eq!(payload.expires_at, 2_000_000_000_000);
+        assert_eq!(payload.expires_at, Some(2_000_000_000_000));
+    }
+}
+
+#[cfg(test)]
+mod credit_tests {
+    use super::*;
+    use base64::Engine;
+
+    fn make_credit_token(email: &str, hours: i64, issued_at: i64) -> String {
+        let sig = credit_hash(email, hours, issued_at);
+        let payload = serde_json::json!({
+            "email": email,
+            "hours": hours,
+            "iat": issued_at,
+            "sig": sig,
+        });
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&payload).unwrap())
+    }
+
+    #[test]
+    fn accepts_credit_token_for_matching_email() {
+        let token = make_credit_token("pastor@church.com", 2, 1_797_000_000);
+
+        let payload = verify_activation_token(&token, "Pastor@Church.com")
+            .expect("credit token should verify");
+        assert_eq!(payload.hours, Some(2));
+        assert_eq!(payload.iat, Some(1_797_000_000));
+    }
+
+    #[test]
+    fn rejects_credit_token_with_changed_hours() {
+        let token = make_credit_token("pastor@church.com", 2, 1_797_000_000);
+        let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(token.as_bytes())
+            .unwrap();
+        let mut payload: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
+        payload["hours"] = serde_json::json!(40);
+        let tampered = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&payload).unwrap());
+
+        assert_eq!(
+            verify_activation_token(&tampered, "pastor@church.com").unwrap_err(),
+            "token_invalid"
+        );
+    }
+
+    #[test]
+    fn rejects_credit_token_for_different_email() {
+        let token = make_credit_token("pastor@church.com", 2, 1_797_000_000);
+
+        assert_eq!(
+            verify_activation_token(&token, "another@church.com").unwrap_err(),
+            "email_mismatch"
+        );
     }
 }

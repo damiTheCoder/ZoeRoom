@@ -46,6 +46,8 @@ type LiveTranscriptPanelProps = {
   connected: boolean;
   hasApiKey: boolean;
   trialExpired?: boolean;
+  walletRemainingMinutes?: number;
+  walletPurchasedMinutes?: number;
   error: string | null;
   status?: string;
   onToggleRecording: () => void;
@@ -60,6 +62,8 @@ export function LiveTranscriptPanel({
   connected,
   hasApiKey,
   trialExpired = false,
+  walletRemainingMinutes = 0,
+  walletPurchasedMinutes = 0,
   error,
   status,
   onToggleRecording,
@@ -233,6 +237,37 @@ export function LiveTranscriptPanel({
               </>
             )}
           </Button>
+
+          {walletPurchasedMinutes > 0 ? (
+            <div className="mt-3 rounded-lg border border-[#27272a] bg-[#0f0f11] px-3 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-500">
+                  Wallet
+                </span>
+                <span className="font-mono text-[11px] font-medium text-zinc-200">
+                  {Math.floor(walletRemainingMinutes / 60)}h{" "}
+                  {walletRemainingMinutes % 60}m left
+                </span>
+              </div>
+              <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  className="h-full rounded-full bg-[#4d7cff] transition-[width] duration-500"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        0,
+                        (walletRemainingMinutes / walletPurchasedMinutes) * 100,
+                      ),
+                    )}%`,
+                  }}
+                />
+              </div>
+              <p className="mt-1.5 text-[9.5px] text-zinc-600">
+                Prepaid credit · only counts while recording
+              </p>
+            </div>
+          ) : null}
 
           <div className="mt-2 flex items-center justify-between gap-2 px-1 text-[10px] font-medium uppercase tracking-[0.13em] text-zinc-600">
             <span className="flex min-w-0 items-center gap-1.5">

@@ -20,6 +20,8 @@ import { BackgroundsPanel } from "@/components/panels/backgrounds-panel";
 import { VersionManager } from "@/components/version-manager";
 import { HardLockModal } from "@/components/hard-lock-modal";
 import { generateRoomCode, useBroadcast } from "@/hooks/useBroadcast";
+import { useWallet } from "@/hooks/useWallet";
+import { readTokenHours } from "@/lib/activation-token";
 import {
   SEED_TRANSLATION,
   chapterLabel,
@@ -166,7 +168,10 @@ function App() {
   const slidesLibrary = useSlides();
   const songsLibrary = useSongs();
   const subscription = useSubscription();
-  const trialExpired = subscription.state?.status === "expired";
+  const wallet = useWallet();
+  const walletRemaining = wallet.wallet?.remainingMinutes ?? 0;
+  const trialExpired =
+    subscription.state?.status === "expired" && walletRemaining <= 0;
   const [subscriptionBusy, setSubscriptionBusy] = useState(false);
   const [selectedSlideId, setSelectedSlideId] = useState<number | null>(null);
   const [slideDraft, setSlideDraft] = useState<SlideDraft | null>(null);
@@ -587,6 +592,22 @@ function App() {
     broadcastClear,
   } = useBroadcast(roomCode);
 
+  // Prepaid credit only drains while the AI is recording. Stopping pauses it.
+  useEffect(() => {
+    if (!recording) return;
+    const timer = window.setInterval(() => {
+      void wallet.consumeMinute();
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [recording, wallet.consumeMinute]);
+
+  useEffect(() => {
+    if (!recording || walletRemaining > 0) return;
+    if (!wallet.wallet) return;
+    sendCommand("STOP_RECORDING");
+    showToast("Your AI credit has run out. Top up to keep recording.", "error");
+  }, [recording, wallet.wallet, walletRemaining]);
+
   const lastBroadcastTranscriptRef = useRef<string | null>(null);
   useEffect(() => {
     const settled = chunks.filter((chunk) => chunk.settled);
@@ -659,9 +680,17 @@ function App() {
   const handleActivate = async (email: string, code: string) => {
     if (subscriptionBusy) return;
     setSubscriptionBusy(true);
+    const hours = readTokenHours(code);
     try {
       const result = await subscription.activate(code, email);
       if (result.ok) {
+        await wallet.refresh();
+        if (hours) {
+          showToast(
+            `Wallet topped up! ${hours} ${hours === 1 ? "hour" : "hours"} added.`,
+          );
+          return;
+        }
         const date = new Date(result.expiresAt).toLocaleDateString("en-NG", {
           year: "numeric",
           month: "short",
@@ -1608,6 +1637,7 @@ function App() {
         subscription={subscription.state}
         subscriptionLoading={subscription.loading}
         subscriptionBusy={subscriptionBusy}
+        wallet={wallet.wallet}
         onSubscribe={handleSubscribe}
         onActivate={handleActivate}
         onEmailSaved={handleEmailSaved}
@@ -1638,6 +1668,8 @@ function App() {
               connected={engineConnected}
               hasApiKey={Boolean(museApiKey.trim())}
               trialExpired={trialExpired}
+              walletRemainingMinutes={walletRemaining}
+              walletPurchasedMinutes={wallet.wallet?.purchasedMinutes ?? 0}
               error={asrError}
               status={asrStatus}
               onToggleRecording={handleToggleRecording}

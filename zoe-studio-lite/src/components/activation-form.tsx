@@ -8,17 +8,6 @@ import type { SubscriptionState } from "@/hooks/useSubscription";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function formatDate(value: string | null) {
-  if (!value) return "—";
-  const date = new Date(value.length === 10 ? `${value}T00:00:00` : value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString("en-NG", {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-}
-
 export type ActivationFormProps = {
   subscription: SubscriptionState | null;
   loading: boolean;
@@ -50,15 +39,13 @@ export function ActivationForm({
 
   const statusText =
     status === "active"
-      ? `Active Subscription (Renews on ${formatDate(
-          subscription?.expiresAt ?? subscription?.renewsOn ?? null,
-        )})`
+      ? "Credits active"
       : status === "trial"
         ? `Free Trial (${subscription?.daysRemaining ?? 0} ${
             subscription?.daysRemaining === 1 ? "day" : "days"
           } remaining)`
         : status === "expired"
-          ? "Expired"
+          ? "No credit"
           : "Checking your subscription…";
 
   const badge =
@@ -110,9 +97,9 @@ export function ActivationForm({
                 </div>
                 <div className="mt-1 flex items-baseline gap-1.5">
                   <span className="text-[24px] font-semibold tracking-tight text-white">
-                    ₦3,500
+                    ₦750
                   </span>
-                  <span className="text-[12px] text-zinc-500">/ month</span>
+                  <span className="text-[12px] text-zinc-500">/ hour</span>
                 </div>
               </div>
               <span
@@ -164,7 +151,7 @@ export function ActivationForm({
               }}
             >
               <CreditCard className="size-3.5" />
-              Subscribe for ₦3,500/month
+              Buy AI hours
             </Button>
             <p className="mt-2 text-center text-[10px] uppercase tracking-[0.12em] text-zinc-600">
               Secure checkout via Paystack
@@ -204,8 +191,8 @@ export function ActivationForm({
           {busy ? "Activating…" : "Activate"}
         </Button>
         <p className="mt-2 text-[11px] leading-relaxed text-zinc-600">
-          Codes are bound to the email address used for payment and unlock 30
-          days of access.
+          Codes are bound to the email used for payment. Each hour of credit
+          rolls over until it is used.
         </p>
       </div>
     </form>
