@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { CheckCircle2 } from "lucide-react";
 import { TopNav, type StudioTab } from "@/components/top-nav";
 import { LiveTranscriptPanel } from "@/components/panels/live-transcript-panel";
@@ -43,6 +44,7 @@ import { useCountdown } from "@/hooks/useCountdown";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { useSlides } from "@/hooks/useSlides";
 import { useSongs } from "@/hooks/useSongs";
+import { useSubscription } from "@/hooks/useSubscription";
 import { useVersions } from "@/hooks/use-versions";
 import {
   useZoeSocket,
@@ -80,6 +82,8 @@ const LOADING_VERSE: Verse = {
   verse: 1,
   text: "Loading scripture…",
 };
+
+const SUBSCRIPTION_URL = "https://paystack.com/pay/literoom";
 
 const initialTab = (): StudioTab => {
   const tab = new URLSearchParams(window.location.search).get("tab");
@@ -157,6 +161,8 @@ function App() {
 
   const slidesLibrary = useSlides();
   const songsLibrary = useSongs();
+  const subscription = useSubscription();
+  const trialExpired = subscription.state?.status === "expired";
   const [selectedSlideId, setSelectedSlideId] = useState<number | null>(null);
   const [slideDraft, setSlideDraft] = useState<SlideDraft | null>(null);
   const [selectedSongId, setSelectedSongId] = useState<number | null>(null);
@@ -613,7 +619,23 @@ function App() {
     }
   };
 
+  const handleManageSubscription = () => {
+    if (isTauri()) {
+      void openUrl(SUBSCRIPTION_URL).catch(() => {
+        showToast("Could not open the subscription page.");
+      });
+      return;
+    }
+    window.open(SUBSCRIPTION_URL, "_blank", "noopener,noreferrer");
+  };
+
   const handleToggleRecording = () => {
+    if (trialExpired) {
+      showToast(
+        "Your trial has ended. Please subscribe to continue using Lite Room AI.",
+      );
+      return;
+    }
     if (recording) {
       sendCommand("STOP_RECORDING");
       return;
@@ -1502,6 +1524,9 @@ function App() {
         refreshing={engineReconnecting}
         onRefresh={handleRefresh}
         onRestartEngine={() => void handleRestartEngine()}
+        subscription={subscription.state}
+        subscriptionLoading={subscription.loading}
+        onManageSubscription={handleManageSubscription}
         versionsPanel={
           <VersionManager
             installed={versions.installed}
@@ -1528,6 +1553,7 @@ function App() {
               recording={recording}
               connected={engineConnected}
               hasApiKey={Boolean(museApiKey.trim())}
+              trialExpired={trialExpired}
               error={asrError}
               status={asrStatus}
               onToggleRecording={handleToggleRecording}

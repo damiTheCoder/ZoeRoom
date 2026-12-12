@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import logo from "@/assets/zoe-room-logo.png";
+import logo from "@/assets/lite-room-logo.png";
 import { SlideMedia } from "@/components/slide-media";
 import { GradientBackground } from "@/components/gradient-background";
 import { readableTextColor } from "@/data/media";
@@ -23,8 +23,13 @@ function ProjectorFooter({ color }: { color?: string }) {
       className="pointer-events-none absolute bottom-[3.2vh] left-1/2 flex -translate-x-1/2 items-center gap-2.5 text-[clamp(0.55rem,0.8vw,0.85rem)] font-semibold uppercase tracking-[0.3em] text-white/25"
       style={color ? { color, opacity: 0.38 } : undefined}
     >
-      <img src={logo} alt="" className="size-6 opacity-60" draggable={false} />
-      Room
+      <img
+        src={logo}
+        alt=""
+        className="size-6 rounded object-cover opacity-60"
+        draggable={false}
+      />
+      Lite Room
     </div>
   );
 }

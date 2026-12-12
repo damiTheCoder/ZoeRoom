@@ -45,6 +45,7 @@ type LiveTranscriptPanelProps = {
   recording: boolean;
   connected: boolean;
   hasApiKey: boolean;
+  trialExpired?: boolean;
   error: string | null;
   status?: string;
   onToggleRecording: () => void;
@@ -58,6 +59,7 @@ export function LiveTranscriptPanel({
   recording,
   connected,
   hasApiKey,
+  trialExpired = false,
   error,
   status,
   onToggleRecording,
@@ -200,13 +202,15 @@ export function LiveTranscriptPanel({
           <Button
             type="button"
             onClick={onToggleRecording}
-            disabled={blocked || (needsKey && !recording)}
+            disabled={blocked || trialExpired || (needsKey && !recording)}
             title={
               blocked
                 ? "The local engine is offline."
-                : needsKey
-                  ? "Muse requires an API key. Please add it in Settings."
-                  : undefined
+                : trialExpired
+                  ? "Your trial has ended. Please subscribe to continue using Lite Room AI."
+                  : needsKey
+                    ? "Muse requires an API key. Please add it in Settings."
+                    : undefined
             }
             className={cn(
               "h-11 w-full gap-2 rounded-full text-[14px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-45",
@@ -255,6 +259,14 @@ export function LiveTranscriptPanel({
             <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed text-red-300/90">
               <KeyRound className="mt-0.5 size-3 shrink-0" />
               <span>{error}</span>
+            </p>
+          ) : trialExpired ? (
+            <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-300/90">
+              <KeyRound className="mt-0.5 size-3 shrink-0" />
+              <span>
+                Your trial has ended. Please subscribe to continue using Lite
+                Room AI.
+              </span>
             </p>
           ) : needsKey ? (
             <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-300/90">

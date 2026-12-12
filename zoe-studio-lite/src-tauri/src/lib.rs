@@ -173,6 +173,16 @@ struct Song {
     lyrics: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscriptionState {
+    status: String,
+    trial_start_date: String,
+    is_subscribed: bool,
+    renews_on: Option<String>,
+    days_remaining: i64,
+}
+
 const CANONICAL_BOOKS: &[&str] = &[
     "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy", "Joshua",
     "Judges", "Ruth", "1 Samuel", "2 Samuel", "1 Kings", "2 Kings",
@@ -1191,6 +1201,28 @@ async fn ensure_studio_tables(conn: &mut SqliteConnection) -> Result<(), String>
     .await
     .map_err(|error| format!("Could not create the songs table: {error}"))?;
 
+    // The trial starts the first time the app opens and is stored locally so
+    // it survives restarts. A real payment webhook can flip is_subscribed.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS subscription (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            trial_start_date TEXT NOT NULL,
+            is_subscribed INTEGER NOT NULL DEFAULT 0,
+            renews_on TEXT
+        )",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| format!("Could not create the subscription table: {error}"))?;
+
+    sqlx::query(
+        "INSERT OR IGNORE INTO subscription (id, trial_start_date)
+         VALUES (1, datetime('now'))",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(|error| format!("Could not start the Lite Room trial: {error}"))?;
+
     Ok(())
 }
 
@@ -1519,6 +1551,52 @@ async fn delete_song(app: tauri::AppHandle, id: i64) -> Result<(), String> {
     Ok(())
 }
 
+/// Local subscription state for the UI shell. The trial is 14 days from the
+/// first launch; a real payment webhook can set is_subscribed and renews_on.
+#[tauri::command]
+async fn get_subscription_state(app: tauri::AppHandle) -> Result<SubscriptionState, String> {
+    let mut conn = connect_studio_db(&app).await?;
+
+    sqlx::query(
+        "INSERT OR IGNORE INTO subscription (id, trial_start_date)
+         VALUES (1, datetime('now'))",
+    )
+    .execute(&mut conn)
+    .await
+    .map_err(|error| format!("Could not initialize the trial: {error}"))?;
+
+    let row = sqlx::query(
+        "SELECT trial_start_date,
+                is_subscribed,
+                COALESCE(renews_on, date('now', '+30 days')) AS renews_on,
+                CAST(julianday('now') - julianday(trial_start_date) AS INTEGER) AS days_used
+           FROM subscription
+          WHERE id = 1",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .map_err(|error| format!("Could not read the subscription: {error}"))?;
+
+    let is_subscribed = row.get::<i64, _>("is_subscribed") != 0;
+    let days_used = row.get::<i64, _>("days_used").max(0);
+    let days_remaining = (14 - days_used).clamp(0, 14);
+    let status = if is_subscribed {
+        "active"
+    } else if days_remaining > 0 {
+        "trial"
+    } else {
+        "expired"
+    };
+
+    Ok(SubscriptionState {
+        status: status.to_string(),
+        trial_start_date: row.get::<String, _>("trial_start_date"),
+        is_subscribed,
+        renews_on: row.get::<Option<String>, _>("renews_on"),
+        days_remaining,
+    })
+}
+
 #[tauri::command]
 async fn list_installed_translations(
     app: tauri::AppHandle,
@@ -1842,81 +1920,88 @@ fn copy_dir_missing(source: &Path, destination: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Preserve slides, songs, media, and the warm Bible database when the bundle
-/// identifier changed from the development id to the production id.
+/// Preserve slides, songs, media, and the warm Bible database across app
+/// identifier changes. Lite Room inherits the previous `com.zoestudio.lite`
+/// installation and, before that, the development id.
 fn migrate_legacy_studio_data(app: &tauri::AppHandle) -> Result<(), String> {
     let config_root = app
         .path()
         .config_dir()
         .map_err(|error| format!("Could not resolve config directory: {error}"))?;
-    let old_dir = config_root.join("com.daminathan.zoe-studio-lite");
     let new_dir = app
         .path()
         .app_config_dir()
         .map_err(|error| format!("Could not resolve app config directory: {error}"))?;
 
-    if old_dir == new_dir || !old_dir.is_dir() {
-        return Ok(());
+    if !new_dir.exists() {
+        std::fs::create_dir_all(&new_dir)
+            .map_err(|error| format!("Could not create app config directory: {error}"))?;
     }
 
-    std::fs::create_dir_all(&new_dir)
-        .map_err(|error| format!("Could not create app config directory: {error}"))?;
+    let mut db_source: Option<PathBuf> = None;
 
-    let mut copied_studio_db = false;
-    for name in ["studio.db", "bible.db"] {
-        let source = old_dir.join(name);
-        let destination = new_dir.join(name);
-        if source.is_file() && !destination.exists() {
-            std::fs::copy(&source, &destination).map_err(|error| {
-                format!(
-                    "Could not migrate {}: {error}",
-                    source.display()
-                )
-            })?;
-            if name == "studio.db" {
-                copied_studio_db = true;
+    for legacy_id in ["com.zoestudio.lite", "com.daminathan.zoe-studio-lite"] {
+        let old_dir = config_root.join(legacy_id);
+        if old_dir == new_dir || !old_dir.is_dir() {
+            continue;
+        }
+
+        for name in ["studio.db", "bible.db"] {
+            let source = old_dir.join(name);
+            let destination = new_dir.join(name);
+            if source.is_file() && !destination.exists() {
+                std::fs::copy(&source, &destination).map_err(|error| {
+                    format!("Could not migrate {}: {error}", source.display())
+                })?;
+                if name == "studio.db" {
+                    db_source = Some(old_dir.clone());
+                }
             }
+        }
+
+        let old_media = old_dir.join("media");
+        if old_media.is_dir() {
+            copy_dir_missing(&old_media, &new_dir.join("media"))?;
+        }
+
+        eprintln!(
+            "[migrate] checked legacy studio data in {}",
+            old_dir.display()
+        );
+    }
+
+    if let Some(old_dir) = db_source {
+        let old_media = old_dir.join("media");
+        let new_media = new_dir.join("media");
+        if old_media.is_dir() {
+            let old_prefix = old_media.to_string_lossy().into_owned();
+            let new_prefix = new_media.to_string_lossy().into_owned();
+            let studio_db = new_dir.join("studio.db");
+
+            tauri::async_runtime::block_on(async move {
+                let options = SqliteConnectOptions::new()
+                    .filename(&studio_db)
+                    .create_if_missing(false)
+                    .busy_timeout(Duration::from_secs(30));
+                let Ok(mut conn) = SqliteConnection::connect_with(&options).await else {
+                    return;
+                };
+                if ensure_studio_tables(&mut conn).await.is_err() {
+                    return;
+                }
+                let _ = sqlx::query(
+                    "UPDATE slides
+                        SET media_path = replace(media_path, ?1, ?2)
+                      WHERE instr(media_path, ?1) > 0",
+                )
+                .bind(&old_prefix)
+                .bind(&new_prefix)
+                .execute(&mut conn)
+                .await;
+            });
         }
     }
 
-    let old_media = old_dir.join("media");
-    let new_media = new_dir.join("media");
-    if old_media.is_dir() {
-        copy_dir_missing(&old_media, &new_media)?;
-    }
-
-    if copied_studio_db && old_media.is_dir() {
-        let old_prefix = old_media.to_string_lossy().into_owned();
-        let new_prefix = new_media.to_string_lossy().into_owned();
-        let studio_db = new_dir.join("studio.db");
-
-        tauri::async_runtime::block_on(async move {
-            let options = SqliteConnectOptions::new()
-                .filename(&studio_db)
-                .create_if_missing(false)
-                .busy_timeout(Duration::from_secs(30));
-            let Ok(mut conn) = SqliteConnection::connect_with(&options).await else {
-                return;
-            };
-            if ensure_studio_tables(&mut conn).await.is_err() {
-                return;
-            }
-            let _ = sqlx::query(
-                "UPDATE slides
-                    SET media_path = replace(media_path, ?1, ?2)
-                  WHERE instr(media_path, ?1) > 0",
-            )
-            .bind(&old_prefix)
-            .bind(&new_prefix)
-            .execute(&mut conn)
-            .await;
-        });
-    }
-
-    eprintln!(
-        "[migrate] copied legacy studio data from {}",
-        old_dir.display()
-    );
     Ok(())
 }
 
@@ -1976,6 +2061,7 @@ pub fn run() {
             create_song,
             update_song,
             delete_song,
+            get_subscription_state,
             restart_ai_engine
         ])
         .setup(|app| {

@@ -234,7 +234,7 @@ export function MainOutputPanel({
                 Live
               </div>
               <div className="absolute bottom-2 left-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-white/50">
-                Room
+                Lite Room
               </div>
               <div className="absolute bottom-2 right-3 flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.16em] text-white/55">
                 <span className="size-1 rounded-full bg-white/60" />
@@ -265,7 +265,7 @@ export function MainOutputPanel({
                 Live
               </div>
               <div className="absolute bottom-2 left-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-white/50">
-                Room
+                Lite Room
               </div>
               <div className="absolute bottom-2 right-3 flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.16em] text-white/55">
                 <span className="size-1 rounded-full bg-white/60" />
@@ -283,7 +283,7 @@ export function MainOutputPanel({
                 Live
               </div>
               <div className="absolute bottom-2 left-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-white/50">
-                Room
+                Lite Room
               </div>
               <div className="absolute bottom-2 right-3 flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.16em] text-white/55">
                 <span className="size-1 rounded-full bg-white/60" />
@@ -314,7 +314,7 @@ export function MainOutputPanel({
                 Live
               </div>
               <div className="absolute bottom-2 left-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-white/50">
-                Room
+                Lite Room
               </div>
               <div className="absolute bottom-2 right-3 flex items-center gap-1 text-[11px] font-medium uppercase tracking-[0.16em] text-white/55">
                 <span className="size-1 rounded-full bg-white/60" />

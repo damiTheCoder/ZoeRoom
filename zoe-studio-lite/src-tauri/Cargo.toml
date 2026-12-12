@@ -1,8 +1,8 @@
 [package]
 name = "zoe-studio-lite"
-version = "1.0.7"
-description = "Room — live scripture presentation studio"
-authors = ["Room"]
+version = "1.1.0"
+description = "Lite Room — live scripture presentation studio"
+authors = ["Lite Room"]
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
