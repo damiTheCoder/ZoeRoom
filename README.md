@@ -41,6 +41,21 @@ cp dist/zoe-engine-bin \
    ../zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-x86_64-apple-darwin
 ```
 
+### Local Church edition
+
+The permanent, unlocked build for a single church is compiled with
+`VITE_CHURCH_EDITION=true`. It never starts a trial, never shows the payment
+lock, and hides the Subscription tab.
+
+```bash
+cd zoe-studio-lite
+npm run tauri:build:church -- --target universal-apple-darwin --bundles dmg
+```
+
+Pushing a tag that ends in `-church` (for example `v1.1.0-church`) builds the
+Church Edition installers in GitHub Actions. Its download page lives at
+`/church` on the landing site and is password protected.
+
 ## Large assets are intentionally excluded
 
 To keep the repository small and cloneable, these runtime files are **not**
