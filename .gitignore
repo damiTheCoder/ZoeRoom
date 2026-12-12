@@ -17,6 +17,7 @@ zoe-studio-lite/src-tauri/resources/models/
 # Local secrets, logs, and OS files
 .env
 .env.*
+!.env.example
 *.local
 *.log
 **/*.log

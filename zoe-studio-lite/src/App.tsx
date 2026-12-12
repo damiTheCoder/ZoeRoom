@@ -19,6 +19,7 @@ import { TimerPanel } from "@/components/panels/timer-panel";
 import { BackgroundsPanel } from "@/components/panels/backgrounds-panel";
 import { VersionManager } from "@/components/version-manager";
 import { HardLockModal } from "@/components/hard-lock-modal";
+import { useBroadcast } from "@/hooks/useBroadcast";
 import {
   SEED_TRANSLATION,
   chapterLabel,
@@ -577,6 +578,23 @@ function App() {
     apiKey: museApiKey,
   });
 
+  // Congregation live bridge. Every settled transcript line and every verse
+  // that goes to the projector is mirrored to phones on `service-live`.
+  const {
+    broadcastVerse,
+    broadcastTranscript,
+    broadcastClear,
+  } = useBroadcast();
+
+  const lastBroadcastTranscriptRef = useRef<string | null>(null);
+  useEffect(() => {
+    const settled = chunks.filter((chunk) => chunk.settled);
+    const latest = settled[settled.length - 1];
+    if (!latest || latest.id === lastBroadcastTranscriptRef.current) return;
+    lastBroadcastTranscriptRef.current = latest.id;
+    broadcastTranscript(latest.text);
+  }, [chunks, broadcastTranscript]);
+
   // Announce a successful refresh only after the new socket is actually open,
   // so "Connections restored." is true rather than optimistic.
   useEffect(() => {
@@ -828,6 +846,7 @@ function App() {
   const presentVerse = (verse: Verse) => {
     const payload = projectorPayload(verse, translation);
     void presentOnProjector(payload);
+    broadcastVerse(verse, translation);
 
     setActiveVerse(verse);
     setActivePayload(payload);
@@ -1308,6 +1327,7 @@ function App() {
 
   const clearOutput = () => {
     void clearProjector();
+    broadcastClear();
     setActiveVerse(null);
     setActivePayload(null);
     setActiveSlideId(null);

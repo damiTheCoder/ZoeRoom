@@ -124,6 +124,8 @@ jobs:
           # Embedded at compile time so the app can verify activation tokens
           # offline. Must match the Vercel environment variable.
           LICENSE_SIGNING_SECRET: ${{ secrets.LICENSE_SIGNING_SECRET }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri build -- --target universal-apple-darwin --bundles dmg
 
       - name: Upload universal DMG
@@ -198,6 +200,8 @@ jobs:
         working-directory: zoe-studio-lite
         env:
           LICENSE_SIGNING_SECRET: ${{ secrets.LICENSE_SIGNING_SECRET }}
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles msi,nsis
 
       - name: Upload Windows installers
@@ -271,6 +275,8 @@ jobs:
         working-directory: zoe-studio-lite
         env:
           VITE_CHURCH_EDITION: "true"
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri build -- --target universal-apple-darwin --bundles dmg --config src-tauri/tauri.church.conf.json
 
       - name: Upload church DMG
@@ -345,6 +351,8 @@ jobs:
         working-directory: zoe-studio-lite
         env:
           VITE_CHURCH_EDITION: "true"
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles msi --config src-tauri/tauri.church.conf.json
 
       - name: Upload church MSI
