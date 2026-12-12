@@ -87,7 +87,7 @@ const LOADING_VERSE: Verse = {
   text: "Loading scripture…",
 };
 
-const SUBSCRIPTION_URL = "https://paystack.shop/pay/my-wbchtpk";
+const SUBSCRIPTION_URL = "https://paystack.shop/pay/79rwwcpkrb";
 
 const initialTab = (): StudioTab => {
   const tab = new URLSearchParams(window.location.search).get("tab");
