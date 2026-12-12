@@ -1871,9 +1871,6 @@ function App() {
           onActivate={handleActivate}
           onEmailSaved={handleEmailSaved}
           onRenew={() => handleSubscribe(subscription.state?.email ?? "")}
-          onOpenSettings={() => {
-            window.dispatchEvent(new Event("literoom:open-settings"));
-          }}
         />
       ) : null}
 

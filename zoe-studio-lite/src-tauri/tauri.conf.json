@@ -20,6 +20,7 @@
         "minHeight": 572,
         "center": true,
         "resizable": true,
+        "decorations": false,
         "visible": true,
         "backgroundThrottling": "disabled",
         "theme": "Dark",

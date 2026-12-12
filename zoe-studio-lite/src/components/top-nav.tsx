@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ReactNode } from "react";
 import {
   Bell,
@@ -129,6 +130,19 @@ export function TopNav({
   const [projector, setProjector] = useState(true);
   const [stageDisplay, setStageDisplay] = useState(true);
 
+  const handleWindowAction = (action: "close" | "minimize" | "maximize") => {
+    void (async () => {
+      try {
+        const window = getCurrentWindow();
+        if (action === "close") await window.close();
+        else if (action === "minimize") await window.minimize();
+        else await window.toggleMaximize();
+      } catch {
+        // Browser preview: there is no native window to control.
+      }
+    })();
+  };
+
   const subscriptionStatus = subscription?.status ?? "trial";
 
   // The hard-lock modal needs to open Settings without owning its state.
@@ -173,6 +187,42 @@ export function TopNav({
       data-tauri-drag-region
       className="relative z-30 flex h-16 shrink-0 items-center gap-3.5 border-b border-[#27272a] bg-[#0a0a0b]/95 px-3.5 backdrop-blur-xl"
     >
+      <div className="flex shrink-0 items-center gap-2 pr-1">
+        <button
+          type="button"
+          onClick={() => handleWindowAction("close")}
+          aria-label="Close window"
+          title="Close"
+          className="group flex size-3.5 items-center justify-center rounded-full bg-[#ff5f57] transition-transform hover:scale-110"
+        >
+          <span className="text-[9px] font-bold leading-none text-black/0 transition-colors group-hover:text-black/60">
+            ×
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleWindowAction("minimize")}
+          aria-label="Minimize window"
+          title="Minimize"
+          className="group flex size-3.5 items-center justify-center rounded-full bg-[#febc2e] transition-transform hover:scale-110"
+        >
+          <span className="text-[9px] font-bold leading-none text-black/0 transition-colors group-hover:text-black/60">
+            −
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleWindowAction("maximize")}
+          aria-label="Maximize window"
+          title="Zoom"
+          className="group flex size-3.5 items-center justify-center rounded-full bg-[#28c840] transition-transform hover:scale-110"
+        >
+          <span className="text-[9px] font-bold leading-none text-black/0 transition-colors group-hover:text-black/60">
+            +
+          </span>
+        </button>
+      </div>
+
       <div className="flex shrink-0 items-center gap-2.5 pr-1">
         <div className="relative size-10 shrink-0">
           <img

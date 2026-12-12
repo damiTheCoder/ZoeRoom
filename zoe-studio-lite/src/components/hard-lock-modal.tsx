@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CreditCard, KeyRound, Settings2 } from "lucide-react";
+import { CreditCard, KeyRound } from "lucide-react";
 
 import { ActivationForm } from "@/components/activation-form";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,6 @@ export type HardLockModalProps = {
   onActivate: (email: string, code: string) => void;
   onEmailSaved: (email: string) => void;
   onRenew: () => void;
-  onOpenSettings: () => void;
 };
 
 /**
@@ -28,7 +27,6 @@ export function HardLockModal({
   onActivate,
   onEmailSaved,
   onRenew,
-  onOpenSettings,
 }: HardLockModalProps) {
   const [showCode, setShowCode] = useState(false);
 
@@ -52,7 +50,7 @@ export function HardLockModal({
               Lite Room AI
             </div>
             <div className="text-[15px] font-semibold text-zinc-100">
-              Subscription required
+              AI presentation features
             </div>
           </div>
         </div>
@@ -61,11 +59,10 @@ export function HardLockModal({
           id="hard-lock-title"
           className="mt-5 text-[22px] font-semibold leading-tight tracking-[-0.02em] text-white"
         >
-          Your AI credit has run out.
+          Welcome to Lite Room.
         </h2>
         <p className="mt-2 text-[13px] leading-relaxed text-zinc-400">
-          Top up at ₦750/hour to continue using AI transcription. Manual
-          scripture search and presentation stay available in the meantime.
+          To use the AI presentation features, please top up your wallet.
         </p>
 
         <div className="mt-5 space-y-2">
@@ -75,7 +72,7 @@ export function HardLockModal({
             onClick={onRenew}
           >
             <CreditCard className="size-4" />
-            Buy Hours (₦750/hr)
+            Buy Credits (₦750/hr)
           </Button>
           <Button
             type="button"
@@ -102,18 +99,8 @@ export function HardLockModal({
           </div>
         ) : null}
 
-        <div className="mt-4 flex items-center justify-between border-t border-[#1f1f23] pt-3">
-          <span className="text-[11px] text-zinc-600">
-            14-day trial · ₦750/hour · minutes roll over
-          </span>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium text-zinc-400 transition-colors hover:bg-white/[0.05] hover:text-zinc-200"
-          >
-            <Settings2 className="size-3.5" />
-            Settings
-          </button>
+        <div className="mt-4 border-t border-[#1f1f23] pt-3 text-[11px] text-zinc-600">
+          14-day trial · ₦750/hour · unused minutes roll over
         </div>
       </div>
     </div>
