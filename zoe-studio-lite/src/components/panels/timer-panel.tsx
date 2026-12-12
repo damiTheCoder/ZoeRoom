@@ -21,7 +21,11 @@ type TimerPanelProps = {
   finished: boolean;
   chimeEnabled: boolean;
   isLive: boolean;
-  onDurationChange: (minutes: number, seconds: number) => void;
+  onDurationChange: (
+    hours: number,
+    minutes: number,
+    seconds: number,
+  ) => void;
   onToggle: () => void;
   onReset: () => void;
   onPresent: () => void;
@@ -43,16 +47,25 @@ export function TimerPanel({
   onToggleChime,
   className,
 }: TimerPanelProps) {
-  const minutes = Math.floor(durationSeconds / 60);
+  const hours = Math.floor(durationSeconds / 3600);
+  const minutes = Math.floor((durationSeconds % 3600) / 60);
   const seconds = durationSeconds % 60;
   const zero = durationSeconds <= 0;
 
-  const updateMinutes = (value: string) => {
+  const updateHours = (value: string) => {
     const next = Math.max(
       0,
       Math.min(99, Number.parseInt(value || "0", 10) || 0),
     );
-    onDurationChange(next, seconds);
+    onDurationChange(next, minutes, seconds);
+  };
+
+  const updateMinutes = (value: string) => {
+    const next = Math.max(
+      0,
+      Math.min(59, Number.parseInt(value || "0", 10) || 0),
+    );
+    onDurationChange(hours, next, seconds);
   };
 
   const updateSeconds = (value: string) => {
@@ -60,7 +73,7 @@ export function TimerPanel({
       0,
       Math.min(59, Number.parseInt(value || "0", 10) || 0),
     );
-    onDurationChange(minutes, next);
+    onDurationChange(hours, minutes, next);
   };
 
   return (
@@ -121,17 +134,35 @@ export function TimerPanel({
         <div className="relative flex items-end justify-center gap-2">
           <label className="flex flex-col items-center gap-1.5">
             <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-600">
-              Minutes
+              Hours
             </span>
             <Input
               type="number"
               min={0}
               max={99}
               inputMode="numeric"
+              value={hours}
+              disabled={running}
+              onChange={(event) => updateHours(event.target.value)}
+              className="h-11 w-20 border-[#2a2a2e] bg-[#0f0f11] text-center font-mono text-lg text-zinc-100 [appearance:textfield] focus-visible:border-[#4d99ff]/60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            />
+          </label>
+
+          <span className="pb-2.5 font-mono text-xl text-zinc-600">:</span>
+
+          <label className="flex flex-col items-center gap-1.5">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-zinc-600">
+              Minutes
+            </span>
+            <Input
+              type="number"
+              min={0}
+              max={59}
+              inputMode="numeric"
               value={minutes}
               disabled={running}
               onChange={(event) => updateMinutes(event.target.value)}
-              className="h-11 w-24 border-[#2a2a2e] bg-[#0f0f11] text-center font-mono text-lg text-zinc-100 [appearance:textfield] focus-visible:border-[#4d99ff]/60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+              className="h-11 w-20 border-[#2a2a2e] bg-[#0f0f11] text-center font-mono text-lg text-zinc-100 [appearance:textfield] focus-visible:border-[#4d99ff]/60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
             />
           </label>
 
@@ -149,7 +180,7 @@ export function TimerPanel({
               value={seconds}
               disabled={running}
               onChange={(event) => updateSeconds(event.target.value)}
-              className="h-11 w-24 border-[#2a2a2e] bg-[#0f0f11] text-center font-mono text-lg text-zinc-100 [appearance:textfield] focus-visible:border-[#4d99ff]/60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+              className="h-11 w-20 border-[#2a2a2e] bg-[#0f0f11] text-center font-mono text-lg text-zinc-100 [appearance:textfield] focus-visible:border-[#4d99ff]/60 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
             />
           </label>
         </div>
@@ -206,8 +237,8 @@ export function TimerPanel({
 
         <p className="relative max-w-md text-center text-[12px] leading-relaxed text-zinc-600">
           Push the timer once and it keeps counting down on the projector, even
-          while you work in another tab. Set the minutes and seconds while the
-          timer is paused.
+          while you work in another tab. Set the hours, minutes, and seconds
+          while the timer is paused.
         </p>
       </div>
     </Panel>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-const MAX_DURATION_SECONDS = 99 * 60 + 59;
+const MAX_DURATION_SECONDS = 99 * 60 * 60 + 59 * 60 + 59;
 
 const clampDuration = (seconds: number) =>
   Number.isFinite(seconds)

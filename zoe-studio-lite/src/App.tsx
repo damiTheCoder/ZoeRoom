@@ -888,8 +888,12 @@ function App() {
     setBlackout(false);
   };
 
-  const handleTimerDuration = (minutes: number, seconds: number) => {
-    countdown.setDuration(minutes * 60 + seconds);
+  const handleTimerDuration = (
+    hours: number,
+    minutes: number,
+    seconds: number,
+  ) => {
+    countdown.setDuration(hours * 3600 + minutes * 60 + seconds);
   };
 
   // Backgrounds -------------------------------------------------------------
