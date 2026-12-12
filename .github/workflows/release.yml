@@ -119,6 +119,10 @@ jobs:
 
       - name: Build universal Zoe Studio Lite
         working-directory: zoe-studio-lite
+        env:
+          # Embedded at compile time so the app can verify activation tokens
+          # offline. Must match the Vercel environment variable.
+          LICENSE_SIGNING_SECRET: ${{ secrets.LICENSE_SIGNING_SECRET }}
         run: npm run tauri build -- --target universal-apple-darwin --bundles dmg
 
       - name: Upload universal DMG
@@ -190,6 +194,8 @@ jobs:
 
       - name: Build Zoe Studio Lite
         working-directory: zoe-studio-lite
+        env:
+          LICENSE_SIGNING_SECRET: ${{ secrets.LICENSE_SIGNING_SECRET }}
         run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles msi,nsis
 
       - name: Upload Windows installers

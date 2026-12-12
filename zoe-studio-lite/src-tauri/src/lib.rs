@@ -187,15 +187,18 @@ struct SubscriptionState {
 }
 
 /// 30-day activation tokens are signed by the landing page with this key.
-/// Keep it in sync with `zoe-landing/src/lib/activation.ts`.
-const ACTIVATION_SECRET: &str = "lr_act_9f4c1e7b2a6d8053c1b7e9f24a8d6035";
+/// Vercel injects the real value at build time through `LICENSE_SIGNING_SECRET`;
+/// the fallback keeps local development and unit tests working.
+const LICENSE_SIGNING_SECRET: &str = match option_env!("LICENSE_SIGNING_SECRET") {
+    Some(secret) => secret,
+    None => "lr_act_9f4c1e7b2a6d8053c1b7e9f24a8d6035",
+};
 
 #[derive(Debug, Deserialize)]
 struct ActivationPayload {
     email: String,
-    iat: i64,
-    exp: i64,
-    hash: String,
+    expires_at: i64,
+    sig: String,
 }
 
 const CANONICAL_BOOKS: &[&str] = &[
@@ -1594,13 +1597,13 @@ async fn delete_song(app: tauri::AppHandle, id: i64) -> Result<(), String> {
 }
 
 /// Reusable HMAC for activation tokens. Mirrors the landing page signer.
-fn activation_hash(email: &str, issued_at: i64, expires_at: i64) -> String {
+fn activation_hash(email: &str, expires_at_ms: i64) -> String {
     use hmac::{Hmac, Mac};
     use sha2::Sha256;
 
-    let mut mac = Hmac::<Sha256>::new_from_slice(ACTIVATION_SECRET.as_bytes())
+    let mut mac = Hmac::<Sha256>::new_from_slice(LICENSE_SIGNING_SECRET.as_bytes())
         .expect("HMAC accepts keys of any length");
-    mac.update(format!("{}|{}|{}", email.trim().to_lowercase(), issued_at, expires_at).as_bytes());
+    mac.update(format!("{}|{}", email.trim().to_lowercase(), expires_at_ms).as_bytes());
     mac.finalize()
         .into_bytes()
         .iter()
@@ -1629,16 +1632,16 @@ fn verify_activation_token(
     let payload: ActivationPayload =
         serde_json::from_slice(&decoded).map_err(|_| "token_invalid".to_string())?;
 
-    let expected = activation_hash(&payload.email, payload.iat, payload.exp);
-    if !expected.eq_ignore_ascii_case(&payload.hash) {
+    let expected = activation_hash(&payload.email, payload.expires_at);
+    if !expected.eq_ignore_ascii_case(&payload.sig) {
         return Err("token_invalid".to_string());
     }
 
-    let now = SystemTime::now()
+    let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
+        .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0);
-    if payload.exp <= now {
+    if payload.expires_at <= now_ms {
         return Err("token_expired".to_string());
     }
 
@@ -1760,7 +1763,7 @@ async fn activate_subscription(
           WHERE id = 1",
     )
     .bind(payload.email.trim().to_lowercase())
-    .bind(payload.exp)
+    .bind(payload.expires_at / 1000)
     .execute(&mut conn)
     .await
     .map_err(|error| format!("Could not activate the subscription: {error}"))?;
@@ -3096,39 +3099,38 @@ mod activation_tests {
     use super::*;
     use base64::Engine;
 
-    fn make_token(email: &str, issued_at: i64, expires_at: i64) -> String {
-        let hash = activation_hash(email, issued_at, expires_at);
+    fn make_token(email: &str, expires_at_ms: i64) -> String {
+        let sig = activation_hash(email, expires_at_ms);
         let payload = serde_json::json!({
             "email": email,
-            "iat": issued_at,
-            "exp": expires_at,
-            "hash": hash,
+            "expires_at": expires_at_ms,
+            "sig": sig,
         });
         base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&payload).unwrap())
     }
 
-    #[test]
-    fn accepts_token_for_matching_email() {
-        let now = SystemTime::now()
+    fn now_ms() -> i64 {
+        SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
-            .as_secs() as i64;
-        let token = make_token("pastor@church.com", now, now + 30 * 86400);
+            .as_millis() as i64
+    }
+
+    #[test]
+    fn accepts_token_for_matching_email() {
+        let expires_at = now_ms() + 30 * 86_400_000;
+        let token = make_token("pastor@church.com", expires_at);
 
         let payload = verify_activation_token(&token, "Pastor@Church.com")
             .expect("token should verify");
         assert_eq!(payload.email, "pastor@church.com");
-        assert_eq!(payload.exp, now + 30 * 86400);
+        assert_eq!(payload.expires_at, expires_at);
     }
 
     #[test]
     fn rejects_token_for_different_email() {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let token = make_token("pastor@church.com", now, now + 30 * 86400);
+        let token = make_token("pastor@church.com", now_ms() + 30 * 86_400_000);
 
         assert_eq!(
             verify_activation_token(&token, "another@church.com").unwrap_err(),
@@ -3138,16 +3140,13 @@ mod activation_tests {
 
     #[test]
     fn rejects_tampered_payload() {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let token = make_token("pastor@church.com", now, now + 30 * 86400);
+        let expires_at = now_ms() + 30 * 86_400_000;
+        let token = make_token("pastor@church.com", expires_at);
         let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(token.as_bytes())
             .unwrap();
         let mut payload: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
-        payload["exp"] = serde_json::json!(now + 3650 * 86400);
+        payload["expires_at"] = serde_json::json!(now_ms() + 3650 * 86_400_000);
         let tampered = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .encode(serde_json::to_vec(&payload).unwrap());
 
@@ -3159,11 +3158,7 @@ mod activation_tests {
 
     #[test]
     fn rejects_expired_token() {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let token = make_token("pastor@church.com", now - 60 * 86400, now - 86400);
+        let token = make_token("pastor@church.com", now_ms() - 86_400_000);
 
         assert_eq!(
             verify_activation_token(&token, "pastor@church.com").unwrap_err(),
@@ -3173,13 +3168,13 @@ mod activation_tests {
 
     #[test]
     fn accepts_token_signed_by_landing_page() {
-        // Generated by zoe-landing's `createActivationToken` for
-        // pastor@church.com with exp = 2000000000.
-        let token = "eyJlbWFpbCI6InBhc3RvckBjaHVyY2guY29tIiwiaWF0IjoxNzk3MDM4OTIzLCJleHAiOjIwMDAwMDAwMDAsImhhc2giOiI5MDA1Mjk0YTA1MTM5ZmViNzcxNmI5NjkxZWE2OTJlYWUzYTE2MTYxM2MwZmY1MzMyMjBlMmExMWNjNmQ3ZjZiIn0";
+        // Generated by zoe-landing with the development fallback secret for
+        // pastor@church.com with expires_at = 2000000000000.
+        let token = "eyJlbWFpbCI6InBhc3RvckBjaHVyY2guY29tIiwiZXhwaXJlc19hdCI6MjAwMDAwMDAwMDAwMCwic2lnIjoiZjQ5YTJkNzdkNjZhNDI2NDZhZjc1MmRlMWNjODMxMmQ5Y2E4ZDM3OGVjMGU0NzE4MTc1ZWQ5MjI5NjE4MzA1YSJ9";
 
         let payload = verify_activation_token(token, "pastor@church.com")
             .expect("landing-page token should verify");
         assert_eq!(payload.email, "pastor@church.com");
-        assert_eq!(payload.exp, 2_000_000_000);
+        assert_eq!(payload.expires_at, 2_000_000_000_000);
     }
 }

@@ -82,9 +82,8 @@ function decodeTokenPayload(token: string) {
   const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
   return JSON.parse(new TextDecoder().decode(bytes)) as {
     email?: string;
-    iat?: number;
-    exp?: number;
-    hash?: string;
+    expires_at?: number;
+    sig?: string;
   };
 }
 
@@ -100,7 +99,10 @@ function activateInBrowser(token: string, email: string): ActivationResult {
     return { ok: false, reason: "token_invalid" };
   }
 
-  if (typeof payload.exp !== "number" || payload.exp * 1000 <= Date.now()) {
+  if (
+    typeof payload.expires_at !== "number" ||
+    payload.expires_at <= Date.now()
+  ) {
     return { ok: false, reason: "token_expired" };
   }
   if (
@@ -110,7 +112,7 @@ function activateInBrowser(token: string, email: string): ActivationResult {
     return { ok: false, reason: "email_mismatch" };
   }
 
-  const expiresAtMs = payload.exp * 1000;
+  const expiresAtMs = payload.expires_at;
   try {
     localStorage.setItem(EMAIL_KEY, email.trim().toLowerCase());
     localStorage.setItem(EXPIRES_KEY, String(expiresAtMs));
