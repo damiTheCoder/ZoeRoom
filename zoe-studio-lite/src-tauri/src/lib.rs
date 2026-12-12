@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Connection, Row};
 use tokio::sync::Mutex as AsyncMutex;
@@ -181,6 +181,21 @@ struct SubscriptionState {
     is_subscribed: bool,
     renews_on: Option<String>,
     days_remaining: i64,
+    email: Option<String>,
+    expires_at: Option<String>,
+    subscription_days_remaining: i64,
+}
+
+/// 30-day activation tokens are signed by the landing page with this key.
+/// Keep it in sync with `zoe-landing/src/lib/activation.ts`.
+const ACTIVATION_SECRET: &str = "lr_act_9f4c1e7b2a6d8053c1b7e9f24a8d6035";
+
+#[derive(Debug, Deserialize)]
+struct ActivationPayload {
+    email: String,
+    iat: i64,
+    exp: i64,
+    hash: String,
 }
 
 const CANONICAL_BOOKS: &[&str] = &[
@@ -1202,18 +1217,45 @@ async fn ensure_studio_tables(conn: &mut SqliteConnection) -> Result<(), String>
     .map_err(|error| format!("Could not create the songs table: {error}"))?;
 
     // The trial starts the first time the app opens and is stored locally so
-    // it survives restarts. A real payment webhook can flip is_subscribed.
+    // it survives restarts. Paid access is a 30-day window keyed to the
+    // customer email that received the activation token.
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS subscription (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             trial_start_date TEXT NOT NULL,
             is_subscribed INTEGER NOT NULL DEFAULT 0,
-            renews_on TEXT
+            renews_on TEXT,
+            email TEXT,
+            expires_at INTEGER
         )",
     )
     .execute(&mut *conn)
     .await
     .map_err(|error| format!("Could not create the subscription table: {error}"))?;
+
+    // Installations created during Phase 39 lack the email and expiry columns.
+    let subscription_columns = sqlx::query("PRAGMA table_info(subscription)")
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|error| format!("Could not inspect the subscription table: {error}"))?;
+    let has_subscription_column = |name: &str| {
+        subscription_columns
+            .iter()
+            .any(|row| row.get::<String, _>("name") == name)
+    };
+
+    if !has_subscription_column("email") {
+        sqlx::query("ALTER TABLE subscription ADD COLUMN email TEXT")
+            .execute(&mut *conn)
+            .await
+            .map_err(|error| format!("Could not add subscription.email: {error}"))?;
+    }
+    if !has_subscription_column("expires_at") {
+        sqlx::query("ALTER TABLE subscription ADD COLUMN expires_at INTEGER")
+            .execute(&mut *conn)
+            .await
+            .map_err(|error| format!("Could not add subscription.expires_at: {error}"))?;
+    }
 
     sqlx::query(
         "INSERT OR IGNORE INTO subscription (id, trial_start_date)
@@ -1551,33 +1593,96 @@ async fn delete_song(app: tauri::AppHandle, id: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// Local subscription state for the UI shell. The trial is 14 days from the
-/// first launch; a real payment webhook can set is_subscribed and renews_on.
-#[tauri::command]
-async fn get_subscription_state(app: tauri::AppHandle) -> Result<SubscriptionState, String> {
-    let mut conn = connect_studio_db(&app).await?;
+/// Reusable HMAC for activation tokens. Mirrors the landing page signer.
+fn activation_hash(email: &str, issued_at: i64, expires_at: i64) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
 
+    let mut mac = Hmac::<Sha256>::new_from_slice(ACTIVATION_SECRET.as_bytes())
+        .expect("HMAC accepts keys of any length");
+    mac.update(format!("{}|{}|{}", email.trim().to_lowercase(), issued_at, expires_at).as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn verify_activation_token(
+    token: &str,
+    entered_email: &str,
+) -> Result<ActivationPayload, String> {
+    use base64::Engine;
+
+    let cleaned: String = token
+        .trim()
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(cleaned.as_bytes())
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(cleaned.as_bytes()))
+        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(cleaned.as_bytes()))
+        .map_err(|_| "token_invalid".to_string())?;
+
+    let payload: ActivationPayload =
+        serde_json::from_slice(&decoded).map_err(|_| "token_invalid".to_string())?;
+
+    let expected = activation_hash(&payload.email, payload.iat, payload.exp);
+    if !expected.eq_ignore_ascii_case(&payload.hash) {
+        return Err("token_invalid".to_string());
+    }
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    if payload.exp <= now {
+        return Err("token_expired".to_string());
+    }
+
+    if payload.email.trim().to_lowercase() != entered_email.trim().to_lowercase() {
+        return Err("email_mismatch".to_string());
+    }
+
+    Ok(payload)
+}
+
+async fn read_subscription_state(
+    conn: &mut SqliteConnection,
+) -> Result<SubscriptionState, String> {
     sqlx::query(
         "INSERT OR IGNORE INTO subscription (id, trial_start_date)
          VALUES (1, datetime('now'))",
     )
-    .execute(&mut conn)
+    .execute(&mut *conn)
     .await
     .map_err(|error| format!("Could not initialize the trial: {error}"))?;
 
     let row = sqlx::query(
         "SELECT trial_start_date,
-                is_subscribed,
-                COALESCE(renews_on, date('now', '+30 days')) AS renews_on,
+                COALESCE(email, '') AS email,
+                expires_at,
+                COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ', expires_at, 'unixepoch'), '') AS expires_at_iso,
+                CASE
+                    WHEN expires_at IS NOT NULL
+                     AND expires_at > CAST(strftime('%s', 'now') AS INTEGER)
+                    THEN 1 ELSE 0
+                END AS subscribed,
+                CAST(
+                    MAX(0, COALESCE(expires_at, 0) - CAST(strftime('%s', 'now') AS INTEGER)) / 86400
+                    AS INTEGER
+                ) AS subscription_days_remaining,
                 CAST(julianday('now') - julianday(trial_start_date) AS INTEGER) AS days_used
            FROM subscription
           WHERE id = 1",
     )
-    .fetch_one(&mut conn)
+    .fetch_one(&mut *conn)
     .await
     .map_err(|error| format!("Could not read the subscription: {error}"))?;
 
-    let is_subscribed = row.get::<i64, _>("is_subscribed") != 0;
+    let is_subscribed = row.get::<i64, _>("subscribed") != 0;
     let days_used = row.get::<i64, _>("days_used").max(0);
     let days_remaining = (14 - days_used).clamp(0, 14);
     let status = if is_subscribed {
@@ -1588,13 +1693,79 @@ async fn get_subscription_state(app: tauri::AppHandle) -> Result<SubscriptionSta
         "expired"
     };
 
+    let email = row.get::<String, _>("email");
+    let expires_at_iso = row.get::<String, _>("expires_at_iso");
+
     Ok(SubscriptionState {
         status: status.to_string(),
         trial_start_date: row.get::<String, _>("trial_start_date"),
         is_subscribed,
-        renews_on: row.get::<Option<String>, _>("renews_on"),
+        renews_on: if expires_at_iso.is_empty() {
+            None
+        } else {
+            Some(expires_at_iso.clone())
+        },
         days_remaining,
+        email: if email.is_empty() { None } else { Some(email) },
+        expires_at: if expires_at_iso.is_empty() {
+            None
+        } else {
+            Some(expires_at_iso)
+        },
+        subscription_days_remaining: row.get::<i64, _>("subscription_days_remaining"),
     })
+}
+
+/// Local subscription state. The trial is 14 days from the first launch; a
+/// verified activation token sets a 30-day paid window.
+#[tauri::command]
+async fn get_subscription_state(app: tauri::AppHandle) -> Result<SubscriptionState, String> {
+    let mut conn = connect_studio_db(&app).await?;
+    read_subscription_state(&mut conn).await
+}
+
+/// Remember the email the operator intends to pay with, so the field and
+/// Paystack checkout stay in sync across restarts.
+#[tauri::command]
+async fn set_subscription_email(app: tauri::AppHandle, email: String) -> Result<(), String> {
+    let mut conn = connect_studio_db(&app).await?;
+
+    sqlx::query("UPDATE subscription SET email = ?1 WHERE id = 1")
+        .bind(email.trim().to_lowercase())
+        .execute(&mut conn)
+        .await
+        .map_err(|error| format!("Could not save the subscription email: {error}"))?;
+
+    Ok(())
+}
+
+/// Verify a landing-page activation token, enforce email binding, and store
+/// the expiry. Returns machine-readable codes so the UI can show the right
+/// toast: `email_mismatch`, `token_expired`, or `token_invalid`.
+#[tauri::command]
+async fn activate_subscription(
+    app: tauri::AppHandle,
+    token: String,
+    email: String,
+) -> Result<SubscriptionState, String> {
+    let payload = verify_activation_token(&token, &email)?;
+    let mut conn = connect_studio_db(&app).await?;
+
+    sqlx::query(
+        "UPDATE subscription
+            SET email = ?1,
+                expires_at = MAX(COALESCE(expires_at, 0), ?2),
+                is_subscribed = 1,
+                renews_on = datetime(?2, 'unixepoch')
+          WHERE id = 1",
+    )
+    .bind(payload.email.trim().to_lowercase())
+    .bind(payload.exp)
+    .execute(&mut conn)
+    .await
+    .map_err(|error| format!("Could not activate the subscription: {error}"))?;
+
+    read_subscription_state(&mut conn).await
 }
 
 #[tauri::command]
@@ -2062,6 +2233,8 @@ pub fn run() {
             update_song,
             delete_song,
             get_subscription_state,
+            set_subscription_email,
+            activate_subscription,
             restart_ai_engine
         ])
         .setup(|app| {
@@ -2915,5 +3088,98 @@ mod studio_db_tests {
         assert!(copy_slide_media(&unsupported, &media_dir).is_err());
 
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::*;
+    use base64::Engine;
+
+    fn make_token(email: &str, issued_at: i64, expires_at: i64) -> String {
+        let hash = activation_hash(email, issued_at, expires_at);
+        let payload = serde_json::json!({
+            "email": email,
+            "iat": issued_at,
+            "exp": expires_at,
+            "hash": hash,
+        });
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&payload).unwrap())
+    }
+
+    #[test]
+    fn accepts_token_for_matching_email() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let token = make_token("pastor@church.com", now, now + 30 * 86400);
+
+        let payload = verify_activation_token(&token, "Pastor@Church.com")
+            .expect("token should verify");
+        assert_eq!(payload.email, "pastor@church.com");
+        assert_eq!(payload.exp, now + 30 * 86400);
+    }
+
+    #[test]
+    fn rejects_token_for_different_email() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let token = make_token("pastor@church.com", now, now + 30 * 86400);
+
+        assert_eq!(
+            verify_activation_token(&token, "another@church.com").unwrap_err(),
+            "email_mismatch"
+        );
+    }
+
+    #[test]
+    fn rejects_tampered_payload() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let token = make_token("pastor@church.com", now, now + 30 * 86400);
+        let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(token.as_bytes())
+            .unwrap();
+        let mut payload: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
+        payload["exp"] = serde_json::json!(now + 3650 * 86400);
+        let tampered = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&payload).unwrap());
+
+        assert_eq!(
+            verify_activation_token(&tampered, "pastor@church.com").unwrap_err(),
+            "token_invalid"
+        );
+    }
+
+    #[test]
+    fn rejects_expired_token() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let token = make_token("pastor@church.com", now - 60 * 86400, now - 86400);
+
+        assert_eq!(
+            verify_activation_token(&token, "pastor@church.com").unwrap_err(),
+            "token_expired"
+        );
+    }
+
+    #[test]
+    fn accepts_token_signed_by_landing_page() {
+        // Generated by zoe-landing's `createActivationToken` for
+        // pastor@church.com with exp = 2000000000.
+        let token = "eyJlbWFpbCI6InBhc3RvckBjaHVyY2guY29tIiwiaWF0IjoxNzk3MDM4OTIzLCJleHAiOjIwMDAwMDAwMDAsImhhc2giOiI5MDA1Mjk0YTA1MTM5ZmViNzcxNmI5NjkxZWE2OTJlYWUzYTE2MTYxM2MwZmY1MzMyMjBlMmExMWNjNmQ3ZjZiIn0";
+
+        let payload = verify_activation_token(token, "pastor@church.com")
+            .expect("landing-page token should verify");
+        assert_eq!(payload.email, "pastor@church.com");
+        assert_eq!(payload.exp, 2_000_000_000);
     }
 }

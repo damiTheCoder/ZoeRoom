@@ -3,7 +3,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { CheckCircle2 } from "lucide-react";
+import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { TopNav, type StudioTab } from "@/components/top-nav";
 import { LiveTranscriptPanel } from "@/components/panels/live-transcript-panel";
 import { RecentDetectionsPanel } from "@/components/panels/recent-detections-panel";
@@ -18,6 +18,7 @@ import { SongEditorPanel } from "@/components/panels/song-editor-panel";
 import { TimerPanel } from "@/components/panels/timer-panel";
 import { BackgroundsPanel } from "@/components/panels/backgrounds-panel";
 import { VersionManager } from "@/components/version-manager";
+import { HardLockModal } from "@/components/hard-lock-modal";
 import {
   SEED_TRANSLATION,
   chapterLabel,
@@ -83,7 +84,7 @@ const LOADING_VERSE: Verse = {
   text: "Loading scripture…",
 };
 
-const SUBSCRIPTION_URL = "https://paystack.com/pay/literoom";
+const SUBSCRIPTION_URL = "https://paystack.shop/pay/my-wbchtpk";
 
 const initialTab = (): StudioTab => {
   const tab = new URLSearchParams(window.location.search).get("tab");
@@ -142,17 +143,19 @@ function App() {
     }
   });
 
-  const [toast, setToast] = useState<{ id: number; message: string } | null>(
-    null,
-  );
+  const [toast, setToast] = useState<{
+    id: number;
+    message: string;
+    tone: "success" | "error";
+  } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const pendingRefreshToastRef = useRef(false);
 
-  const showToast = (message: string) => {
+  const showToast = (message: string, tone: "success" | "error" = "success") => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
-    setToast({ id: Date.now(), message });
+    setToast({ id: Date.now(), message, tone });
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
       toastTimerRef.current = null;
@@ -163,6 +166,7 @@ function App() {
   const songsLibrary = useSongs();
   const subscription = useSubscription();
   const trialExpired = subscription.state?.status === "expired";
+  const [subscriptionBusy, setSubscriptionBusy] = useState(false);
   const [selectedSlideId, setSelectedSlideId] = useState<number | null>(null);
   const [slideDraft, setSlideDraft] = useState<SlideDraft | null>(null);
   const [selectedSongId, setSelectedSongId] = useState<number | null>(null);
@@ -619,14 +623,58 @@ function App() {
     }
   };
 
-  const handleManageSubscription = () => {
+  const handleSubscribe = (email: string) => {
+    const normalized = email.trim().toLowerCase();
+    const url = normalized
+      ? `${SUBSCRIPTION_URL}?email=${encodeURIComponent(normalized)}`
+      : SUBSCRIPTION_URL;
     if (isTauri()) {
-      void openUrl(SUBSCRIPTION_URL).catch(() => {
-        showToast("Could not open the subscription page.");
+      void openUrl(url).catch(() => {
+        showToast("Could not open the subscription page.", "error");
       });
       return;
     }
-    window.open(SUBSCRIPTION_URL, "_blank", "noopener,noreferrer");
+    window.open(url, "_blank", "noopener,noreferrer");
+  };
+
+  const handleActivate = async (email: string, code: string) => {
+    if (subscriptionBusy) return;
+    setSubscriptionBusy(true);
+    try {
+      const result = await subscription.activate(code, email);
+      if (result.ok) {
+        const date = new Date(result.expiresAt).toLocaleDateString("en-NG", {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+        });
+        showToast(`Subscription activated! Expires on ${date}.`);
+        return;
+      }
+
+      if (result.reason === "email_mismatch") {
+        showToast(
+          "This activation code was issued to a different email address. Please use the email you used for payment.",
+          "error",
+        );
+      } else if (result.reason === "token_expired") {
+        showToast(
+          "This activation code has expired. Please renew your subscription.",
+          "error",
+        );
+      } else {
+        showToast(
+          "This activation code is not valid. Please check it and try again.",
+          "error",
+        );
+      }
+    } finally {
+      setSubscriptionBusy(false);
+    }
+  };
+
+  const handleEmailSaved = (email: string) => {
+    void subscription.saveEmail(email);
   };
 
   const handleToggleRecording = () => {
@@ -1446,6 +1494,7 @@ function App() {
   // Space presents the first queued verse, otherwise the newest detection or
   // the highlighted verse. There is no automatic timer.
   const presentFromShortcut = () => {
+    if (trialExpired) return;
     if (activeTab === "Slides") {
       presentSlide();
       return;
@@ -1475,12 +1524,14 @@ function App() {
 
   // Escape clears the queue and output.
   const clearFromShortcut = () => {
+    if (trialExpired) return;
     clearQueue();
     clearOutput();
   };
 
   // Enter confirms the highlighted verse into the preview pane.
   const previewFromShortcut = () => {
+    if (trialExpired) return;
     if (activeTab !== "Scriptures") return;
     if (selectedVerse.id === LOADING_VERSE.id) return;
     selectVerse(selectedVerse);
@@ -1490,6 +1541,7 @@ function App() {
     onPresent: presentFromShortcut,
     onClear: clearFromShortcut,
     onFocusSearch: () => {
+      if (trialExpired) return;
       if (activeTab === "Slides") {
         slideTitleInputRef.current?.focus();
         slideTitleInputRef.current?.select();
@@ -1526,7 +1578,10 @@ function App() {
         onRestartEngine={() => void handleRestartEngine()}
         subscription={subscription.state}
         subscriptionLoading={subscription.loading}
-        onManageSubscription={handleManageSubscription}
+        subscriptionBusy={subscriptionBusy}
+        onSubscribe={handleSubscribe}
+        onActivate={handleActivate}
+        onEmailSaved={handleEmailSaved}
         versionsPanel={
           <VersionManager
             installed={versions.installed}
@@ -1746,14 +1801,36 @@ function App() {
         )}
       </main>
 
+      {subscription.state?.status === "expired" ? (
+        <HardLockModal
+          subscription={subscription.state}
+          busy={subscriptionBusy}
+          onSubscribe={handleSubscribe}
+          onActivate={handleActivate}
+          onEmailSaved={handleEmailSaved}
+          onRenew={() => handleSubscribe(subscription.state?.email ?? "")}
+          onOpenSettings={() => {
+            window.dispatchEvent(new Event("literoom:open-settings"));
+          }}
+        />
+      ) : null}
+
       {toast ? (
         <div
           key={toast.id}
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-lg border border-[#2a2a2e] bg-[#141416]/95 px-3.5 py-2.5 text-[13px] font-medium text-zinc-200 shadow-2xl shadow-black/60 backdrop-blur"
+          className={
+            toast.tone === "error"
+              ? "pointer-events-none fixed bottom-5 right-5 z-[70] flex max-w-sm items-start gap-2 rounded-lg border border-red-500/30 bg-[#1a0f10]/95 px-3.5 py-2.5 text-[13px] font-medium text-red-200 shadow-2xl shadow-black/60 backdrop-blur"
+              : "pointer-events-none fixed bottom-5 right-5 z-[70] flex items-center gap-2 rounded-lg border border-[#2a2a2e] bg-[#141416]/95 px-3.5 py-2.5 text-[13px] font-medium text-zinc-200 shadow-2xl shadow-black/60 backdrop-blur"
+          }
         >
-          <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />
+          {toast.tone === "error" ? (
+            <AlertCircle className="mt-0.5 size-4 shrink-0 text-red-400" />
+          ) : (
+            <CheckCircle2 className="size-4 shrink-0 text-emerald-400" />
+          )}
           {toast.message}
         </div>
       ) : null}

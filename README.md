@@ -1,8 +1,8 @@
-# Room
+# Lite Room
 
 Live scripture detection and projection for church services.
 
-Room streams the service microphone directly to **Meta Muse Voice Transcribe**
+Lite Room streams the service microphone directly to **Meta Muse Voice Transcribe**
 over a realtime WebSocket, detects scripture references from the live
 partial transcript, and lets the operator push a verse to the congregation
 display. Muse performs endpointing; the engine streams continuously until Stop.
