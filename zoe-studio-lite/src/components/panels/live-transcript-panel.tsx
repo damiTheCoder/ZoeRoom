@@ -202,7 +202,9 @@ export function LiveTranscriptPanel({
           <Button
             type="button"
             onClick={onToggleRecording}
-            disabled={blocked || trialExpired || (needsKey && !recording)}
+            disabled={
+              blocked || (trialExpired && !recording) || (needsKey && !recording)
+            }
             title={
               blocked
                 ? "The local engine is offline."

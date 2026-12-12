@@ -1,14 +1,14 @@
-# Room
+# Lite Room
 
 A premium, desktop-first live scripture presentation studio built with Tauri 2,
 React, TypeScript, Vite, Tailwind CSS v4, shadcn/ui, Lucide, and SQLite. The
-on-screen congregation brand is **Room**.
+on-screen congregation brand is **Lite Room**.
 
 ## Brand
 
 - Product and installer name: **Zoe Studio Lite**
   (`com.zoestudio.lite`).
-- On-screen brand: **Zoe Room**.
+- On-screen brand: **Lite Room**.
 - Logo: `src/assets/zoe-room-logo.png` (white background removed; transparent
   outside the circular mark), also used for the app icons and favicon.
 - Typeface: **Glacial Indifference** (SIL Open Font License) is bundled in
@@ -882,11 +882,11 @@ Septuagint, Tanakh-only, or New-Testament-only).
 ### macOS
 
 1. Download the `.dmg` from the GitHub Actions artifact or release.
-2. Open the DMG and drag **Room** into **Applications**.
+2. Open the DMG and drag **Lite Room** into **Applications**.
 3. For an ad-hoc/local build, right-click the app and choose **Open**, or use
    **System Settings → Privacy & Security → Open Anyway**.
 4. On first launch, click **Record** and allow microphone access when macOS
-   asks. If it was denied, enable **Room** under
+   asks. If it was denied, enable **Lite Room** under
    **System Settings → Privacy & Security → Microphone**.
 5. App data lives in
    `~/Library/Application Support/com.zoestudio.lite` (`bible.db`,

@@ -630,14 +630,14 @@ function App() {
   };
 
   const handleToggleRecording = () => {
+    if (recording) {
+      sendCommand("STOP_RECORDING");
+      return;
+    }
     if (trialExpired) {
       showToast(
         "Your trial has ended. Please subscribe to continue using Lite Room AI.",
       );
-      return;
-    }
-    if (recording) {
-      sendCommand("STOP_RECORDING");
       return;
     }
     if (!museApiKey.trim()) return;
