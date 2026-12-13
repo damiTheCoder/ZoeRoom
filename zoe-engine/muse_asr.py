@@ -150,18 +150,29 @@ def _classify_close(code: Optional[int], reason: str) -> Tuple[str, str]:
     if code == 1013:
         return "retry", "Muse is rate limiting live transcription"
     if code == 1008:
+        if "billing" in lowered or "payment" in lowered:
+            raise MuseStreamError(
+                "Live transcription is unavailable because the Muse account "
+                "has no payment method. Add billing in the Meta Model API "
+                "dashboard, then try again."
+            )
         suffix = f": {detail}" if detail else ""
         raise MuseStreamError(
-            "Muse rejected the live session%s. Check the API key in Settings "
-            "and try again." % suffix
+            "Muse rejected the live session%s. The transcription service "
+            "could not authenticate; try again shortly." % suffix
         )
     return "retry", detail or f"connection closed ({code})"
 
 
 def _friendly_error_message(message: str) -> str:
     lowered = message.lower()
+    if "billing" in lowered or "payment method" in lowered:
+        return (
+            "Live transcription is unavailable because the Muse account has "
+            "no payment method. Add billing in the Meta Model API dashboard."
+        )
     if any(hint in lowered for hint in _AUTH_HINTS):
-        return "Muse rejected the API key. Add a valid key in Settings."
+        return "Muse rejected the transcription credential. Try again shortly."
     if "rate limit" in lowered or "quota" in lowered or "too many" in lowered:
         return "Muse is rate limiting live transcription. Wait a moment and try again."
     if "session duration" in lowered:
@@ -422,9 +433,17 @@ class MuseListener:
             except InvalidStatus as exc:
                 status = exc.response.status_code
                 LOGGER.warning("Muse WebSocket upgrade failed: HTTP %s", status)
+                if status == 402:
+                    self._fatal(
+                        "Live transcription is unavailable because the Muse "
+                        "account has no payment method. Add billing in the "
+                        "Meta Model API dashboard, then try again."
+                    )
+                    return
                 if status in (401, 403):
                     self._fatal(
-                        "Muse rejected the API key. Add a valid key in Settings."
+                        "Muse rejected the transcription credential. Try again "
+                        "shortly."
                     )
                     return
                 outcome, detail = "retry", f"HTTP {status}"
