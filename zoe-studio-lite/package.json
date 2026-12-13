@@ -1,11 +1,12 @@
 {
   "name": "lite-room",
   "private": true,
-  "version": "1.1.3",
+  "version": "1.1.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:church": "tsc && vite build --mode church",
     "preview": "vite preview",
     "bible:fetch": "node scripts/fetch-ebible-list.js",
     "bible:convert": "node scripts/download-and-convert.js",

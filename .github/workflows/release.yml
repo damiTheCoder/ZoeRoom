@@ -275,6 +275,7 @@ jobs:
         working-directory: zoe-studio-lite
         env:
           VITE_CHURCH_EDITION: "true"
+          LICENSE_SIGNING_SECRET: ${{ secrets.LICENSE_SIGNING_SECRET }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri build -- --target universal-apple-darwin --bundles dmg --config src-tauri/tauri.church.conf.json
@@ -351,6 +352,7 @@ jobs:
         working-directory: zoe-studio-lite
         env:
           VITE_CHURCH_EDITION: "true"
+          LICENSE_SIGNING_SECRET: ${{ secrets.LICENSE_SIGNING_SECRET }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles msi --config src-tauri/tauri.church.conf.json

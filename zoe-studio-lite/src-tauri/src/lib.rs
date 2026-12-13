@@ -183,13 +183,11 @@ struct SubscriptionState {
     subscription_days_remaining: i64,
 }
 
-/// 30-day activation tokens are signed by the landing page with this key.
-/// Vercel injects the real value at build time through `LICENSE_SIGNING_SECRET`;
-/// the fallback keeps local development and unit tests working.
-const LICENSE_SIGNING_SECRET: &str = match option_env!("LICENSE_SIGNING_SECRET") {
-    Some(secret) => secret,
-    None => "lr_act_9f4c1e7b2a6d8053c1b7e9f24a8d6035",
-};
+// 30-day activation tokens are signed by the landing page with this key.
+// `build.rs` generates the constant from `LICENSE_SIGNING_SECRET` and refuses
+// to produce a release build without it, so installers can never fall back to
+// a public development key.
+include!(concat!(env!("OUT_DIR"), "/signing_secret.rs"));
 
 #[derive(Debug, Deserialize)]
 struct ActivationPayload {

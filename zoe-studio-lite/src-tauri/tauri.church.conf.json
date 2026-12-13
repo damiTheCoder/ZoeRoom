@@ -1,4 +1,7 @@
 {
   "productName": "Lite Room Church Edition",
-  "identifier": "com.literoom.church"
+  "identifier": "com.literoom.church",
+  "build": {
+    "beforeBuildCommand": "npm run build:church"
+  }
 }
