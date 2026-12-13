@@ -50,9 +50,13 @@ from scripture_parser import CANONICAL_BOOKS
 LOGGER = logging.getLogger("zoe.qwen")
 
 MODEL = "qwen3-asr-flash-realtime"
-DEFAULT_WS_URL = os.environ.get(
-    "ZOE_ASR_WS_URL", "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime"
-).strip()
+_WORKSPACE_ID = os.environ.get("QWEN_WORKSPACE_ID", "").strip()
+_DEFAULT_WS_URL = (
+    f"wss://{_WORKSPACE_ID}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"
+    if _WORKSPACE_ID
+    else "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+)
+DEFAULT_WS_URL = os.environ.get("ZOE_ASR_WS_URL", _DEFAULT_WS_URL).strip()
 LANGUAGE = os.environ.get("ZOE_ASR_LANGUAGE", "en").strip() or "en"
 
 SAMPLE_RATE = 16000
