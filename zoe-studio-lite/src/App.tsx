@@ -21,6 +21,7 @@ import { VersionManager } from "@/components/version-manager";
 import { HardLockModal } from "@/components/hard-lock-modal";
 import { generateRoomCode, useBroadcast } from "@/hooks/useBroadcast";
 import { useWallet } from "@/hooks/useWallet";
+import { IS_CHURCH_EDITION } from "@/lib/edition";
 import { readTokenHours } from "@/lib/activation-token";
 import {
   SEED_TRANSLATION,
@@ -585,8 +586,10 @@ function App() {
   } = useBroadcast(roomCode);
 
   // Prepaid credit only drains while the AI is recording. Stopping pauses it.
+  // The Church Edition has permanent access and must never be stopped by an
+  // empty wallet (its balance is always zero because it never purchases one).
   useEffect(() => {
-    if (!recording) return;
+    if (IS_CHURCH_EDITION || !recording) return;
     const timer = window.setInterval(() => {
       void wallet.consumeMinute();
     }, 60_000);
@@ -594,6 +597,7 @@ function App() {
   }, [recording, wallet.consumeMinute]);
 
   useEffect(() => {
+    if (IS_CHURCH_EDITION) return;
     if (!recording || walletRemaining > 0) return;
     if (!wallet.wallet) return;
     sendCommand("STOP_RECORDING");
