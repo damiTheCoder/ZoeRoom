@@ -149,6 +149,17 @@ class EventHandlingTests(unittest.TestCase):
         self.assertEqual(partials, ["old words", ""])
         self.assertEqual(finals, [])
 
+    def test_flat_provider_error_is_user_facing(self) -> None:
+        listener, *_ = make_listener()
+        with self.assertRaises(qwen_asr.QwenStreamError) as caught:
+            listener._handle_event(
+                {
+                    "code": "AccessDenied.Unpurchased",
+                    "message": "Access to model denied. Please make sure you are eligible.",
+                }
+            )
+        self.assertIn("not enabled", str(caught.exception))
+
     def test_session_update_errors_are_user_facing(self) -> None:
         listener, _partials, _finals, _states, errors, _statuses = make_listener()
         with self.assertRaises(qwen_asr.QwenStreamError) as caught:

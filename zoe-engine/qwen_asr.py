@@ -51,7 +51,7 @@ LOGGER = logging.getLogger("zoe.qwen")
 
 MODEL = "qwen3-asr-flash-realtime"
 DEFAULT_WS_URL = os.environ.get(
-    "ZOE_ASR_WS_URL", "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+    "ZOE_ASR_WS_URL", "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime"
 ).strip()
 LANGUAGE = os.environ.get("ZOE_ASR_LANGUAGE", "en").strip() or "en"
 
@@ -162,6 +162,16 @@ def _classify_close(code: Optional[int], reason: str) -> Tuple[str, str]:
 
 def _friendly_error_message(message: str) -> str:
     lowered = message.lower()
+    if (
+        "unpurchased" in lowered
+        or "accessdenied" in lowered
+        or "access to model denied" in lowered
+    ):
+        return (
+            "Live transcription is not enabled for this Qwen account. Activate "
+            "qwen3-asr-flash-realtime in Alibaba Cloud Model Studio, then try "
+            "again."
+        )
     if any(hint in lowered for hint in _AUTH_HINTS):
         return "Qwen rejected the transcription credential. Try again shortly."
     if "rate limit" in lowered or "quota" in lowered or "too many" in lowered:
@@ -760,6 +770,19 @@ class QwenListener:
                 error.get("message") or "Qwen could not transcribe this turn."
             )
             raise QwenStreamError(_friendly_error_message(message))
+
+        # DashScope sometimes reports failures as a flat
+        # {"code": "...", "message": "..."} object with no ``type``.
+        if kind is None and ("code" in event or "message" in event):
+            code = str(event.get("code") or "")
+            detail = str(event.get("message") or "")
+            message = f"{code}: {detail}".strip(": ") or "Qwen reported an error."
+            friendly = _friendly_error_message(message)
+            if self._ready_event is not None and not self._ready_event.is_set():
+                self._session_error = friendly
+                self._ready_event.set()
+                return
+            raise QwenStreamError(friendly)
 
         if kind == "error":
             error = event.get("error") or {}

@@ -115,7 +115,7 @@ Configuration:
 | --- | --- | --- |
 | `ASR_SESSION_TOKEN` | empty | Short-lived token for the Vercel relay (set by the app). |
 | `QWEN_API_KEY` / `DASHSCOPE_API_KEY` | empty | Direct provider key for local development only. |
-| `ZOE_ASR_WS_URL` | `wss://dashscope.aliyuncs.com/api-ws/v1/realtime` | Endpoint override (the app points this at the relay). |
+| `ZOE_ASR_WS_URL` | `wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime` | Endpoint override (the app points this at the relay). |
 | `ZOE_ASR_LANGUAGE` | `en` | Source language. |
 | `ZOE_ASR_SESSION_SECONDS` | `280` | Proactive rotation threshold. |
 
