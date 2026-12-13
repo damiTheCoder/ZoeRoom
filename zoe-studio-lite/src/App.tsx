@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -139,6 +140,31 @@ function App() {
   const [history, setHistory] = useState<Verse[]>([]);
   const [queue, setQueue] = useState<Verse[]>([]);
   const [detections, setDetections] = useState<Detection[]>([]);
+  const [windowMaximized, setWindowMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    const win = getCurrentWindow();
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    const sync = async () => {
+      try {
+        const value = (await win.isMaximized()) || (await win.isFullscreen());
+        if (alive) setWindowMaximized(value);
+      } catch {
+        // The window API is unavailable outside Tauri.
+      }
+    };
+    void sync();
+    void win.onResized(() => void sync()).then((stop) => {
+      if (alive) unlisten = stop;
+      else stop();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
 
   const [toast, setToast] = useState<{
     id: number;
@@ -1603,7 +1629,11 @@ function App() {
   });
 
   return (
-    <div className="relative flex h-screen min-h-[680px] flex-col overflow-hidden bg-[#0a0a0b] text-zinc-100">
+    <div
+      className={`relative flex h-screen min-h-[680px] flex-col overflow-hidden bg-[#0a0a0b] text-zinc-100 ${
+        windowMaximized ? "" : "rounded-[12px] ring-1 ring-white/[0.06]"
+      }`}
+    >
       <TopNav
         activeTab={activeTab}
         onTabChange={handleTabChange}

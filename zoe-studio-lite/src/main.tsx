@@ -24,6 +24,8 @@ const isProjectorWindow = () => {
 
 const isProjector = isProjectorWindow();
 
+if (isTauri()) document.documentElement.classList.add("tauri");
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     {isProjector ? <ProjectorView /> : <App />}

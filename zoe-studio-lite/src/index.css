@@ -140,6 +140,14 @@
     @apply font-sans;
   }
 
+  /* The frameless window is transparent so the app shell's rounded corners
+     are visible; the shell paints its own background. */
+  html.tauri,
+  html.tauri body,
+  html.tauri #root {
+    background: transparent;
+  }
+
   body {
     @apply bg-background text-foreground antialiased;
     font-family: var(--font-sans);

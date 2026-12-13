@@ -24,7 +24,7 @@
         "visible": true,
         "backgroundThrottling": "disabled",
         "theme": "Dark",
-        "backgroundColor": "#0a0a0b"
+        "transparent": true
       },
       {
         "label": "splash",
@@ -60,11 +60,15 @@
         "backgroundColor": "#000000"
       }
     ],
+    "macOSPrivateApi": true,
     "security": {
       "csp": null,
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPCONFIG/**", "$APPDATA/**"]
+        "scope": [
+          "$APPCONFIG/**",
+          "$APPDATA/**"
+        ]
       }
     }
   },

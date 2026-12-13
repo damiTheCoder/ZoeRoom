@@ -189,9 +189,19 @@ export function TopNav({
           title="Close"
           className="group flex size-3.5 items-center justify-center rounded-full bg-[#ff5f57] transition-transform hover:scale-110"
         >
-          <span className="text-[9px] font-bold leading-none text-black/0 transition-colors group-hover:text-black/60">
-            ×
-          </span>
+          <svg
+            viewBox="0 0 10 10"
+            aria-hidden="true"
+            className="size-2 text-black/60 transition-colors group-hover:text-black/85"
+          >
+            <path
+              d="M2.2 2.2l5.6 5.6M7.8 2.2L2.2 7.8"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </svg>
         </button>
         <button
           type="button"
@@ -200,9 +210,19 @@ export function TopNav({
           title="Minimize"
           className="group flex size-3.5 items-center justify-center rounded-full bg-[#febc2e] transition-transform hover:scale-110"
         >
-          <span className="text-[9px] font-bold leading-none text-black/0 transition-colors group-hover:text-black/60">
-            −
-          </span>
+          <svg
+            viewBox="0 0 10 10"
+            aria-hidden="true"
+            className="size-2 text-black/60 transition-colors group-hover:text-black/85"
+          >
+            <path
+              d="M2 5h6"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </svg>
         </button>
         <button
           type="button"
@@ -211,9 +231,14 @@ export function TopNav({
           title="Zoom"
           className="group flex size-3.5 items-center justify-center rounded-full bg-[#28c840] transition-transform hover:scale-110"
         >
-          <span className="text-[9px] font-bold leading-none text-black/0 transition-colors group-hover:text-black/60">
-            +
-          </span>
+          <svg
+            viewBox="0 0 10 10"
+            aria-hidden="true"
+            className="size-2 text-black/60 transition-colors group-hover:text-black/85"
+          >
+            <path d="M1.2 4.6V1.2h3.4L1.2 4.6z" fill="currentColor" />
+            <path d="M8.8 5.4v3.4H5.4L8.8 5.4z" fill="currentColor" />
+          </svg>
         </button>
       </div>
 
