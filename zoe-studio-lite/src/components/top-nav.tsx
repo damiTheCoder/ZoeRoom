@@ -11,7 +11,6 @@ import {
   CreditCard,
   ExternalLink,
   Keyboard,
-  KeyRound,
   Layers,
   Monitor,
   MonitorPlay,
@@ -24,7 +23,6 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { ActivationForm } from "@/components/activation-form";
 import liteRoomLogo from "@/assets/lite-room-logo.png";
 import { IS_CHURCH_EDITION } from "@/lib/edition";
@@ -68,8 +66,6 @@ type TopNavProps = {
   onClear: () => void;
   versionsPanel?: ReactNode;
   installedTranslationCount?: number;
-  museApiKey: string;
-  onMuseApiKeyChange: (key: string) => void;
   refreshing: boolean;
   onRefresh: () => void;
   onRestartEngine: () => void;
@@ -108,8 +104,6 @@ export function TopNav({
   onClear,
   versionsPanel,
   installedTranslationCount = 0,
-  museApiKey,
-  onMuseApiKeyChange,
   refreshing,
   onRefresh,
   onRestartEngine,
@@ -656,37 +650,6 @@ export function TopNav({
 
           {settingsTab === "general" ? (
             <>
-              <div className="rounded-lg border border-[#27272a] bg-[#0f0f11] p-3">
-                <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-[#2b2b2f] bg-[#18181b]">
-                    <KeyRound className="size-4 text-orange-400" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-medium text-zinc-200">
-                      Muse API key
-                    </div>
-                    <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
-                      Meta Model API key for muse-voice-transcribe-1.0.
-                      Required before you can record audio.
-                    </div>
-                    <Input
-                      type="password"
-                      value={museApiKey}
-                      onChange={(event) =>
-                        onMuseApiKeyChange(event.target.value)
-                      }
-                      placeholder="Model API key"
-                      autoComplete="off"
-                      spellCheck={false}
-                      className="mt-2 h-9 border-[#2a2a2e] bg-[#141416] font-mono text-[12px] text-zinc-200 placeholder:text-zinc-600 focus-visible:border-orange-500/50"
-                    />
-                    <div className="mt-1.5 text-[10px] font-medium uppercase tracking-[0.12em] text-zinc-600">
-                      Stored locally on this computer
-                    </div>
-                  </div>
-                </div>
-              </div>
-
               <div className="space-y-2">
                 {[
                   ["Auto-advance queue", "Move to the next slide after a verse is presented.", true],

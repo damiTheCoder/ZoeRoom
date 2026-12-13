@@ -28,6 +28,8 @@ const AI_ENGINE_BINARY: &str = "zoe-engine-bin-x86_64-pc-windows-msvc.exe";
 const AI_ENGINE_BINARY: &str = "zoe-engine-bin";
 
 const AI_WS_PORT: &str = "17893";
+/// Vercel WebSocket relay that injects the Muse key server-side.
+const MUSE_PROXY_URL: &str = "wss://zoe-landing-kappa.vercel.app/api/muse-proxy";
 static BIBLE_DB_INSTALL_LOCK: Mutex<()> = Mutex::new(());
 static ENGINE_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
@@ -1631,6 +1633,27 @@ fn activation_hash(email: &str, expires_at_ms: i64) -> String {
     ))
 }
 
+/// Short-lived token the Muse proxy verifies before injecting the API key.
+fn muse_session_token() -> String {
+    use base64::Engine;
+
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let window = elapsed.as_secs() / 3600;
+    // Unique per app launch so rate limits never pool across installs.
+    let session = format!(
+        "{}-{}",
+        std::process::id(),
+        elapsed.as_nanos()
+    );
+    let signature = hmac_hex(&format!("muse|{window}|{session}"));
+    let payload = format!(
+        r#"{{"w":{window},"id":"{session}","s":"{signature}"}}"#
+    );
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
+}
+
 /// Prepaid credit signature: `email|hours|issued_at`.
 fn credit_hash(email: &str, hours: i64, issued_at: i64) -> String {
     hmac_hex(&format!(
@@ -2022,7 +2045,9 @@ fn start_ai_engine(
         .command(engine.clone())
         .args(["--headless", "--quiet"])
         .env("ZOE_HTTP_DISABLED", "1")
-        .env("ZOE_WS_PORT", AI_WS_PORT);
+        .env("ZOE_WS_PORT", AI_WS_PORT)
+        .env("ZOE_MUSE_WS_URL", MUSE_PROXY_URL)
+        .env("META_MODEL_API_KEY", muse_session_token());
 
     if let Some(path) = bible_db {
         command = command.env("ZOE_BIBLE_DB", path);

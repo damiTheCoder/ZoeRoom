@@ -138,13 +138,6 @@ function App() {
   const [history, setHistory] = useState<Verse[]>([]);
   const [queue, setQueue] = useState<Verse[]>([]);
   const [detections, setDetections] = useState<Detection[]>([]);
-  const [museApiKey, setMuseApiKey] = useState(() => {
-    try {
-      return localStorage.getItem("zoe:muse-api-key") ?? "";
-    } catch {
-      return "";
-    }
-  });
 
   const [toast, setToast] = useState<{
     id: number;
@@ -580,7 +573,6 @@ function App() {
     onDetection: handleDetection,
     onDetectionCorrection: handleDetectionCorrection,
     translationId: selectedTranslationId,
-    apiKey: museApiKey,
   });
 
   // Congregation live bridge. Every settled transcript line and every verse
@@ -652,16 +644,6 @@ function App() {
     }, 250);
     return () => window.clearTimeout(timer);
   }, []);
-
-  const handleMuseKeyChange = (key: string) => {
-    setMuseApiKey(key);
-    try {
-      localStorage.setItem("zoe:muse-api-key", key);
-      localStorage.removeItem("zoe:qwen-api-key");
-    } catch {
-      // Ignore storage failures; the key still works for this session.
-    }
-  };
 
   const handleSubscribe = (email: string) => {
     const normalized = email.trim().toLowerCase();
@@ -736,7 +718,6 @@ function App() {
       );
       return;
     }
-    if (!museApiKey.trim()) return;
     // A new recording starts a fresh congregation room. Reset any phones still
     // on the previous room before switching channels.
     broadcastClear();
@@ -1629,8 +1610,6 @@ function App() {
         onToggleBlackout={handleToggleBlackout}
         onClear={clearOutput}
         installedTranslationCount={versions.installed.length}
-        museApiKey={museApiKey}
-        onMuseApiKeyChange={handleMuseKeyChange}
         refreshing={engineReconnecting}
         onRefresh={handleRefresh}
         onRestartEngine={() => void handleRestartEngine()}
@@ -1666,7 +1645,7 @@ function App() {
               detections={detections}
               recording={recording}
               connected={engineConnected}
-              hasApiKey={Boolean(museApiKey.trim())}
+              hasApiKey
               trialExpired={trialExpired}
               walletRemainingMinutes={walletRemaining}
               walletPurchasedMinutes={wallet.wallet?.purchasedMinutes ?? 0}

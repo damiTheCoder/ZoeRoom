@@ -76,7 +76,6 @@ type UseZoeSocketOptions = {
   onDetectionCorrection?: (message: ZoeDetectionCorrectionMessage) => void;
   onSessionSummary?: (message: ZoeSessionSummaryMessage) => void;
   translationId?: string;
-  apiKey?: string;
 };
 
 type UseZoeSocketResult = {
@@ -92,7 +91,6 @@ type UseZoeSocketResult = {
   settledCount: number;
   bibleStatus: BibleConfigMessage | null;
   sendCommand: (command: ZoeCommand) => boolean;
-  setAsrKey: (apiKey: string) => boolean;
   sendBibleConfig: (translationId: string) => boolean;
   clearTranscript: () => void;
   /** Clear transcript/errors and force a brand-new socket connection. */
@@ -113,7 +111,6 @@ export function useZoeSocket({
   onDetectionCorrection,
   onSessionSummary,
   translationId = "",
-  apiKey = "",
 }: UseZoeSocketOptions = {}): UseZoeSocketResult {
   const [status, setStatus] = useState<ZoeSocketStatus>("connecting");
   const [reconnecting, setReconnecting] = useState(false);
@@ -338,17 +335,6 @@ export function useZoeSocket({
     return true;
   }, []);
 
-  const setAsrKey = useCallback((key: string) => {
-    const socket = socketRef.current;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
-    try {
-      socket.send(JSON.stringify({ command: "SET_ASR_KEY", apiKey: key }));
-    } catch {
-      return false;
-    }
-    return true;
-  }, []);
-
   const sendBibleConfig = useCallback((translation: string) => {
     const socket = socketRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) return false;
@@ -372,13 +358,6 @@ export function useZoeSocket({
     if (status !== "open" || !translationId) return;
     sendBibleConfig(translationId);
   }, [sendBibleConfig, status, translationId]);
-
-  // Re-send the key on every reconnect so the engine can open a Muse stream.
-  // An empty string clears the engine's in-memory key.
-  useEffect(() => {
-    if (status !== "open") return;
-    setAsrKey(apiKey);
-  }, [apiKey, setAsrKey, status]);
 
   // Close the current socket and open a new one immediately. The old socket's
   // onclose is ignored because socketRef no longer points at it, so it cannot
@@ -445,7 +424,6 @@ export function useZoeSocket({
     settledCount: settled.length,
     bibleStatus,
     sendCommand,
-    setAsrKey,
     sendBibleConfig,
     clearTranscript,
     refresh,
