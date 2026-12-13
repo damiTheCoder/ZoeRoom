@@ -417,10 +417,9 @@ function App() {
       source:
         source === "paraphrase" ||
         source === "streaming" ||
-        source === "qwen" ||
-        source === "muse"
+        source === "qwen"
           ? source
-          : "muse",
+          : "qwen",
       kind: kind || "direct",
       matchedText,
       reference: formatReference(verse),
@@ -1649,7 +1648,6 @@ function App() {
               detections={detections}
               recording={recording}
               connected={engineConnected}
-              hasApiKey
               trialExpired={trialExpired}
               walletRemainingMinutes={walletRemaining}
               walletPurchasedMinutes={wallet.wallet?.purchasedMinutes ?? 0}

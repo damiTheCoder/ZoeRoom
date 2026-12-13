@@ -1,62 +1,58 @@
 # Zoe Engine
 
-> **Phase 37 update — direct Muse streaming.** Record opens one Muse session and
-> streams 16 kHz PCM continuously in 80 ms blocks until Stop. There is no local
-> VAD gate, ring buffer, or silence cutoff; Muse performs endpointing. Live
-> partials are displayed immediately and parsed for scripture references as they
-> arrive, so a detection can fire before `speechComplete`. The local parser,
-> phonetic normalizer and SQLite Bible still resolve every reference.
+> **Phase 54 — Qwen3-ASR-Flash-Realtime.** Record opens one Qwen realtime
+> session and streams 16 kHz PCM continuously in 100 ms blocks until Stop. The
+> provider performs endpointing with server VAD. Partial text (confirmed prefix
+> plus draft suffix) is displayed immediately and parsed for scripture
+> references as it arrives, so a detection can fire before the turn settles. The
+> local parser, phonetic normalizer and SQLite Bible still resolve every
+> reference.
 >
-> **Phase 30 — Muse realtime streaming.** The engine streams 16 kHz mono
-> PCM to `wss://api.meta.ai/v1/asr/realtime` while Record is engaged, so partial
-> transcript text appears while the operator is still speaking. Muse's
-> cumulative partials replace the interim line; each `speechComplete` turn is
-> settled and parsed locally. The handshake biases the model with every Bible
-> book name, and the engine rotates the session just before Muse's 60 minute
-> limit and reconnects automatically after any unexpected close. Set the Muse API
-> key in Zoe Studio Settings (or provide `META_MODEL_API_KEY` /
-> `MODEL_API_KEY`). Scripture parsing, detection and verse text remain local.
-> The older SenseVoice/Zipformer offline pipeline has been removed; its model
-> files are no longer required or bundled.
+> **Credentials stay server-side.** The packaged app never receives the
+> provider key. It sends a short-lived HMAC session token to the Vercel relay
+> (`/api/qwen-proxy`), which verifies the token, rate limits the session and
+> opens DashScope with `QWEN_API_KEY`. A relay function lives at most five
+> minutes, so the engine rotates at a turn boundary around 4:40 and reconnects
+> automatically after any close.
 >
-> **Phase 38 update — production TLS and supervision.** The Muse WebSocket
-> builds its TLS context from the bundled **certifi** CA store instead of the
-> frozen interpreter's default trust paths. The desktop app restarts this
-> sidecar if it ever exits and writes its output to
-> `<app_config_dir>/logs/zoe-engine.log`. Microphone streams are closed on the
-> streaming worker to avoid a PortAudio callback race during Stop.
+> **Production TLS and supervision.** The Qwen WebSocket builds its TLS context
+> from the bundled **certifi** CA store instead of the frozen interpreter's
+> default trust paths. The desktop app restarts this sidecar if it ever exits
+> and writes its output to `<app_config_dir>/logs/zoe-engine.log`. Microphone
+> streams are closed on the streaming worker to avoid a PortAudio callback race
+> during Stop.
 
 Zoe Engine is the **local speech perception layer** for Zoe Studio. While the
-operator records, it streams microphone audio to **Meta Muse Voice Transcribe**
+operator records, it streams microphone audio to **Qwen3-ASR-Flash-Realtime**
 over a realtime WebSocket, parses settled speech turns with **deterministic rules
 only**, and sends the results to Zoe Studio over the local WebSocket bridge.
 
 The Python engine is compiled with **PyInstaller** into a standalone
 `zoe-engine-bin` sidecar. End users do **not** need Python or a terminal, and
-the only cloud dependency is the Muse speech-to-text hop.
+the only cloud dependency is the speech-to-text hop.
 
 ```
-microphone ──16 kHz PCM16──▶ Muse realtime WebSocket ──partials/turns──▶ engine
-                                                                          │
-                                                                          ▼
-                                                         deterministic scripture parser
-                                                                          │
-                                                        local SQLite verse lookup
-                                                                          │
-                                                                          ▼
-                                              TRANSCRIPT_LIVE / TRANSCRIPT_SETTLED
-                                                       / DETECTION (bridge)
-                                                                          │
-                                                                          ▼
+microphone ──16 kHz PCM16──▶ Qwen realtime WebSocket ──partials/turns──▶ engine
+                                                                           │
+                                                                           ▼
+                                                          deterministic scripture parser
+                                                                           │
+                                                         local SQLite verse lookup
+                                                                           │
+                                                                           ▼
+                                               TRANSCRIPT_LIVE / TRANSCRIPT_SETTLED
+                                                        / DETECTION (bridge)
+                                                                           │
+                                                                           ▼
                                                                 React studio UI
 ```
 
 ## Current scope
 
 - English scripture references (the parser is English-first).
-- Meta Muse Voice Transcribe realtime streaming through `muse_asr.py`.
-- Cumulative Muse partials drive the gray live transcript (`TRANSCRIPT_LIVE`);
-  each settled `speechComplete` turn drives parsing, queuing and telemetry.
+- Qwen3-ASR-Flash-Realtime streaming through `qwen_asr.py`.
+- Cumulative partials drive the gray live transcript (`TRANSCRIPT_LIVE`); each
+  settled turn drives parsing, queuing and telemetry.
 - Chapter-only references (`Psalm 23`) are shown as **Paraphrase Match** but are
   not auto-queued.
 - Comma lists (`John 3:16,17`) are rejected because multi-reference selection is
@@ -67,55 +63,64 @@ microphone ──16 kHz PCM16──▶ Muse realtime WebSocket ──partials/tu
 - The engine binary never needs Python at runtime; Python is only needed to
   build the binary.
 
-## Muse Voice Transcribe (realtime)
+## Qwen3-ASR-Flash-Realtime
 
-The engine opens `wss://api.meta.ai/v1/asr/realtime` on `START_RECORDING` and
-streams raw signed 16-bit little-endian mono PCM at 16 kHz (32,000 bytes per
-second) as binary frames in real time.
+The engine opens the relay (or DashScope directly in development) on
+`START_RECORDING` and streams signed 16-bit little-endian mono PCM at 16 kHz as
+Base64 `input_audio_buffer.append` events.
 
-The first JSON text frame is the handshake; the `Authorization` header is not
-read by this endpoint:
+The credential is a bearer token in the WebSocket upgrade request. Through the
+relay it is a short-lived HMAC token; the relay replaces it with
+`QWEN_API_KEY` and adds `OpenAI-Beta: realtime=v1`.
+
+Immediately after connecting the engine sends:
 
 ```json
 {
-  "authorization": { "accessToken": "Bearer <API_KEY>" },
-  "audioEncoding": "PCM_16KHZ",
-  "model": "muse-voice-transcribe-1.0",
-  "mode": "ENDPOINTING",
-  "partialMode": "CUMULATIVE",
-  "keywords": ["Genesis", "Exodus", "..."],
-  "languageBias": ["English"]
+  "type": "session.update",
+  "session": {
+    "input_audio_format": "pcm",
+    "sample_rate": 16000,
+    "input_audio_transcription": {
+      "language": "en",
+      "corpus": { "text": "Bible scripture references. Book names: Genesis, …" }
+    },
+    "turn_detection": {
+      "type": "server_vad",
+      "threshold": 0.2,
+      "silence_duration_ms": 800
+    }
+  }
 }
 ```
 
-`keywords` carries all 66 Bible book names (plus bare names such as
-`Corinthians` and `Thessalonians`) to bias recognition toward scripture.
+The corpus biases recognition toward all 66 Bible book names (plus bare names
+such as `Corinthians` and `Thessalonians`).
 
-`transcript` events are cumulative: each one replaces the gray interim line in
-the studio. `speechComplete` settles a turn; that text runs through the
-deterministic parser / phonetic normalizer, and matching references become
-`DETECTION` messages whose verse text comes from the local SQLite Bible.
+`conversation.item.input_audio_transcription.text` carries the confirmed prefix
+(`text`) and the draft suffix (`stash`); their concatenation replaces the gray
+interim line. `conversation.item.input_audio_transcription.completed` settles a
+turn; that text runs through the deterministic parser / phonetic normalizer, and
+matching references become `DETECTION` messages whose verse text comes from the
+local SQLite Bible.
 
-`STOP_RECORDING` sends `{"type": "endStream"}`, drains the final turn, and waits
-for the server to close with `1000`. Muse caps a session at 60 minutes; the
-engine rotates proactively at about 55 minutes (at a turn boundary) and after a
-`1011` "Max session duration reached" close, reconnecting without dropping the
-microphone. Other `1011`/`1006` closes retry with backoff (`1008` and `1013`
-surface a clear operator message).
+`STOP_RECORDING` sends `{"type": "session.finish"}`, waits for the final
+`completed` event and `session.finished`, then disconnects. Sessions rotate at a
+completed turn after about 280 seconds (before the relay's five-minute function
+limit); unexpected closes retry with backoff.
 
 Configuration:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `META_MODEL_API_KEY` / `MODEL_API_KEY` | empty | Fallback key when the UI has not sent one. |
-| `ZOE_MUSE_WS_URL` | `wss://api.meta.ai/v1/asr/realtime` | Endpoint override. |
-| `ZOE_MUSE_MODEL` | `muse-voice-transcribe-1.0` | Model id. |
-| `ZOE_MUSE_MODE` | `ENDPOINTING` | `ENDPOINTING`, `PUSH_TO_TALK` or `DIARIZATION`. |
-| `ZOE_MUSE_LANGUAGE` | `English` | Language bias; set empty to let Muse detect it. |
-| `ZOE_MUSE_SESSION_SECONDS` | `3300` | Proactive rotation threshold (60 minute cap minus margin). |
+| `ASR_SESSION_TOKEN` | empty | Short-lived token for the Vercel relay (set by the app). |
+| `QWEN_API_KEY` / `DASHSCOPE_API_KEY` | empty | Direct provider key for local development only. |
+| `ZOE_ASR_WS_URL` | `wss://dashscope.aliyuncs.com/api-ws/v1/realtime` | Endpoint override (the app points this at the relay). |
+| `ZOE_ASR_LANGUAGE` | `en` | Source language. |
+| `ZOE_ASR_SESSION_SECONDS` | `280` | Proactive rotation threshold. |
 
-The studio sends `SET_ASR_KEY` over the local WebSocket when the key changes;
-recording refuses to start without a key.
+`SET_ASR_KEY` overrides the credential for local debugging; the packaged app
+does not expose a key field.
 
 ## Requirements (development/build)
 
@@ -134,14 +139,14 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-The runtime uses `websockets` (Muse realtime client and the local studio
+The runtime uses `websockets` (Qwen realtime client and the local studio
 control bridge), `sounddevice` (16 kHz PCM capture) and `requests` (local studio
 HTTP endpoints). `pyinstaller` builds the sidecar; `pytest` runs the tests.
 
 ## Models
 
-None. Speech-to-text runs in Meta Muse Voice Transcribe, so the engine no
-longer bundles SenseVoice/Zipformer ONNX models or VAD files. The bundled SQLite
+None. Speech-to-text runs in Qwen3-ASR-Flash-Realtime, so the engine does not
+bundle SenseVoice/Zipformer ONNX models or VAD files. The bundled SQLite
 Bible is the only runtime data asset.
 
 ## Run
@@ -191,10 +196,10 @@ studio (or a manual WebSocket/stdio command) sends `START_RECORDING`.
 | `ZOE_PARAPHRASE_DEDUP` | `10.0` | Suppress the same quote for N seconds |
 | `ZOE_PARAPHRASE_INTERVAL` | `2.0` | Minimum time between paraphrase detections |
 
-The Muse handshake and rotation variables (`ZOE_MUSE_*`, `META_MODEL_API_KEY`)
-are listed in the realtime section above. `config.py` still defines the
-historical SenseVoice/VAD constants as inert values so external scripts that
-import the module do not break; the Muse engine never reads them.
+The ASR endpoint and rotation variables (`ZOE_ASR_*`, `ASR_SESSION_TOKEN`,
+`QWEN_API_KEY`) are listed in the realtime section above. `config.py` still
+defines the historical SenseVoice/VAD constants as inert values so external
+scripts that import the module do not break; the Qwen engine never reads them.
 
 ### Paraphrase detection
 
@@ -269,7 +274,7 @@ parser still owns book/chapter/verse validation; the normalizer only repairs
 the words ASR commonly clips.
 
 
-Muse does not expose per-word confidence. Settled turns are given a synthetic
+The provider does not expose per-word confidence. Settled turns are given a synthetic
 confidence of `0.97` so the deterministic parser and confidence gate keep
 working.
 
@@ -291,9 +296,9 @@ Engine → studio messages:
 | `TRANSCRIPT_SETTLED` | `{"type":"TRANSCRIPT_SETTLED","text":"Turn with me to Genesis chapter one verse eight."}` |
 | `DETECTION` | parsed reference, confidence, `kind`, `source`, `matched_text`, full verse `text` and `translation` |
 | `DETECTION_CORRECTION` | replaces an earlier tentative reference (streaming → settled) |
-| `ASR_STATUS` | `{"type":"ASR_STATUS","message":"Muse connection lost. Reconnecting…"}` |
-| `ASR_ERROR` | `{"type":"ASR_ERROR","message":"Muse rejected the API key. Add a valid key in Settings."}` |
-| `RECORDING_STARTED` | the Muse stream and microphone are active |
+| `ASR_STATUS` | `{"type":"ASR_STATUS","message":"Transcription connection lost. Reconnecting…"}` |
+| `ASR_ERROR` | `{"type":"ASR_ERROR","message":"Qwen rejected the transcription credential. Try again shortly."}` |
+| `RECORDING_STARTED` | the ASR stream and microphone are active |
 | `ASR_KEY_STATE` | `{"configured":true}` after `SET_ASR_KEY` |
 | `AI_STATE` | `{"listening":true}` while streaming |
 | `BIBLE_CONFIG` | `{"translation":"eng-kjv2006","ready":true,"verses":31102}` |
@@ -326,7 +331,7 @@ cd zoe-engine
 
 The spec bundles sounddevice, websockets, requests and the local WebSocket
 server. The output is `zoe-engine/dist/zoe-engine-bin` (about 13 MB). No ASR
-model files are bundled; Muse performs the speech-to-text hop in the cloud.
+model files are bundled; Qwen performs the speech-to-text hop in the cloud.
 
 Copy the binary to the Tauri sidecar name for the host triple:
 
@@ -351,13 +356,13 @@ python -m pytest -q \
   test_local_retrieval.py \
   test_paraphrase_matcher.py \
   test_partial_reference.py \
-  test_muse_stream.py
+  test_qwen_stream.py
 ```
 
-`test_muse_stream.py` covers the handshake and Bible keywords, cumulative
-partials, settled turns, close-code classification and automatic reconnection
-against a loopback WebSocket server. `fake_muse_ws.py` is a manual stand-in for
-browser/UI verification without a cloud key.
+`test_qwen_stream.py` covers the session.update payload and Bible corpus,
+partial/stash handling, settled turns, close-code classification, the
+`session.finish` handshake and automatic reconnection against a loopback
+WebSocket server.
 
 ## File layout
 
@@ -365,7 +370,7 @@ browser/UI verification without a cloud key.
 zoe-engine/
 ├── config.py                 # tunables and endpoints
 ├── main.py                   # engine state, parser pipeline, headless control
-├── muse_asr.py               # Muse realtime WebSocket client (mic -> PCM)
+├── qwen_asr.py               # Qwen realtime WebSocket client (mic -> PCM)
 ├── scripture_parser.py       # deterministic parser
 ├── phonetic_parser.py        # word-bounded ASR reference normalization
 ├── paraphrase_matcher.py     # in-memory FTS5 paraphrase + verse text
@@ -374,7 +379,6 @@ zoe-engine/
 ├── auto_trigger.py           # restartable 2 s quiet-period timer
 ├── requirements.txt
 ├── zoe-engine-bin.spec       # PyInstaller build
-├── fake_muse_ws.py           # loopback Muse stand-in for local verification
 ├── dist/zoe-engine-bin       # PyInstaller output
 ├── test_scripture_parser.py
 ├── test_detection_events.py
@@ -382,7 +386,7 @@ zoe-engine/
 ├── test_local_retrieval.py
 ├── test_paraphrase_matcher.py
 ├── test_partial_reference.py
-├── test_muse_stream.py
+├── test_qwen_stream.py
 ├── NOTICE.md
 ├── PHASE2_REPORT.md          # historical
 ├── PHASE3_REPORT.md          # historical
@@ -394,19 +398,19 @@ zoe-engine/
 
 **No live transcript, but the engine is listening** — check macOS microphone
 permission for the packaged app (`System Settings → Privacy & Security →
-Microphone`). The Live Transcript footer should say "Muse live transcription";
+Microphone`). The Live Transcript footer should say "Qwen live transcription";
 if it says "Engine offline", the local WebSocket bridge is down.
 
-**Muse rejects the API key** — add a valid Meta Model API key in Zoe Studio
-Settings. A `1008` close or an `error` event mentioning authentication stops
-the stream instead of retrying.
+**Qwen rejects the credential** — check `QWEN_API_KEY` in the Vercel Production
+environment. A `401`/`403` upgrade or a `1008` close stops the stream instead of
+retrying.
 
-**The stream reconnects repeatedly** — Muse allows one realtime session for 60
-minutes. The engine rotates at a turn boundary near 55 minutes and reconnects
+**The stream reconnects repeatedly** — the Vercel relay function is capped at
+five minutes, so the engine rotates at a turn boundary near 4:40 and reconnects
 with backoff after unexpected closes. Check the engine log for the close reason;
-persistent `1013` means rate limiting.
+persistent `1013`/`429` means rate limiting.
 
-**No audio reaches Muse** — confirm the microphone is not muted, the correct
+**No audio reaches Qwen** — confirm the microphone is not muted, the correct
 input device is selected (`--device N`), and the macOS input level is audible.
 
 **Zoe Studio is not reachable** — the Tauri app starts the sidecar and its

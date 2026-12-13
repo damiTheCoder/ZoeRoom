@@ -2,20 +2,20 @@
 
 Live scripture detection and projection for church services.
 
-Lite Room streams the service microphone directly to **Meta Muse Voice Transcribe**
-over a realtime WebSocket, detects scripture references from the live
-partial transcript, and lets the operator push a verse to the congregation
-display. Muse performs endpointing; the engine streams continuously until Stop.
-Reference detection, verse lookup and manual search stay local: a
-deterministic parser, phonetic normalization, smart search and SQLite FTS5
-operate against the offline Bible database. Only the speech-to-text hop uses
-the cloud and needs a Muse API key.
+Lite Room streams the service microphone to **Qwen3-ASR-Flash-Realtime** over a
+realtime WebSocket, detects scripture references from the live partial
+transcript, and lets the operator push a verse to the congregation display.
+The provider performs endpointing; the engine streams continuously until Stop.
+Reference detection, verse lookup and manual search stay local: a deterministic
+parser, phonetic normalization, smart search and SQLite FTS5 operate against the
+offline Bible database. Only the speech-to-text hop uses the cloud, and the
+provider key stays server-side in the Vercel relay.
 
 ## Repository layout
 
 ```text
 zoe-studio-lite/   React + Tauri desktop app (SQLite Bible, projector, UI)
-zoe-engine/        Python perception engine (Muse Voice Transcribe, parser, detection)
+zoe-engine/        Python perception engine (Qwen ASR, parser, detection)
 ```
 
 - `zoe-studio-lite/README.md` — app features, phases, build and verification.
@@ -75,7 +75,7 @@ output is written to `<app_config_dir>/logs/zoe-engine.log`:
 - Windows: `%APPDATA%\com.zoestudio.lite\logs\zoe-engine.log`
 
 If Record stays disabled, check that this file ends with `WebSocket bridge
-listening on ws://127.0.0.1:17893`. Muse TLS uses the CA store bundled by
+listening on ws://127.0.0.1:17893`. Qwen TLS uses the CA store bundled by
 `certifi`; a certificate failure is reported in the Live Transcript pane and
 in this log.
 
@@ -90,7 +90,7 @@ cd zoe-engine
   test_local_retrieval.py \
   test_paraphrase_matcher.py \
   test_partial_reference.py \
-  test_muse_stream.py
+  test_qwen_stream.py
 ```
 
 ```bash

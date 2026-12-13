@@ -28,8 +28,8 @@ const AI_ENGINE_BINARY: &str = "zoe-engine-bin-x86_64-pc-windows-msvc.exe";
 const AI_ENGINE_BINARY: &str = "zoe-engine-bin";
 
 const AI_WS_PORT: &str = "17893";
-/// Vercel WebSocket relay that injects the Muse key server-side.
-const MUSE_PROXY_URL: &str = "wss://zoe-landing-kappa.vercel.app/api/muse-proxy";
+/// Vercel WebSocket relay that injects the Qwen key server-side.
+const ASR_PROXY_URL: &str = "wss://zoe-landing-kappa.vercel.app/api/qwen-proxy";
 static BIBLE_DB_INSTALL_LOCK: Mutex<()> = Mutex::new(());
 static ENGINE_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
@@ -1631,8 +1631,8 @@ fn activation_hash(email: &str, expires_at_ms: i64) -> String {
     ))
 }
 
-/// Short-lived token the Muse proxy verifies before injecting the API key.
-fn muse_session_token() -> String {
+/// Short-lived token the ASR proxy verifies before injecting the API key.
+fn asr_session_token() -> String {
     use base64::Engine;
 
     let elapsed = SystemTime::now()
@@ -1645,7 +1645,7 @@ fn muse_session_token() -> String {
         std::process::id(),
         elapsed.as_nanos()
     );
-    let signature = hmac_hex(&format!("muse|{window}|{session}"));
+    let signature = hmac_hex(&format!("asr|{window}|{session}"));
     let payload = format!(
         r#"{{"w":{window},"id":"{session}","s":"{signature}"}}"#
     );
@@ -2044,8 +2044,8 @@ fn start_ai_engine(
         .args(["--headless", "--quiet"])
         .env("ZOE_HTTP_DISABLED", "1")
         .env("ZOE_WS_PORT", AI_WS_PORT)
-        .env("ZOE_MUSE_WS_URL", MUSE_PROXY_URL)
-        .env("META_MODEL_API_KEY", muse_session_token());
+        .env("ZOE_ASR_WS_URL", ASR_PROXY_URL)
+        .env("ASR_SESSION_TOKEN", asr_session_token());
 
     if let Some(path) = bible_db {
         command = command.env("ZOE_BIBLE_DB", path);

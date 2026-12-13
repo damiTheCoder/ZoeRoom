@@ -151,7 +151,7 @@ export function useZoeSocket({
 
     switch (message.type) {
       case "TRANSCRIPT_LIVE": {
-        // Muse partials are cumulative: replace the gray interim text.
+        // Qwen partials are cumulative: replace the gray interim text.
         const text = typeof message.text === "string" ? message.text.trim() : "";
         setLiveText(text);
         if (text) setLiveTime(clockTime());
@@ -181,7 +181,7 @@ export function useZoeSocket({
         setAsrError(
           typeof message.message === "string"
             ? message.message
-            : "Muse live transcription is unavailable.",
+            : "Live transcription is unavailable.",
         );
         setAsrStatus("");
         setListening(false);
@@ -196,7 +196,7 @@ export function useZoeSocket({
         return;
       }
       case "ASR_KEY_STATE": {
-        // A key change starts a clean slate; stale Muse errors are confusing.
+        // A new session starts clean; stale ASR errors are confusing.
         setAsrError(null);
         return;
       }

@@ -10,7 +10,7 @@ Outbound message types
 ``TRANSCRIPT_SETTLED`` settled turn text (white transcript, appended)
 ``DETECTION``          parsed scripture reference with confidence
 ``AI_STATE``           microphone streaming state
-``RECORDING_STARTED``  the Muse realtime stream is active
+``RECORDING_STARTED``  the ASR realtime stream is active
 ``ASR_STATUS``         transient operator status (reconnecting, session rotated)
 ``ASR_ERROR``          the live stream stopped with a user-facing error
 

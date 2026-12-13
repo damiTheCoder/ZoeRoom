@@ -44,7 +44,6 @@ type LiveTranscriptPanelProps = {
   detections: Detection[];
   recording: boolean;
   connected: boolean;
-  hasApiKey: boolean;
   trialExpired?: boolean;
   walletRemainingMinutes?: number;
   walletPurchasedMinutes?: number;
@@ -60,7 +59,6 @@ export function LiveTranscriptPanel({
   detections,
   recording,
   connected,
-  hasApiKey,
   trialExpired = false,
   walletRemainingMinutes = 0,
   walletPurchasedMinutes = 0,
@@ -106,7 +104,6 @@ export function LiveTranscriptPanel({
   };
 
   const blocked = !connected;
-  const needsKey = !hasApiKey && !recording;
   const reconnecting = Boolean(status) && !error;
 
   const badge = recording && reconnecting
@@ -189,7 +186,7 @@ export function LiveTranscriptPanel({
                 Ready for the sermon
               </p>
               <p className="mt-1 max-w-[250px] text-[12px] leading-relaxed text-zinc-600">
-                Press Record and speak. Muse transcribes live; verse text stays
+                Press Record and speak. Qwen transcribes live; verse text stays
                 on your machine.
               </p>
             </div>
@@ -207,16 +204,14 @@ export function LiveTranscriptPanel({
             type="button"
             onClick={onToggleRecording}
             disabled={
-              blocked || (trialExpired && !recording) || (needsKey && !recording)
+              blocked || (trialExpired && !recording)
             }
             title={
               blocked
                 ? "The local engine is offline."
                 : trialExpired
                   ? "Your trial has ended. Please subscribe to continue using Lite Room AI."
-                  : needsKey
-                    ? "Muse requires an API key. Please add it in Settings."
-                    : undefined
+                  : undefined
             }
             className={cn(
               "h-11 w-full gap-2 rounded-full text-[14px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-45",
@@ -282,7 +277,7 @@ export function LiveTranscriptPanel({
                 pulse={recording}
               />
               <span className="truncate">
-                {connected ? "Muse live transcription" : "Engine offline"}
+                {connected ? "Qwen live transcription" : "Engine offline"}
               </span>
             </span>
             <span className="shrink-0">
@@ -305,11 +300,6 @@ export function LiveTranscriptPanel({
                 Room AI.
               </span>
             </p>
-          ) : needsKey ? (
-            <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-300/90">
-              <KeyRound className="mt-0.5 size-3 shrink-0" />
-              <span>Muse requires an API key. Please add it in Settings.</span>
-            </p>
           ) : reconnecting ? (
             <p className="mt-2 flex items-center gap-1.5 text-[11px] text-amber-300/90">
               <Loader2 className="size-3 animate-spin" />
@@ -318,7 +308,7 @@ export function LiveTranscriptPanel({
           ) : recording ? (
             <p className="mt-2 flex items-center gap-1.5 text-[11px] text-zinc-600">
               <span className="size-2 animate-pulse rounded-full bg-emerald-500" />
-              Streaming to Muse. Text appears while you speak.
+              Streaming to Qwen. Text appears while you speak.
             </p>
           ) : null}
         </div>

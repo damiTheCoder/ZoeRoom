@@ -4,6 +4,24 @@ A premium, desktop-first live scripture presentation studio built with Tauri 2,
 React, TypeScript, Vite, Tailwind CSS v4, shadcn/ui, Lucide, and SQLite. The
 on-screen congregation brand is **Lite Room**.
 
+## Phase 54 — Qwen3-ASR-Flash-Realtime (current)
+
+- **Record** streams 16 kHz PCM to Qwen through the Vercel relay
+  (`/api/qwen-proxy`). The engine sends `session.update` with `pcm`, 16 kHz,
+  English and server VAD (threshold `0.2`, silence `800 ms`), then streams
+  Base64 `input_audio_buffer.append` events.
+- Partials come from `conversation.item.input_audio_transcription.text`
+  (`text` + `stash`); settled turns come from
+  `conversation.item.input_audio_transcription.completed`. The local parser
+  still resolves every reference against the offline Bible.
+- **Stop** sends `session.finish` and waits for `session.finished` before
+  disconnecting. Because the relay function is capped at five minutes, sessions
+  rotate at a turn boundary near 4:40 and reconnect with backoff.
+- The provider key never ships: the app sends a short-lived HMAC token and the
+  relay injects `QWEN_API_KEY`. There is no in-app API-key field.
+- This supersedes the Muse phases below (30, 31, 34, 37, 38). Their notes remain
+  as history.
+
 ## Brand
 
 - Product and installer name: **Zoe Studio Lite**
@@ -799,7 +817,7 @@ Septuagint, Tanakh-only, or New-Testament-only).
   database from the old development identifier
   `com.daminathan.zoe-studio-lite` into `com.zoestudio.lite`.
 
-## Phase 30 — Muse realtime streaming (gated in Phase 31)
+## Phase 30 — Muse realtime streaming (superseded by Phase 54)
 
 - **Record** opens the microphone; detected speech turns stream 16 kHz mono PCM
   to `wss://api.meta.ai/v1/asr/realtime`; **Stop** sends `endStream` and
@@ -847,7 +865,7 @@ Septuagint, Tanakh-only, or New-Testament-only).
   `Local VAD summary: 12 speech turns, 2 noise bursts ignored, sent 48.3s of
   speech, skipped 351.7s of silence (88% saved)`.
 
-## Phase 37 — Direct Muse streaming (max speed)
+## Phase 37 — Direct Muse streaming (superseded by Phase 54)
 
 - **Record** opens one Muse WebSocket immediately and streams 80 ms PCM blocks
   continuously until **Stop** sends `endStream`.

@@ -1,4 +1,5 @@
 import {
+  AudioLines,
   ListPlus,
   Loader2,
   Play,
@@ -9,7 +10,6 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Panel, PanelHeader, StatusDot } from "@/components/studio-panel";
-import museIcon from "@/assets/muse-icon.svg";
 import type { Detection, Verse } from "@/data/bible";
 
 type RecentDetectionsPanelProps = {
@@ -101,17 +101,14 @@ export function RecentDetectionsPanel({
                           <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-zinc-600">
                             {detection.source === "paraphrase"
                               ? "Phrase match"
-                              : "Muse ASR"}
+                              : "Qwen ASR"}
                           </span>
                         </div>
                       </div>
-                      <img
-                        src={museIcon}
-                        alt="Muse"
-                        title="Muse"
-                        draggable={false}
+                      <AudioLines
+                        aria-hidden="true"
                         className={cn(
-                          "mt-0.5 size-4 shrink-0 rounded-[4px]",
+                          "mt-0.5 size-4 shrink-0 text-zinc-500",
                           direct ? "" : "opacity-45",
                         )}
                       />
@@ -176,7 +173,7 @@ export function RecentDetectionsPanel({
               Recent detections will appear here
             </p>
             <p className="mt-1 max-w-[230px] text-[12px] leading-relaxed text-zinc-600">
-              When the Muse transcript names a scripture reference, the verse
+              When the transcript names a scripture reference, the verse
               is pulled from your offline Bible and shown with a confidence
               score.
             </p>
@@ -196,7 +193,7 @@ export function RecentDetectionsPanel({
         <span>
           {detections.length
             ? `${detections.length} recent`
-            : "Muse + local parser"}
+            : "Qwen + local parser"}
         </span>
       </div>
     </Panel>

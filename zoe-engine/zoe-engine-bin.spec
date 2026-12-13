@@ -5,7 +5,7 @@ datas = []
 binaries = []
 hiddenimports = ['sounddevice', '_sounddevice']
 hiddenimports += ['websockets', 'websockets.asyncio', 'websockets.asyncio.server', 'websockets.asyncio.client']
-hiddenimports += ['muse_asr']
+hiddenimports += ['qwen_asr']
 hiddenimports += ['requests', 'urllib3', 'certifi', 'idna', 'charset_normalizer']
 # Bundle the CA certificate store so wss:// handshakes verify on machines
 # without a usable system OpenSSL trust directory.

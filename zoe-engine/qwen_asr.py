@@ -1,19 +1,22 @@
-"""Meta Muse Voice Transcribe realtime WebSocket client.
+"""Qwen3-ASR-Flash-Realtime WebSocket client.
 
-The engine streams 16 kHz mono signed-16-bit PCM microphone audio to
-``wss://api.meta.ai/v1/asr/realtime`` while the operator has Record engaged.
-The first JSON text frame is the handshake (the credential travels there, not in
-an HTTP header); every later client frame is raw binary audio.  ``Stop`` sends
-``{"type": "endStream"}`` and keeps reading until the server closes.
+The engine streams 16 kHz mono signed-16-bit PCM microphone audio to Alibaba
+Cloud's realtime ASR endpoint while the operator has Record engaged.  The
+credential travels as a bearer token in the WebSocket upgrade request, so the
+desktop app never needs the provider key: it sends a short-lived HMAC session
+token to our Vercel relay, which swaps in ``QWEN_API_KEY``.
 
-Muse reports ``transcript`` events whose partials are cumulative: each event
-replaces the previous partial for the current turn.  ``speechComplete`` carries
-the settled text for a turn.  This module forwards partials and settled turns to
-the engine, which owns the deterministic scripture parser and the local Bible.
+Audio is sent as Base64-encoded ``input_audio_buffer.append`` events.  The
+server performs voice activity detection and reports partial text with
+``conversation.item.input_audio_transcription.text`` (confirmed ``text`` plus a
+draft ``stash``) and the settled turn with
+``conversation.item.input_audio_transcription.completed``.  This module forwards
+partials and settled turns to the engine, which owns the deterministic scripture
+parser and the local Bible.
 
-Sessions are capped at 60 minutes.  A graceful rotation is attempted just before
-the cap (at a turn boundary) and any unexpected close reconnects with backoff, so
-a long service keeps transcribing without operator intervention.
+The relay function is capped at 300 seconds, so a session is rotated at a turn
+boundary well before that and any unexpected close reconnects with backoff.  A
+long service therefore keeps transcribing without operator intervention.
 
 Only the speech-to-text hop leaves the machine.
 """
@@ -21,7 +24,9 @@ Only the speech-to-text hop leaves the machine.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import itertools
 import json
 import logging
 import os
@@ -30,7 +35,7 @@ import ssl
 import threading
 import time
 import uuid
-from typing import Callable, Optional, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 import sounddevice as sd
 from websockets.asyncio.client import connect
@@ -42,29 +47,22 @@ from websockets.exceptions import (
 
 from scripture_parser import CANONICAL_BOOKS
 
-LOGGER = logging.getLogger("zoe.muse")
+LOGGER = logging.getLogger("zoe.qwen")
 
+MODEL = "qwen3-asr-flash-realtime"
 DEFAULT_WS_URL = os.environ.get(
-    "ZOE_MUSE_WS_URL", "wss://api.meta.ai/v1/asr/realtime"
+    "ZOE_ASR_WS_URL", "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
 ).strip()
-MODEL = os.environ.get("ZOE_MUSE_MODEL", "muse-voice-transcribe-1.0").strip()
-LANGUAGE = os.environ.get("ZOE_MUSE_LANGUAGE", "English").strip()
+LANGUAGE = os.environ.get("ZOE_ASR_LANGUAGE", "en").strip() or "en"
 
-_VALID_MODES = {"ENDPOINTING", "PUSH_TO_TALK", "DIARIZATION"}
-MODE = os.environ.get("ZOE_MUSE_MODE", "ENDPOINTING").strip().upper()
-if MODE not in _VALID_MODES:
-    MODE = "ENDPOINTING"
-
-PARTIAL_MODE = "CUMULATIVE"
-AUDIO_ENCODING = "PCM_16KHZ"
 SAMPLE_RATE = 16000
 CHANNELS = 1
 SAMPLE_WIDTH = 2  # 16-bit PCM
-BLOCK_SAMPLES = 1280  # 80 ms frames
+BLOCK_SAMPLES = 1600  # 100 ms frames
 
-# Muse closes a realtime session after 60 minutes. Rotate a little early so the
-# reconnect lands on a turn boundary instead of mid-sentence.
-MAX_SESSION_SECONDS = float(os.environ.get("ZOE_MUSE_SESSION_SECONDS", "3300"))
+# The Vercel relay function is capped at 300 seconds. Rotate at a completed
+# turn shortly before that so a long service never loses a sentence mid-flight.
+MAX_SESSION_SECONDS = float(os.environ.get("ZOE_ASR_SESSION_SECONDS", "280"))
 
 CONNECT_TIMEOUT_SECONDS = 15
 STREAM_FLUSH_TIMEOUT_SECONDS = 15
@@ -73,12 +71,12 @@ RECONNECT_MAX_DELAY_SECONDS = 8.0
 MAX_RECONNECT_ATTEMPTS = 4
 
 # Keep at most ~3 seconds of audio buffered; a slow or reconnecting link must not
-# accumulate a backlog that Muse would reject as below-real-time ingress.
+# accumulate a backlog the provider would reject as below-real-time ingress.
 MAX_BUFFERED_CHUNKS = 30
 
 
 def _tls_context() -> ssl.SSLContext:
-    """Build the TLS context used for the Muse WebSocket.
+    """Build the TLS context used for the Qwen WebSocket.
 
     A PyInstaller bundle owns its own OpenSSL build, so the compiled-in
     ``OPENSSLDIR`` may point at a path that only existed on the build machine.
@@ -100,9 +98,9 @@ def _tls_context() -> ssl.SSLContext:
     # verification: a failed handshake must be reported, not bypassed.
     return ssl.create_default_context()
 
-# The Bible book names bias Muse toward scripture vocabulary.  Numbered books
-# also contribute their bare name (``1 Corinthians`` -> ``Corinthians``) because
-# preachers often drop the ordinal and the biasing benefit is per word.
+# Bible book names bias the recognizer toward scripture vocabulary.  Numbered
+# books also contribute their bare name (``1 Corinthians`` -> ``Corinthians``)
+# because preachers often drop the ordinal and the benefit is per word.
 def _base_book_name(name: str) -> str:
     return re.sub(r"^\d+\s+", "", name)
 
@@ -113,9 +111,17 @@ KEYWORDS = list(
     )
 )
 
+# Qwen accepts free-text context for contextual biasing.  Keep it short: the
+# book names are the vocabulary that matters for scripture detection.
+CORPUS_TEXT = (
+    "Bible scripture references. Book names: " + ", ".join(KEYWORDS) + "."
+)
+
 _AUTH_HINTS = (
     "api key",
+    "api-key",
     "api_key",
+    "apikey",
     "unauthor",
     "authentication",
     "invalid token",
@@ -125,8 +131,8 @@ _AUTH_HINTS = (
 )
 
 
-class MuseStreamError(RuntimeError):
-    """A user-facing Muse streaming failure (bad key, rejected session)."""
+class QwenStreamError(RuntimeError):
+    """A user-facing Qwen streaming failure (bad key, rejected session)."""
 
 
 def _close_info(exc: ConnectionClosed) -> Tuple[Optional[int], str]:
@@ -143,45 +149,30 @@ def _classify_close(code: Optional[int], reason: str) -> Tuple[str, str]:
 
     if code == 1000:
         return "ended", detail
-    if code == 1011 and (
-        "max session duration" in lowered or "session duration" in lowered
-    ):
-        return "rotate", detail or "Max session duration reached"
     if code == 1013:
-        return "retry", "Muse is rate limiting live transcription"
+        return "retry", "Qwen is rate limiting live transcription"
     if code == 1008:
-        if "billing" in lowered or "payment" in lowered:
-            raise MuseStreamError(
-                "Live transcription is unavailable because the Muse account "
-                "has no payment method. Add billing in the Meta Model API "
-                "dashboard, then try again."
-            )
         suffix = f": {detail}" if detail else ""
-        raise MuseStreamError(
-            "Muse rejected the live session%s. The transcription service "
-            "could not authenticate; try again shortly." % suffix
+        raise QwenStreamError(
+            "Qwen rejected the live session%s. The transcription service could "
+            "not authenticate; try again shortly." % suffix
         )
     return "retry", detail or f"connection closed ({code})"
 
 
 def _friendly_error_message(message: str) -> str:
     lowered = message.lower()
-    if "billing" in lowered or "payment method" in lowered:
-        return (
-            "Live transcription is unavailable because the Muse account has "
-            "no payment method. Add billing in the Meta Model API dashboard."
-        )
     if any(hint in lowered for hint in _AUTH_HINTS):
-        return "Muse rejected the transcription credential. Try again shortly."
+        return "Qwen rejected the transcription credential. Try again shortly."
     if "rate limit" in lowered or "quota" in lowered or "too many" in lowered:
-        return "Muse is rate limiting live transcription. Wait a moment and try again."
-    if "session duration" in lowered:
-        return "Muse ended the live session at its 60 minute limit."
-    return f"Muse reported an error: {message}"
+        return "Qwen is rate limiting live transcription. Wait a moment and try again."
+    if "session" in lowered and "limit" in lowered:
+        return "Qwen ended the live session at its limit."
+    return f"Qwen reported an error: {message}"
 
 
-class MuseListener:
-    """Stream the microphone to Muse and report partial/settled transcripts."""
+class QwenListener:
+    """Stream the microphone to Qwen and report partial/settled transcripts."""
 
     def __init__(
         self,
@@ -201,11 +192,21 @@ class MuseListener:
         self.device = device
         self.quiet = quiet
 
-        self._api_key = (
-            os.environ.get("META_MODEL_API_KEY")
-            or os.environ.get("MODEL_API_KEY")
+        # The packaged app passes a short-lived HMAC token; the relay swaps it
+        # for the provider key.  Direct key mode is for local development only.
+        self._session_token = (
+            os.environ.get("ASR_SESSION_TOKEN")
+            or os.environ.get("QWEN_SESSION_TOKEN")
             or ""
         ).strip()
+        self._api_key = (
+            os.environ.get("QWEN_API_KEY")
+            or os.environ.get("DASHSCOPE_API_KEY")
+            or ""
+        ).strip()
+        self._event_counter = itertools.count(1)
+        self._ready_event: Optional[asyncio.Event] = None
+        self._session_error: Optional[str] = None
         self._lock = threading.Lock()
         self._stream: Optional[sd.RawInputStream] = None
         self._closing_stream: Optional[sd.RawInputStream] = None
@@ -225,12 +226,17 @@ class MuseListener:
         key = (api_key or "").strip()
         with self._lock:
             self._api_key = key
-            LOGGER.info("Muse API key %s", "configured" if key else "cleared")
+            LOGGER.info("Qwen API key %s", "configured" if key else "cleared")
 
     @property
     def api_key(self) -> str:
         with self._lock:
-            return self._api_key
+            return self._api_key or self._session_token
+
+    @property
+    def _credential(self) -> str:
+        with self._lock:
+            return self._api_key or self._session_token
 
     @property
     def recording(self) -> bool:
@@ -241,7 +247,7 @@ class MuseListener:
 
     def _audio_callback(self, indata, frames, time_info, status) -> None:  # noqa: ANN001
         if status:
-            LOGGER.warning("Muse audio input status: %s", status)
+            LOGGER.warning("Qwen audio input status: %s", status)
         if self._shutdown:
             return
         loop = self._loop
@@ -291,12 +297,12 @@ class MuseListener:
         with self._lock:
             previous = self._thread
         if previous is not None and previous.is_alive():
-            # A stopped stream may still be flushing its last turn to Muse.
+            # A stopped stream may still be flushing its last turn to Qwen.
             previous.join(timeout=5.0)
             if previous.is_alive():
                 self.on_state(False)
                 self.on_error(
-                    "Muse is still finishing the previous session. "
+                    "Qwen is still finishing the previous session. "
                     "Try Record again in a moment."
                 )
                 return
@@ -304,11 +310,12 @@ class MuseListener:
         with self._lock:
             if self._shutdown or self._active:
                 return
-            if not self._api_key:
+            if not (self._api_key or self._session_token):
                 self._active = False
                 self.on_state(False)
                 self.on_error(
-                    "Muse requires an API key. Please add it in Settings."
+                    "AI transcription is not configured. Reinstall the app or "
+                    "contact support."
                 )
                 return
             try:
@@ -331,11 +338,11 @@ class MuseListener:
             self._active = True
             self._connected_once = False
             self._thread = threading.Thread(
-                target=self._thread_main, name="zoe-muse-stream", daemon=True
+                target=self._thread_main, name="zoe-qwen-stream", daemon=True
             )
             self._thread.start()
 
-        LOGGER.info("Muse live stream started")
+        LOGGER.info("Qwen live stream started")
         self.on_state(True)
 
     def stop(self) -> None:
@@ -361,7 +368,7 @@ class MuseListener:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(stop_event.set)
 
-        LOGGER.info("Muse live stream stopping")
+        LOGGER.info("Qwen live stream stopping")
         self.on_state(False)
 
     def shutdown(self) -> None:
@@ -380,8 +387,8 @@ class MuseListener:
         try:
             asyncio.run(self._run_session())
         except Exception:
-            LOGGER.exception("Muse streaming crashed")
-            self._safe_error("Muse live transcription stopped unexpectedly.")
+            LOGGER.exception("Qwen streaming crashed")
+            self._safe_error("Live transcription stopped unexpectedly.")
         finally:
             with self._lock:
                 self._active = False
@@ -395,7 +402,7 @@ class MuseListener:
             self._safe_partial("")
 
     def _fatal(self, message: str) -> None:
-        """Report a terminal Muse failure and release the microphone."""
+        """Report a terminal Qwen failure and release the microphone."""
 
         self._safe_error(message)
         self.stop()
@@ -417,8 +424,8 @@ class MuseListener:
             detail = ""
             try:
                 outcome, detail = await self._run_connection()
-            except MuseStreamError as exc:
-                LOGGER.warning("Muse session failed: %s", exc)
+            except QwenStreamError as exc:
+                LOGGER.warning("Qwen session failed: %s", exc)
                 self._fatal(str(exc))
                 return
             except asyncio.CancelledError:
@@ -426,48 +433,41 @@ class MuseListener:
             except ConnectionClosed as exc:
                 try:
                     outcome, detail = _classify_close(*_close_info(exc))
-                except MuseStreamError as classified:
-                    LOGGER.warning("Muse session rejected: %s", classified)
+                except QwenStreamError as classified:
+                    LOGGER.warning("Qwen session rejected: %s", classified)
                     self._fatal(str(classified))
                     return
             except InvalidStatus as exc:
                 status = exc.response.status_code
-                LOGGER.warning("Muse WebSocket upgrade failed: HTTP %s", status)
-                if status == 402:
-                    self._fatal(
-                        "Live transcription is unavailable because the Muse "
-                        "account has no payment method. Add billing in the "
-                        "Meta Model API dashboard, then try again."
-                    )
-                    return
+                LOGGER.warning("Qwen WebSocket upgrade failed: HTTP %s", status)
                 if status in (401, 403):
                     self._fatal(
-                        "Muse rejected the transcription credential. Try again "
+                        "Qwen rejected the transcription credential. Try again "
                         "shortly."
                     )
                     return
                 outcome, detail = "retry", f"HTTP {status}"
             except InvalidHandshake as exc:
-                LOGGER.warning("Muse handshake failed: %s", exc)
+                LOGGER.warning("Qwen handshake failed: %s", exc)
                 self._fatal(
-                    "Could not open the Muse live session. Check your internet "
+                    "Could not open the Qwen live session. Check your internet "
                     "connection and try again."
                 )
                 return
             except ssl.SSLCertVerificationError as exc:
-                LOGGER.warning("Muse TLS certificate verification failed: %s", exc)
+                LOGGER.warning("Qwen TLS certificate verification failed: %s", exc)
                 self._fatal(
-                    "Could not verify the Muse TLS certificate. Check the "
+                    "Could not verify the Qwen TLS certificate. Check the "
                     "Mac's date and time, or any network proxy, and try again."
                 )
                 return
             except ssl.SSLError as exc:
-                LOGGER.warning("Muse TLS handshake failed: %s", exc)
+                LOGGER.warning("Qwen TLS handshake failed: %s", exc)
                 outcome, detail = "retry", f"TLS: {exc}"
             except (OSError, asyncio.TimeoutError) as exc:
                 outcome, detail = "retry", str(exc) or exc.__class__.__name__
             except Exception as exc:  # pragma: no cover - defensive
-                LOGGER.exception("Muse connection crashed")
+                LOGGER.exception("Qwen connection crashed")
                 outcome, detail = "retry", str(exc) or exc.__class__.__name__
 
             if outcome == "stopped" or not self._active:
@@ -476,18 +476,18 @@ class MuseListener:
             if outcome == "rotate":
                 attempt = 0
                 delay = 0.1
-                status = "Muse session limit reached. Continuing in a new session…"
+                status = "Continuing transcription in a new session…"
             else:
                 attempt += 1
                 if attempt > MAX_RECONNECT_ATTEMPTS:
                     LOGGER.warning(
-                        "Giving up after %d Muse reconnect attempts: %s",
+                        "Giving up after %d Qwen reconnect attempts: %s",
                         attempt - 1,
                         detail,
                     )
                     self._safe_error(
-                        "Muse closed the live connection and could not be "
-                        "reached again%s. Stop and press Record to retry."
+                        "The live transcription connection closed and could "
+                        "not be reached again%s. Stop and press Record to retry."
                         % (f" ({detail})" if detail else "")
                     )
                     return
@@ -495,10 +495,10 @@ class MuseListener:
                     RECONNECT_MAX_DELAY_SECONDS,
                     RECONNECT_BASE_DELAY_SECONDS * (2 ** (attempt - 1)),
                 )
-                status = "Muse connection lost. Reconnecting…"
+                status = "Transcription connection lost. Reconnecting…"
 
             LOGGER.info(
-                "Muse reconnect (%s): %s in %.1fs", outcome, detail or "closed", delay
+                "Qwen reconnect (%s): %s in %.1fs", outcome, detail or "closed", delay
             )
             self._safe_partial("")
             self._safe_status(status)
@@ -527,72 +527,89 @@ class MuseListener:
 
     # -- one WebSocket session --------------------------------------------
 
-    def _handshake(self) -> dict:
-        payload = {
-            "authorization": {"accessToken": f"Bearer {self.api_key}"},
-            "audioEncoding": AUDIO_ENCODING,
-            "model": MODEL,
-            "mode": MODE,
-            "partialMode": PARTIAL_MODE,
-            "keywords": KEYWORDS,
+    def _event_id(self) -> str:
+        return f"event_{next(self._event_counter)}_{int(time.time() * 1000)}"
+
+    def _url(self) -> str:
+        url = DEFAULT_WS_URL
+        if "model=" not in url:
+            separator = "&" if "?" in url else "?"
+            url = f"{url}{separator}model={MODEL}"
+        return url
+
+    def _headers(self) -> Dict[str, str]:
+        # Through the relay this is the short-lived HMAC session token; the
+        # relay replaces it with the provider key before contacting DashScope.
+        return {
+            "Authorization": f"Bearer {self._credential}",
+            "OpenAI-Beta": "realtime=v1",
         }
-        if LANGUAGE:
-            payload["languageBias"] = [LANGUAGE]
-        return payload
+
+    def _session_update(self) -> dict:
+        return {
+            "event_id": self._event_id(),
+            "type": "session.update",
+            "session": {
+                "input_audio_format": "pcm",
+                "sample_rate": SAMPLE_RATE,
+                "input_audio_transcription": {
+                    "language": LANGUAGE,
+                    "corpus": {"text": CORPUS_TEXT},
+                },
+                "turn_detection": {
+                    "type": "server_vad",
+                    "threshold": 0.2,
+                    "silence_duration_ms": 800,
+                },
+            },
+        }
 
     async def _run_connection(self) -> Tuple[str, str]:
         if self._rotate_event is not None:
             self._rotate_event.clear()
-        session_id = f"zoe-{uuid.uuid4()}"
-        separator = "&" if "?" in DEFAULT_WS_URL else "?"
-        url = f"{DEFAULT_WS_URL}{separator}sessionId={session_id}"
-        LOGGER.info("Connecting to Muse realtime (%s mode)", MODE)
+        self._ready_event = asyncio.Event()
+        self._session_error = None
+        url = self._url()
+        LOGGER.info("Connecting to Qwen realtime")
 
         async with connect(
             url,
             ssl=_tls_context() if url.startswith("wss://") else None,
+            additional_headers=self._headers(),
             open_timeout=CONNECT_TIMEOUT_SECONDS,
             close_timeout=5,
             max_size=8 * 1024 * 1024,
             ping_interval=20,
             ping_timeout=20,
         ) as websocket:
-            await websocket.send(json.dumps(self._handshake()))
+            receiver = asyncio.create_task(self._receive(websocket))
+            await websocket.send(json.dumps(self._session_update()))
             try:
-                raw_ack = await asyncio.wait_for(
-                    websocket.recv(), timeout=CONNECT_TIMEOUT_SECONDS
+                await asyncio.wait_for(
+                    self._ready_event.wait(), timeout=CONNECT_TIMEOUT_SECONDS
                 )
             except asyncio.TimeoutError as exc:
-                raise MuseStreamError(
-                    "Muse did not acknowledge the live session. Check your "
+                receiver.cancel()
+                with contextlib.suppress(Exception):
+                    await receiver
+                raise QwenStreamError(
+                    "Qwen did not acknowledge the live session. Check your "
                     "internet connection and try again."
                 ) from exc
 
-            acknowledgement = {}
-            if isinstance(raw_ack, str):
-                try:
-                    acknowledgement = json.loads(raw_ack)
-                except ValueError:
-                    acknowledgement = {}
-            if not isinstance(acknowledgement, dict) or not acknowledgement.get(
-                "sessionId"
-            ):
-                message = ""
-                if isinstance(acknowledgement, dict):
-                    message = str(acknowledgement.get("message") or "").strip()
-                raise MuseStreamError(
-                    "Muse rejected the live session%s."
-                    % (f": {message}" if message else "")
-                )
+            if self._session_error:
+                receiver.cancel()
+                with contextlib.suppress(Exception):
+                    await receiver
+                raise QwenStreamError(self._session_error)
+            if receiver.done():
+                return self._receiver_outcome(receiver)
 
             self._connected_once = True
             self._session_started = time.monotonic()
-            LOGGER.info(
-                "Muse realtime session ready: %s", acknowledgement.get("sessionId")
-            )
+            LOGGER.info("Qwen realtime session ready")
             self._safe_status("")
 
-            receiver = asyncio.create_task(self._receive(websocket))
             try:
                 return await self._send(websocket, receiver)
             finally:
@@ -629,8 +646,13 @@ class MuseListener:
                 continue
             if not isinstance(chunk, (bytes, bytearray)):
                 continue
+            event = {
+                "event_id": self._event_id(),
+                "type": "input_audio_buffer.append",
+                "audio": base64.b64encode(bytes(chunk)).decode("ascii"),
+            }
             try:
-                await websocket.send(bytes(chunk))
+                await websocket.send(json.dumps(event))
             except ConnectionClosed:
                 # The server closed while we were sending. Let the receiver
                 # deliver the final events and the close reason.
@@ -643,7 +665,11 @@ class MuseListener:
                 return self._receiver_outcome(receiver)
 
         with contextlib.suppress(ConnectionClosed):
-            await websocket.send(json.dumps({"type": "endStream"}))
+            await websocket.send(
+                json.dumps(
+                    {"event_id": self._event_id(), "type": "session.finish"}
+                )
+            )
 
         if receiver.done():
             return self._receiver_outcome(receiver)
@@ -656,13 +682,13 @@ class MuseListener:
             receiver.cancel()
             with contextlib.suppress(Exception):
                 await receiver
-            return "ended", "timed out waiting for Muse"
+            return "ended", "timed out waiting for Qwen"
 
         outcome = self._receiver_outcome(receiver)
         if rotating and outcome[0] == "ended":
-            # A proactive rotation ends the old session with a normal close;
-            # treat it as a session-limit rollover, not a lost connection.
-            return "rotate", "Muse session limit reached"
+            # A proactive rotation finishes the old session normally; treat it
+            # as a rollover, not a lost connection.
+            return "rotate", "session rotated"
         return outcome
 
     def _receiver_outcome(self, receiver: "asyncio.Task[Tuple[str, str]]") -> Tuple[str, str]:
@@ -670,7 +696,7 @@ class MuseListener:
             return "retry", "session cancelled"
         exception = receiver.exception()
         if exception is not None:
-            if isinstance(exception, MuseStreamError):
+            if isinstance(exception, QwenStreamError):
                 raise exception
             if isinstance(exception, ConnectionClosed):
                 return _classify_close(*_close_info(exception))
@@ -688,6 +714,8 @@ class MuseListener:
                     continue
                 if not isinstance(event, dict):
                     continue
+                if event.get("type") == "session.finished":
+                    return "ended", ""
                 self._handle_event(event)
         except ConnectionClosed as exc:
             return _classify_close(*_close_info(exc))
@@ -698,23 +726,22 @@ class MuseListener:
     def _handle_event(self, event: dict) -> None:
         kind = event.get("type")
 
-        if kind == "transcript":
-            text = str(event.get("transcript") or "")
-            final = bool(event.get("final"))
+        if kind == "session.created":
+            return
+
+        if kind == "session.updated":
+            if self._ready_event is not None:
+                self._ready_event.set()
+            return
+
+        if kind == "conversation.item.input_audio_transcription.text":
+            # ``text`` is the confirmed prefix, ``stash`` the draft suffix.
+            text = f"{event.get('text') or ''}{event.get('stash') or ''}"
             if text.strip():
-                # CUMULATIVE: each event replaces the interim text.
                 self._safe_partial(text)
-                if final and MODE == "PUSH_TO_TALK":
-                    self._safe_final(text)
-                    self._safe_partial("")
             return
 
-        if kind == "speechStart":
-            # A new turn starts; drop the previous turn's interim text.
-            self._safe_partial("")
-            return
-
-        if kind == "speechComplete":
+        if kind == "conversation.item.input_audio_transcription.completed":
             text = str(event.get("transcript") or "")
             self._safe_partial("")
             if text.strip():
@@ -722,16 +749,33 @@ class MuseListener:
             self._maybe_rotate()
             return
 
-        if kind == "error":
-            message = str(event.get("message") or "Muse reported an error.")
-            if "max session duration" in message.lower():
-                self._request_rotate()
-                return
-            raise MuseStreamError(_friendly_error_message(message))
-
-        # speechEnd, speaker, audioProgress and unknown events are ignored.
-        if kind == "speechEnd":
+        if kind == "input_audio_buffer.speech_started":
+            # A new turn starts; drop the previous turn's interim text.
+            self._safe_partial("")
             return
+
+        if kind == "conversation.item.input_audio_transcription.failed":
+            error = event.get("error") or {}
+            message = str(
+                error.get("message") or "Qwen could not transcribe this turn."
+            )
+            raise QwenStreamError(_friendly_error_message(message))
+
+        if kind == "error":
+            error = event.get("error") or {}
+            message = str(
+                error.get("message")
+                or event.get("message")
+                or "Qwen reported an error."
+            )
+            friendly = _friendly_error_message(message)
+            if self._ready_event is not None and not self._ready_event.is_set():
+                # The session never became usable; surface it from the connect
+                # path rather than as an unexpected receiver failure.
+                self._session_error = friendly
+                self._ready_event.set()
+                return
+            raise QwenStreamError(friendly)
 
     def _maybe_rotate(self) -> None:
         if time.monotonic() - self._session_started >= MAX_SESSION_SECONDS:

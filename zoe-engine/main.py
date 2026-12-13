@@ -1,13 +1,13 @@
 """Zoe Engine entry point.
 
-Streams 16 kHz mono PCM microphone audio to Meta Muse Voice Transcribe over a
+Streams 16 kHz mono PCM microphone audio to Qwen3-ASR-Flash-Realtime over a
 realtime WebSocket.  Cumulative partials reach the studio as they arrive and
 each settled speech turn runs through the deterministic scripture parser.
 Verse text still comes from the local SQLite Bible database.
 
 Use ``--headless`` when Zoe Studio owns the process.  In that mode the engine
 does not touch the microphone until it receives ``START_RECORDING`` on stdin
-or over the WebSocket bridge.  ``STOP_RECORDING`` ends the Muse stream and
+or over the WebSocket bridge.  ``STOP_RECORDING`` ends the ASR stream and
 releases the device.
 """
 
@@ -37,7 +37,7 @@ from scripture_parser import (
     format_reference,
 )
 import paraphrase_matcher
-from muse_asr import MuseListener
+from qwen_asr import QwenListener
 import phonetic_parser
 from auto_trigger import AutoTrigger
 from ws_bridge import bridge
@@ -338,7 +338,7 @@ def _emit_detection(
     passed: bool,
     kind: str,
     now: float,
-    source: str = "muse",
+    source: str = "qwen",
     matched_text: Optional[str] = None,
     transcript: str = "",
 ) -> bool:
@@ -601,7 +601,7 @@ def _clear_partial_reference(state: EngineState) -> None:
 
 
 def process_update(update, state: EngineState) -> None:
-    """Handle one settled speech turn from Muse.
+    """Handle one settled speech turn from Qwen.
 
     The turn text is split into synthetic high-confidence words so the
     deterministic parser and queue gate keep working unchanged.
@@ -616,7 +616,7 @@ def process_update(update, state: EngineState) -> None:
     if not words:
         return
 
-    # Parse every settled turn.  Muse has already endpointed it, so there is
+    # Parse every settled turn.  The ASR service already endpointed it, so there is
     # no per-chunk churn to suppress here.
     tail = words[-TAIL_WORDS:]
     tail_text = phonetic_parser.normalize_text(
@@ -823,9 +823,9 @@ def run_headless(
 
     Supported commands (one per line)::
 
-        START_RECORDING   open the Muse realtime stream and microphone
-        STOP_RECORDING    end the Muse stream and release the microphone
-        SET_ASR_KEY       update the Muse API key
+        START_RECORDING   open the Qwen realtime stream and microphone
+        STOP_RECORDING    end the ASR stream and release the microphone
+        SET_ASR_KEY       override the ASR credential (development)
         PING              reply with ``ZOE_EVENT: PONG``
 
     The microphone is opened lazily on the first START, so Zoe Studio starts
@@ -852,18 +852,18 @@ def run_headless(
     scanner = state.paraphrase_scanner
 
     def on_partial(text: str) -> None:
-        # Muse partials are cumulative: the UI replaces the gray interim text.
+        # Qwen partials are cumulative: the UI replaces the gray interim text.
         # An empty string clears it at a turn boundary.
         clean = phonetic_parser.normalize_text((text or "").strip())
         bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": clean})
         if clean:
             # The scanner expects the complete current turn, which is exactly
-            # what a cumulative Muse partial carries.
+            # what a cumulative Qwen partial carries.
             scanner.feed_partial(clean)
             # Detect a reference from the partial itself; do not wait for
             # speechComplete. The settled turn suppresses the duplicate.
             _maybe_emit_partial_reference(
-                state, clean, time.monotonic(), source="muse"
+                state, clean, time.monotonic(), source="qwen"
             )
 
     def on_final(text: str) -> None:
@@ -896,16 +896,16 @@ def run_headless(
         bridge.set_listening(active)
 
     def on_error(message: str) -> None:
-        LOGGER.warning("Muse live error: %s", message)
+        LOGGER.warning("ASR live error: %s", message)
         bridge.broadcast({"type": "ASR_ERROR", "message": message})
         bridge.set_listening(False)
 
     def on_status(message: str) -> None:
         if message:
-            LOGGER.info("Muse status: %s", message)
+            LOGGER.info("ASR status: %s", message)
         bridge.broadcast({"type": "ASR_STATUS", "message": message or ""})
 
-    listener = MuseListener(
+    listener = QwenListener(
         on_partial=on_partial,
         on_final=on_final,
         on_state=on_state,
@@ -962,7 +962,7 @@ def run_headless(
             )
         elif command == "SIMULATE_TRANSCRIPT":
             # Test hook: feed a sentence through the same settled-transcript
-            # path used by Muse. Useful for parser/UI verification without a
+            # path used by the ASR service. Useful for parser/UI verification without a
             # cloud key; it never pretends to be live microphone audio.
             text = str(message.get("text") or "").strip()
             if text:
@@ -1056,7 +1056,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print(
         "Local ASR has been removed. Run with --headless; Zoe Studio streams "
-        "audio to Meta Muse Voice Transcribe.",
+        "audio to Qwen3-ASR-Flash-Realtime.",
         flush=True,
     )
     return 1
