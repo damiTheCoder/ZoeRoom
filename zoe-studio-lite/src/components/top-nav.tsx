@@ -179,7 +179,7 @@ export function TopNav({
   return (
     <header
       data-tauri-drag-region
-      className="relative z-30 flex h-16 shrink-0 items-center gap-3.5 border-b border-[#27272a] bg-[#0a0a0b]/95 px-3.5 backdrop-blur-xl"
+      className="relative z-30 flex h-14 shrink-0 items-center gap-3 border-b border-[#27272a] bg-[#0a0a0b]/95 px-3 backdrop-blur-xl"
     >
       <div className="flex shrink-0 items-center gap-2 pr-1">
         <button
@@ -243,7 +243,7 @@ export function TopNav({
       </div>
 
       <div className="flex shrink-0 items-center gap-2.5 pr-1">
-        <div className="relative size-10 shrink-0">
+        <div className="relative size-8 shrink-0">
           <img
             src={liteRoomLogo}
             alt="Lite Room"
@@ -252,16 +252,16 @@ export function TopNav({
           />
         </div>
         <div className="hidden min-w-0 min-[1024px]:block">
-          <div className="text-[15px] font-semibold leading-none tracking-[-0.01em] text-zinc-100">
+          <div className="text-[13px] font-semibold leading-none tracking-[-0.01em] text-zinc-100">
             Lite Room
           </div>
-          <div className="mt-1 text-[10px] font-semibold uppercase tracking-[0.2em] text-zinc-600">
+          <div className="mt-0.5 text-[9px] font-semibold uppercase tracking-[0.18em] text-zinc-600">
             Scripture & slides
           </div>
         </div>
       </div>
 
-      <nav className="hidden shrink-0 items-center rounded-lg bg-[#111113] p-1 min-[760px]:flex">
+      <nav className="hidden shrink-0 items-center rounded-lg bg-[#111113] p-[3px] min-[760px]:flex">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.label;
@@ -271,13 +271,13 @@ export function TopNav({
               type="button"
               onClick={() => onTabChange(tab.label)}
               className={cn(
-                "flex h-8 items-center gap-2 rounded-md px-3 text-[13px] font-medium transition-all",
+                "flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[12px] font-medium transition-all",
                 active
                   ? "brand-gradient text-white"
                   : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200",
               )}
             >
-              <Icon className="size-4" strokeWidth={2} />
+              <Icon className="size-3.5" strokeWidth={2} />
               {tab.label}
             </button>
           );
@@ -289,7 +289,7 @@ export function TopNav({
           type="button"
           onClick={onToggleLive}
           className={cn(
-            "flex h-8 items-center gap-2 rounded-md border px-3 text-[11px] font-bold tracking-[0.18em] transition-colors",
+            "flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[10px] font-bold tracking-[0.18em] transition-colors",
             live
               ? "border-red-500/25 bg-red-500/10 text-red-300 hover:bg-red-500/15"
               : "border-zinc-800 bg-zinc-900 text-zinc-500 hover:text-zinc-300",
@@ -311,7 +311,7 @@ export function TopNav({
           type="button"
           onClick={onToggleBlackout}
           className={cn(
-            "h-8 rounded-md border px-3 text-[11px] font-bold tracking-[0.16em] transition-colors",
+            "h-7 rounded-md border px-2.5 text-[10px] font-bold tracking-[0.16em] transition-colors",
             blackout
               ? "border-orange-500/40 bg-orange-500/15 text-orange-300"
               : "border-[#2a2a2e] bg-[#111113] text-zinc-400 hover:border-zinc-700 hover:bg-white/[0.04] hover:text-zinc-200",
@@ -324,7 +324,7 @@ export function TopNav({
         <button
           type="button"
           onClick={onClear}
-          className="h-8 rounded-md border border-[#2a2a2e] bg-[#111113] px-3 text-[11px] font-bold tracking-[0.16em] text-zinc-400 transition-colors hover:border-zinc-700 hover:bg-white/[0.04] hover:text-zinc-200"
+          className="h-7 rounded-md border border-[#2a2a2e] bg-[#111113] px-2.5 text-[10px] font-bold tracking-[0.16em] text-zinc-400 transition-colors hover:border-zinc-700 hover:bg-white/[0.04] hover:text-zinc-200"
           title="Clear the live output"
         >
           CLEAR
@@ -339,7 +339,7 @@ export function TopNav({
               size="icon"
               title="Outputs"
               aria-label="Outputs"
-              className="hidden rounded-md text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-100 min-[760px]:inline-flex"
+              className="hidden size-8 rounded-md text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-100 min-[760px]:inline-flex"
             >
               <MonitorPlay />
             </Button>
@@ -390,7 +390,7 @@ export function TopNav({
               size="icon"
               title="Themes"
               aria-label="Themes"
-              className="hidden rounded-md text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-100 min-[760px]:inline-flex"
+              className="hidden size-8 rounded-md text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-100 min-[760px]:inline-flex"
             >
               <Palette />
             </Button>
@@ -431,7 +431,7 @@ export function TopNav({
 
         <StudioIconButton
           label="Studio"
-          className="hidden min-[760px]:inline-flex"
+          className="hidden size-8 min-[760px]:inline-flex"
           onClick={() => onTabChange("Slides")}
         >
           <Clapperboard />
@@ -445,7 +445,7 @@ export function TopNav({
               size="icon"
               title="Alerts"
               aria-label="Alerts"
-              className="relative hidden rounded-md text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-100 min-[760px]:inline-flex"
+              className="relative hidden size-8 rounded-md text-zinc-500 hover:bg-white/[0.06] hover:text-zinc-100 min-[760px]:inline-flex"
             >
               <Bell />
               <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-orange-500 ring-2 ring-[#0a0a0b]" />
@@ -491,7 +491,7 @@ export function TopNav({
 
         <StudioIconButton
           label="Get help"
-          className="hidden min-[760px]:inline-flex"
+          className="hidden size-8 min-[760px]:inline-flex"
           onClick={() => setHelpOpen(true)}
         >
           <CircleHelp />
@@ -499,6 +499,7 @@ export function TopNav({
 
         <StudioIconButton
           label="Refresh — hold to restart the AI engine"
+          className="size-8"
           onClick={handleRefreshClick}
           onPointerDown={handleRefreshPointerDown}
           onPointerUp={cancelRefreshHold}
@@ -514,6 +515,7 @@ export function TopNav({
 
         <StudioIconButton
           label="Settings"
+          className="size-8"
           onClick={() => {
             setSettingsTab("general");
             setSettingsOpen(true);
