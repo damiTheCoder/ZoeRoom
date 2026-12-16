@@ -28,8 +28,8 @@ const AI_ENGINE_BINARY: &str = "zoe-engine-bin-x86_64-pc-windows-msvc.exe";
 const AI_ENGINE_BINARY: &str = "zoe-engine-bin";
 
 const AI_WS_PORT: &str = "17893";
-/// Vercel WebSocket relay that injects the Qwen key server-side.
-const ASR_PROXY_URL: &str = "wss://zoe-landing-kappa.vercel.app/api/qwen-proxy";
+/// Vercel WebSocket relay that injects the Soniox key server-side.
+const ASR_PROXY_URL: &str = "wss://zoe-landing-kappa.vercel.app/api/soniox-proxy";
 static BIBLE_DB_INSTALL_LOCK: Mutex<()> = Mutex::new(());
 static ENGINE_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 

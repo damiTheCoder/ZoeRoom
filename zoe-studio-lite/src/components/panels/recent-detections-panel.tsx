@@ -101,7 +101,7 @@ export function RecentDetectionsPanel({
                           <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-zinc-600">
                             {detection.source === "paraphrase"
                               ? "Phrase match"
-                              : "Qwen ASR"}
+                              : "Soniox ASR"}
                           </span>
                         </div>
                       </div>
@@ -193,7 +193,7 @@ export function RecentDetectionsPanel({
         <span>
           {detections.length
             ? `${detections.length} recent`
-            : "Qwen + local parser"}
+            : "Soniox + local parser"}
         </span>
       </div>
     </Panel>

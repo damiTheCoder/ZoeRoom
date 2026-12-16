@@ -443,9 +443,9 @@ function App() {
       source:
         source === "paraphrase" ||
         source === "streaming" ||
-        source === "qwen"
+        source === "soniox"
           ? source
-          : "qwen",
+          : "soniox",
       kind: kind || "direct",
       matchedText,
       reference: formatReference(verse),

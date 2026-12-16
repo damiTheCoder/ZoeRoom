@@ -151,7 +151,7 @@ export function useZoeSocket({
 
     switch (message.type) {
       case "TRANSCRIPT_LIVE": {
-        // Qwen partials are cumulative: replace the gray interim text.
+        // ASR partials are cumulative: replace the gray interim text.
         const text = typeof message.text === "string" ? message.text.trim() : "";
         setLiveText(text);
         if (text) setLiveTime(clockTime());

@@ -186,7 +186,7 @@ export function LiveTranscriptPanel({
                 Ready for the sermon
               </p>
               <p className="mt-1 max-w-[250px] text-[12px] leading-relaxed text-zinc-600">
-                Press Record and speak. Qwen transcribes live; verse text stays
+                Press Record and speak. Soniox transcribes live; verse text stays
                 on your machine.
               </p>
             </div>
@@ -277,7 +277,7 @@ export function LiveTranscriptPanel({
                 pulse={recording}
               />
               <span className="truncate">
-                {connected ? "Qwen live transcription" : "Engine offline"}
+                {connected ? "Soniox live transcription" : "Engine offline"}
               </span>
             </span>
             <span className="shrink-0">
@@ -308,7 +308,7 @@ export function LiveTranscriptPanel({
           ) : recording ? (
             <p className="mt-2 flex items-center gap-1.5 text-[11px] text-zinc-600">
               <span className="size-2 animate-pulse rounded-full bg-emerald-500" />
-              Streaming to Qwen. Text appears while you speak.
+              Streaming to Soniox. Text appears while you speak.
             </p>
           ) : null}
         </div>

@@ -1,22 +1,34 @@
-"""Qwen3-ASR-Flash-Realtime WebSocket client.
+"""Soniox real-time speech-to-text WebSocket client.
 
-The engine streams 16 kHz mono signed-16-bit PCM microphone audio to Alibaba
-Cloud's realtime ASR endpoint while the operator has Record engaged.  The
-credential travels as a bearer token in the WebSocket upgrade request, so the
-desktop app never needs the provider key: it sends a short-lived HMAC session
-token to our Vercel relay, which swaps in ``QWEN_API_KEY``.
+The engine streams 16 kHz mono signed-16-bit PCM microphone audio to Soniox
+(``stt-rt-v6``) while the operator has Record engaged.  The credential travels
+as a bearer token in the WebSocket upgrade request, so the desktop app never
+needs the provider key: it sends a short-lived HMAC session token to our Vercel
+relay (``/api/soniox-proxy``), which swaps in ``SONIOX_API_KEY`` in the
+``Authorization`` header.
 
-Audio is sent as Base64-encoded ``input_audio_buffer.append`` events.  The
-server performs voice activity detection and reports partial text with
-``conversation.item.input_audio_transcription.text`` (confirmed ``text`` plus a
-draft ``stash``) and the settled turn with
-``conversation.item.input_audio_transcription.completed``.  This module forwards
-partials and settled turns to the engine, which owns the deterministic scripture
-parser and the local Bible.
+Protocol (https://soniox.com/docs/api-reference/stt/websocket-api):
 
-The relay function is capped at 300 seconds, so a session is rotated at a turn
-boundary well before that and any unexpected close reconnects with backoff.  A
-long service therefore keeps transcribing without operator intervention.
+* The first client frame is a JSON text message configuring the session
+  (``stt-rt-v6``, PCM16 little-endian at 16 kHz mono, English hint, endpoint
+  detection on).
+* Audio is sent as binary WebSocket frames of raw PCM bytes.
+* The server replies with JSON text messages.  Each carries the *new* final
+  tokens (``is_final: true``) plus the complete current set of provisional
+  tokens (``is_final: false``), which replaces the previous provisional set.
+  With endpoint detection on, the end of a finalized segment is marked by a
+  final ``<end>`` token.
+* An empty text frame ends the stream; the server finalizes everything, sends
+  a response with ``finished: true`` and closes.
+
+This module turns token responses into cumulative partial text and settled
+turns for the engine, which owns the deterministic scripture parser and the
+local Bible.
+
+The relay function is capped at 300 seconds, so a session is rotated at an
+endpoint boundary well before that and any unexpected close reconnects with
+backoff.  A long service therefore keeps transcribing without operator
+intervention.
 
 Only the speech-to-text hop leaves the machine.
 """
@@ -24,18 +36,14 @@ Only the speech-to-text hop leaves the machine.
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
-import itertools
 import json
 import logging
 import os
-import re
 import ssl
 import threading
 import time
-import uuid
-from typing import Callable, Dict, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import sounddevice as sd
 from websockets.asyncio.client import connect
@@ -45,27 +53,29 @@ from websockets.exceptions import (
     InvalidStatus,
 )
 
-from scripture_parser import CANONICAL_BOOKS
+LOGGER = logging.getLogger("zoe.soniox")
 
-LOGGER = logging.getLogger("zoe.qwen")
-
-MODEL = "qwen3-asr-flash-realtime"
-_WORKSPACE_ID = os.environ.get("QWEN_WORKSPACE_ID", "").strip()
-_DEFAULT_WS_URL = (
-    f"wss://{_WORKSPACE_ID}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"
-    if _WORKSPACE_ID
-    else "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+MODEL = "stt-rt-v6"
+DEFAULT_WS_URL = (
+    os.environ.get(
+        "ZOE_ASR_WS_URL", "wss://stt-rt.soniox.com/transcribe-websocket"
+    ).strip()
+    or "wss://stt-rt.soniox.com/transcribe-websocket"
 )
-DEFAULT_WS_URL = os.environ.get("ZOE_ASR_WS_URL", _DEFAULT_WS_URL).strip()
-LANGUAGE = os.environ.get("ZOE_ASR_LANGUAGE", "en").strip() or "en"
+_LANGUAGE_HINTS = [
+    part.strip()
+    for part in os.environ.get("ZOE_ASR_LANGUAGE", "en").split(",")
+    if part.strip()
+]
+LANGUAGE_HINTS = _LANGUAGE_HINTS or ["en"]
 
 SAMPLE_RATE = 16000
 CHANNELS = 1
 SAMPLE_WIDTH = 2  # 16-bit PCM
 BLOCK_SAMPLES = 1600  # 100 ms frames
 
-# The Vercel relay function is capped at 300 seconds. Rotate at a completed
-# turn shortly before that so a long service never loses a sentence mid-flight.
+# The Vercel relay function is capped at 300 seconds. Rotate at an endpoint
+# shortly before that so a long service never loses a sentence mid-flight.
 MAX_SESSION_SECONDS = float(os.environ.get("ZOE_ASR_SESSION_SECONDS", "280"))
 
 CONNECT_TIMEOUT_SECONDS = 15
@@ -74,13 +84,20 @@ RECONNECT_BASE_DELAY_SECONDS = 0.5
 RECONNECT_MAX_DELAY_SECONDS = 8.0
 MAX_RECONNECT_ATTEMPTS = 4
 
+# Soniox drops a stream that receives no message for 20 s. With the microphone
+# streaming that never happens, but ping while idle between frames just in case.
+PING_INTERVAL_SECONDS = 5.0
+
 # Keep at most ~3 seconds of audio buffered; a slow or reconnecting link must not
 # accumulate a backlog the provider would reject as below-real-time ingress.
 MAX_BUFFERED_CHUNKS = 30
 
+_TOKEN_END = "<end>"
+_TOKEN_FIN = "<fin>"
+
 
 def _tls_context() -> ssl.SSLContext:
-    """Build the TLS context used for the Qwen WebSocket.
+    """Build the TLS context used for the Soniox WebSocket.
 
     A PyInstaller bundle owns its own OpenSSL build, so the compiled-in
     ``OPENSSLDIR`` may point at a path that only existed on the build machine.
@@ -102,41 +119,13 @@ def _tls_context() -> ssl.SSLContext:
     # verification: a failed handshake must be reported, not bypassed.
     return ssl.create_default_context()
 
-# Bible book names bias the recognizer toward scripture vocabulary.  Numbered
-# books also contribute their bare name (``1 Corinthians`` -> ``Corinthians``)
-# because preachers often drop the ordinal and the benefit is per word.
-def _base_book_name(name: str) -> str:
-    return re.sub(r"^\d+\s+", "", name)
+
+class SonioxStreamError(RuntimeError):
+    """A user-facing Soniox streaming failure (bad key, rejected session)."""
 
 
-KEYWORDS = list(
-    dict.fromkeys(
-        list(CANONICAL_BOOKS) + [_base_book_name(book) for book in CANONICAL_BOOKS]
-    )
-)
-
-# Qwen accepts free-text context for contextual biasing.  Keep it short: the
-# book names are the vocabulary that matters for scripture detection.
-CORPUS_TEXT = (
-    "Bible scripture references. Book names: " + ", ".join(KEYWORDS) + "."
-)
-
-_AUTH_HINTS = (
-    "api key",
-    "api-key",
-    "api_key",
-    "apikey",
-    "unauthor",
-    "authentication",
-    "invalid token",
-    "access token",
-    "permission",
-    "credential",
-)
-
-
-class QwenStreamError(RuntimeError):
-    """A user-facing Qwen streaming failure (bad key, rejected session)."""
+class _TransientError(RuntimeError):
+    """A provider failure that should reconnect rather than stop recording."""
 
 
 def _close_info(exc: ConnectionClosed) -> Tuple[Optional[int], str]:
@@ -147,46 +136,60 @@ def _close_info(exc: ConnectionClosed) -> Tuple[Optional[int], str]:
 
 
 def _classify_close(code: Optional[int], reason: str) -> Tuple[str, str]:
-    """Map a close code to ``("stopped"|"ended"|"rotate"|"retry", detail)``."""
+    """Map a close code to ``("ended"|"rotate"|"retry", detail)``."""
     detail = (reason or "").strip()
     lowered = detail.lower()
 
     if code == 1000:
         return "ended", detail
+    if code == 1001:
+        return "retry", detail or "Soniox closed the idle connection"
     if code == 1013:
-        return "retry", "Qwen is rate limiting live transcription"
+        return "retry", "Soniox is rate limiting live transcription"
     if code == 1008:
         suffix = f": {detail}" if detail else ""
-        raise QwenStreamError(
-            "Qwen rejected the live session%s. The transcription service could "
+        raise SonioxStreamError(
+            "Soniox rejected the live session%s. The transcription service could "
             "not authenticate; try again shortly." % suffix
         )
     return "retry", detail or f"connection closed ({code})"
 
 
-def _friendly_error_message(message: str) -> str:
-    lowered = message.lower()
-    if (
-        "unpurchased" in lowered
-        or "accessdenied" in lowered
-        or "access to model denied" in lowered
-    ):
+def _friendly_error_message(
+    code: Optional[int], error_type: str, message: str
+) -> str:
+    lowered = f"{error_type or ''} {message or ''}".strip().lower()
+
+    if code == 401 or "unauthenticated" in lowered or "api key" in lowered:
+        return "Soniox rejected the transcription credential. Try again shortly."
+    if code == 402 or "balance" in lowered or "budget" in lowered:
         return (
-            "Live transcription is not enabled for this Qwen account. Activate "
-            "qwen3-asr-flash-realtime in Alibaba Cloud Model Studio, then try "
-            "again."
+            "Live transcription is unavailable: the Soniox account has reached "
+            "its usage limit."
         )
-    if any(hint in lowered for hint in _AUTH_HINTS):
-        return "Qwen rejected the transcription credential. Try again shortly."
-    if "rate limit" in lowered or "quota" in lowered or "too many" in lowered:
-        return "Qwen is rate limiting live transcription. Wait a moment and try again."
-    if "session" in lowered and "limit" in lowered:
-        return "Qwen ended the live session at its limit."
-    return f"Qwen reported an error: {message}"
+    if code == 403 or "permission" in lowered:
+        return (
+            "Soniox does not allow live transcription for this key. Check the "
+            "key's permissions in the Soniox console."
+        )
+    if code == 429 or "limit_exceeded" in lowered or "concurrent" in lowered:
+        return "Soniox is rate limiting live transcription. Wait a moment and try again."
+    if code == 413 or "max_duration" in lowered:
+        return "Soniox ended the live session at its limit."
+    if (
+        code == 400
+        or "model" in lowered
+        or "start request" in lowered
+        or "invalid" in lowered
+        or "malformed" in lowered
+    ):
+        detail = message or error_type or "invalid request"
+        return f"Soniox rejected the live session: {detail}"
+    return f"Soniox reported an error: {message or error_type or 'unknown error'}"
 
 
-class QwenListener:
-    """Stream the microphone to Qwen and report partial/settled transcripts."""
+class SonioxListener:
+    """Stream the microphone to Soniox and report partial/settled transcripts."""
 
     def __init__(
         self,
@@ -210,17 +213,12 @@ class QwenListener:
         # for the provider key.  Direct key mode is for local development only.
         self._session_token = (
             os.environ.get("ASR_SESSION_TOKEN")
-            or os.environ.get("QWEN_SESSION_TOKEN")
+            or os.environ.get("SONIOX_SESSION_TOKEN")
             or ""
         ).strip()
         self._api_key = (
-            os.environ.get("QWEN_API_KEY")
-            or os.environ.get("DASHSCOPE_API_KEY")
-            or ""
+            os.environ.get("SONIOX_API_KEY") or ""
         ).strip()
-        self._event_counter = itertools.count(1)
-        self._ready_event: Optional[asyncio.Event] = None
-        self._session_error: Optional[str] = None
         self._lock = threading.Lock()
         self._stream: Optional[sd.RawInputStream] = None
         self._closing_stream: Optional[sd.RawInputStream] = None
@@ -233,6 +231,12 @@ class QwenListener:
         self._shutdown = False
         self._connected_once = False
         self._session_started = 0.0
+        self._last_ping = 0.0
+        self._ping_id = 0
+        # Current segment state: final tokens accumulate until an <end> / finish,
+        # provisional tokens are replaced on every response.
+        self._segment_final = ""
+        self._last_partial = ""
 
     # -- API key -----------------------------------------------------------
 
@@ -240,7 +244,7 @@ class QwenListener:
         key = (api_key or "").strip()
         with self._lock:
             self._api_key = key
-            LOGGER.info("Qwen API key %s", "configured" if key else "cleared")
+            LOGGER.info("Soniox API key %s", "configured" if key else "cleared")
 
     @property
     def api_key(self) -> str:
@@ -261,7 +265,7 @@ class QwenListener:
 
     def _audio_callback(self, indata, frames, time_info, status) -> None:  # noqa: ANN001
         if status:
-            LOGGER.warning("Qwen audio input status: %s", status)
+            LOGGER.warning("Soniox audio input status: %s", status)
         if self._shutdown:
             return
         loop = self._loop
@@ -311,12 +315,12 @@ class QwenListener:
         with self._lock:
             previous = self._thread
         if previous is not None and previous.is_alive():
-            # A stopped stream may still be flushing its last turn to Qwen.
+            # A stopped stream may still be flushing its last turn to Soniox.
             previous.join(timeout=5.0)
             if previous.is_alive():
                 self.on_state(False)
                 self.on_error(
-                    "Qwen is still finishing the previous session. "
+                    "Soniox is still finishing the previous session. "
                     "Try Record again in a moment."
                 )
                 return
@@ -352,11 +356,11 @@ class QwenListener:
             self._active = True
             self._connected_once = False
             self._thread = threading.Thread(
-                target=self._thread_main, name="zoe-qwen-stream", daemon=True
+                target=self._thread_main, name="zoe-soniox-stream", daemon=True
             )
             self._thread.start()
 
-        LOGGER.info("Qwen live stream started")
+        LOGGER.info("Soniox live stream started")
         self.on_state(True)
 
     def stop(self) -> None:
@@ -382,7 +386,7 @@ class QwenListener:
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(stop_event.set)
 
-        LOGGER.info("Qwen live stream stopping")
+        LOGGER.info("Soniox live stream stopping")
         self.on_state(False)
 
     def shutdown(self) -> None:
@@ -401,7 +405,7 @@ class QwenListener:
         try:
             asyncio.run(self._run_session())
         except Exception:
-            LOGGER.exception("Qwen streaming crashed")
+            LOGGER.exception("Soniox streaming crashed")
             self._safe_error("Live transcription stopped unexpectedly.")
         finally:
             with self._lock:
@@ -416,7 +420,7 @@ class QwenListener:
             self._safe_partial("")
 
     def _fatal(self, message: str) -> None:
-        """Report a terminal Qwen failure and release the microphone."""
+        """Report a terminal Soniox failure and release the microphone."""
 
         self._safe_error(message)
         self.stop()
@@ -438,50 +442,56 @@ class QwenListener:
             detail = ""
             try:
                 outcome, detail = await self._run_connection()
-            except QwenStreamError as exc:
-                LOGGER.warning("Qwen session failed: %s", exc)
+            except SonioxStreamError as exc:
+                LOGGER.warning("Soniox session failed: %s", exc)
                 self._fatal(str(exc))
                 return
+            except _TransientError as exc:
+                LOGGER.warning("Soniox session transient failure: %s", exc)
+                outcome, detail = "retry", str(exc)
             except asyncio.CancelledError:
                 raise
             except ConnectionClosed as exc:
                 try:
                     outcome, detail = _classify_close(*_close_info(exc))
-                except QwenStreamError as classified:
-                    LOGGER.warning("Qwen session rejected: %s", classified)
+                except SonioxStreamError as classified:
+                    LOGGER.warning("Soniox session rejected: %s", classified)
                     self._fatal(str(classified))
                     return
             except InvalidStatus as exc:
                 status = exc.response.status_code
-                LOGGER.warning("Qwen WebSocket upgrade failed: HTTP %s", status)
+                LOGGER.warning("Soniox WebSocket upgrade failed: HTTP %s", status)
                 if status in (401, 403):
                     self._fatal(
-                        "Qwen rejected the transcription credential. Try again "
+                        "Soniox rejected the transcription credential. Try again "
                         "shortly."
                     )
                     return
-                outcome, detail = "retry", f"HTTP {status}"
+                if status == 429:
+                    outcome, detail = "retry", "HTTP 429"
+                else:
+                    outcome, detail = "retry", f"HTTP {status}"
             except InvalidHandshake as exc:
-                LOGGER.warning("Qwen handshake failed: %s", exc)
+                LOGGER.warning("Soniox handshake failed: %s", exc)
                 self._fatal(
-                    "Could not open the Qwen live session. Check your internet "
+                    "Could not open the Soniox live session. Check your internet "
                     "connection and try again."
                 )
                 return
             except ssl.SSLCertVerificationError as exc:
-                LOGGER.warning("Qwen TLS certificate verification failed: %s", exc)
+                LOGGER.warning("Soniox TLS certificate verification failed: %s", exc)
                 self._fatal(
-                    "Could not verify the Qwen TLS certificate. Check the "
+                    "Could not verify the Soniox TLS certificate. Check the "
                     "Mac's date and time, or any network proxy, and try again."
                 )
                 return
             except ssl.SSLError as exc:
-                LOGGER.warning("Qwen TLS handshake failed: %s", exc)
+                LOGGER.warning("Soniox TLS handshake failed: %s", exc)
                 outcome, detail = "retry", f"TLS: {exc}"
             except (OSError, asyncio.TimeoutError) as exc:
                 outcome, detail = "retry", str(exc) or exc.__class__.__name__
             except Exception as exc:  # pragma: no cover - defensive
-                LOGGER.exception("Qwen connection crashed")
+                LOGGER.exception("Soniox connection crashed")
                 outcome, detail = "retry", str(exc) or exc.__class__.__name__
 
             if outcome == "stopped" or not self._active:
@@ -495,7 +505,7 @@ class QwenListener:
                 attempt += 1
                 if attempt > MAX_RECONNECT_ATTEMPTS:
                     LOGGER.warning(
-                        "Giving up after %d Qwen reconnect attempts: %s",
+                        "Giving up after %d Soniox reconnect attempts: %s",
                         attempt - 1,
                         detail,
                     )
@@ -512,7 +522,7 @@ class QwenListener:
                 status = "Transcription connection lost. Reconnecting…"
 
             LOGGER.info(
-                "Qwen reconnect (%s): %s in %.1fs", outcome, detail or "closed", delay
+                "Soniox reconnect (%s): %s in %.1fs", outcome, detail or "closed", delay
             )
             self._safe_partial("")
             self._safe_status(status)
@@ -541,50 +551,33 @@ class QwenListener:
 
     # -- one WebSocket session --------------------------------------------
 
-    def _event_id(self) -> str:
-        return f"event_{next(self._event_counter)}_{int(time.time() * 1000)}"
-
     def _url(self) -> str:
-        url = DEFAULT_WS_URL
-        if "model=" not in url:
-            separator = "&" if "?" in url else "?"
-            url = f"{url}{separator}model={MODEL}"
-        return url
+        return DEFAULT_WS_URL
 
     def _headers(self) -> Dict[str, str]:
         # Through the relay this is the short-lived HMAC session token; the
-        # relay replaces it with the provider key before contacting DashScope.
+        # relay replaces it with the provider key before contacting Soniox.
         return {
             "Authorization": f"Bearer {self._credential}",
-            "OpenAI-Beta": "realtime=v1",
         }
 
-    def _session_update(self) -> dict:
+    def _session_config(self) -> dict:
         return {
-            "event_id": self._event_id(),
-            "type": "session.update",
-            "session": {
-                "input_audio_format": "pcm",
-                "sample_rate": SAMPLE_RATE,
-                "input_audio_transcription": {
-                    "language": LANGUAGE,
-                    "corpus": {"text": CORPUS_TEXT},
-                },
-                "turn_detection": {
-                    "type": "server_vad",
-                    "threshold": 0.2,
-                    "silence_duration_ms": 800,
-                },
-            },
+            "model": MODEL,
+            "audio_format": "pcm_s16le",
+            "sample_rate": SAMPLE_RATE,
+            "num_channels": CHANNELS,
+            "language_hints": list(LANGUAGE_HINTS),
+            "enable_endpoint_detection": True,
         }
 
     async def _run_connection(self) -> Tuple[str, str]:
         if self._rotate_event is not None:
             self._rotate_event.clear()
-        self._ready_event = asyncio.Event()
-        self._session_error = None
+        self._segment_final = ""
+        self._last_partial = ""
         url = self._url()
-        LOGGER.info("Connecting to Qwen realtime")
+        LOGGER.info("Connecting to Soniox realtime")
 
         async with connect(
             url,
@@ -597,33 +590,13 @@ class QwenListener:
             ping_timeout=20,
         ) as websocket:
             receiver = asyncio.create_task(self._receive(websocket))
-            await websocket.send(json.dumps(self._session_update()))
-            try:
-                await asyncio.wait_for(
-                    self._ready_event.wait(), timeout=CONNECT_TIMEOUT_SECONDS
-                )
-            except asyncio.TimeoutError as exc:
-                receiver.cancel()
-                with contextlib.suppress(Exception):
-                    await receiver
-                raise QwenStreamError(
-                    "Qwen did not acknowledge the live session. Check your "
-                    "internet connection and try again."
-                ) from exc
-
-            if self._session_error:
-                receiver.cancel()
-                with contextlib.suppress(Exception):
-                    await receiver
-                raise QwenStreamError(self._session_error)
-            if receiver.done():
-                return self._receiver_outcome(receiver)
-
+            # The start request must be the first message and a text frame.
+            await websocket.send(json.dumps(self._session_config()))
             self._connected_once = True
             self._session_started = time.monotonic()
-            LOGGER.info("Qwen realtime session ready")
+            self._last_ping = self._session_started
+            LOGGER.info("Soniox realtime session ready")
             self._safe_status("")
-
             try:
                 return await self._send(websocket, receiver)
             finally:
@@ -631,6 +604,17 @@ class QwenListener:
                     receiver.cancel()
                 with contextlib.suppress(Exception):
                     await receiver
+
+    async def _maybe_ping(self, websocket) -> None:
+        now = time.monotonic()
+        if now - self._last_ping < PING_INTERVAL_SECONDS:
+            return
+        self._last_ping = now
+        self._ping_id += 1
+        with contextlib.suppress(ConnectionClosed):
+            await websocket.send(
+                json.dumps({"type": "ping", "id": self._ping_id})
+            )
 
     async def _send(
         self, websocket, receiver: "asyncio.Task[Tuple[str, str]]"
@@ -657,16 +641,13 @@ class QwenListener:
                     timeout=0.25,
                 )
             except asyncio.TimeoutError:
+                await self._maybe_ping(websocket)
                 continue
             if not isinstance(chunk, (bytes, bytearray)):
                 continue
-            event = {
-                "event_id": self._event_id(),
-                "type": "input_audio_buffer.append",
-                "audio": base64.b64encode(bytes(chunk)).decode("ascii"),
-            }
             try:
-                await websocket.send(json.dumps(event))
+                # Raw PCM16 goes out as a binary WebSocket frame.
+                await websocket.send(bytes(chunk))
             except ConnectionClosed:
                 # The server closed while we were sending. Let the receiver
                 # deliver the final events and the close reason.
@@ -677,13 +658,12 @@ class QwenListener:
                             timeout=STREAM_FLUSH_TIMEOUT_SECONDS,
                         )
                 return self._receiver_outcome(receiver)
+            if receiver.done():
+                return self._receiver_outcome(receiver)
 
+        # An empty text frame ends the stream so Soniox finalizes the tail.
         with contextlib.suppress(ConnectionClosed):
-            await websocket.send(
-                json.dumps(
-                    {"event_id": self._event_id(), "type": "session.finish"}
-                )
-            )
+            await websocket.send("")
 
         if receiver.done():
             return self._receiver_outcome(receiver)
@@ -696,7 +676,7 @@ class QwenListener:
             receiver.cancel()
             with contextlib.suppress(Exception):
                 await receiver
-            return "ended", "timed out waiting for Qwen"
+            return "ended", "timed out waiting for Soniox"
 
         outcome = self._receiver_outcome(receiver)
         if rotating and outcome[0] == "ended":
@@ -705,12 +685,14 @@ class QwenListener:
             return "rotate", "session rotated"
         return outcome
 
-    def _receiver_outcome(self, receiver: "asyncio.Task[Tuple[str, str]]") -> Tuple[str, str]:
+    def _receiver_outcome(
+        self, receiver: "asyncio.Task[Tuple[str, str]]"
+    ) -> Tuple[str, str]:
         if receiver.cancelled():
             return "retry", "session cancelled"
         exception = receiver.exception()
         if exception is not None:
-            if isinstance(exception, QwenStreamError):
+            if isinstance(exception, (SonioxStreamError, _TransientError)):
                 raise exception
             if isinstance(exception, ConnectionClosed):
                 return _classify_close(*_close_info(exception))
@@ -728,81 +710,93 @@ class QwenListener:
                     continue
                 if not isinstance(event, dict):
                     continue
-                if event.get("type") == "session.finished":
+                if event.get("type") == "pong":
+                    continue
+                if (
+                    event.get("error_code") is not None
+                    or event.get("error_type")
+                    or event.get("error_message")
+                ):
+                    self._raise_server_error(event)
+                tokens = event.get("tokens")
+                if isinstance(tokens, list):
+                    self._consume_tokens(tokens)
+                if event.get("finished"):
+                    self._flush_segment()
                     return "ended", ""
-                self._handle_event(event)
         except ConnectionClosed as exc:
             return _classify_close(*_close_info(exc))
         return "ended", ""
 
     # -- server events -----------------------------------------------------
 
-    def _handle_event(self, event: dict) -> None:
-        kind = event.get("type")
+    def _consume_tokens(self, tokens: List[object]) -> bool:
+        non_final_parts: List[str] = []
+        ended_any = False
+        for token in tokens:
+            if not isinstance(token, dict):
+                continue
+            text = token.get("text")
+            if not isinstance(text, str) or not text:
+                continue
+            if text == _TOKEN_FIN:
+                continue
+            if text == _TOKEN_END:
+                # End of a finalized segment: flush everything accumulated so
+                # far as one settled turn, then start the next segment.
+                self._flush_segment()
+                ended_any = True
+                continue
+            if token.get("is_final"):
+                self._segment_final += text
+            else:
+                non_final_parts.append(text)
 
-        if kind == "session.created":
-            return
-
-        if kind == "session.updated":
-            if self._ready_event is not None:
-                self._ready_event.set()
-            return
-
-        if kind == "conversation.item.input_audio_transcription.text":
-            # ``text`` is the confirmed prefix, ``stash`` the draft suffix.
-            text = f"{event.get('text') or ''}{event.get('stash') or ''}"
-            if text.strip():
-                self._safe_partial(text)
-            return
-
-        if kind == "conversation.item.input_audio_transcription.completed":
-            text = str(event.get("transcript") or "")
-            self._safe_partial("")
-            if text.strip():
-                self._safe_final(text)
+        # Final tokens are sent once and accumulate for the segment; provisional
+        # tokens are the complete current tail and replace the previous set.
+        partial = (self._segment_final + "".join(non_final_parts)).strip()
+        self._emit_partial(partial)
+        if ended_any:
             self._maybe_rotate()
+        return ended_any
+
+    def _emit_partial(self, text: str) -> None:
+        if text == self._last_partial:
             return
+        self._last_partial = text
+        self._safe_partial(text)
 
-        if kind == "input_audio_buffer.speech_started":
-            # A new turn starts; drop the previous turn's interim text.
-            self._safe_partial("")
-            return
+    def _flush_segment(self) -> None:
+        text = self._segment_final.strip()
+        self._segment_final = ""
+        self._emit_partial("")
+        if text:
+            self._safe_final(text)
 
-        if kind == "conversation.item.input_audio_transcription.failed":
-            error = event.get("error") or {}
-            message = str(
-                error.get("message") or "Qwen could not transcribe this turn."
-            )
-            raise QwenStreamError(_friendly_error_message(message))
-
-        # DashScope sometimes reports failures as a flat
-        # {"code": "...", "message": "..."} object with no ``type``.
-        if kind is None and ("code" in event or "message" in event):
-            code = str(event.get("code") or "")
-            detail = str(event.get("message") or "")
-            message = f"{code}: {detail}".strip(": ") or "Qwen reported an error."
-            friendly = _friendly_error_message(message)
-            if self._ready_event is not None and not self._ready_event.is_set():
-                self._session_error = friendly
-                self._ready_event.set()
-                return
-            raise QwenStreamError(friendly)
-
-        if kind == "error":
-            error = event.get("error") or {}
-            message = str(
-                error.get("message")
-                or event.get("message")
-                or "Qwen reported an error."
-            )
-            friendly = _friendly_error_message(message)
-            if self._ready_event is not None and not self._ready_event.is_set():
-                # The session never became usable; surface it from the connect
-                # path rather than as an unexpected receiver failure.
-                self._session_error = friendly
-                self._ready_event.set()
-                return
-            raise QwenStreamError(friendly)
+    def _raise_server_error(self, event: dict) -> None:
+        raw_code = event.get("error_code")
+        try:
+            code = int(raw_code) if raw_code is not None else None
+        except (TypeError, ValueError):
+            code = None
+        error_type = str(event.get("error_type") or "")
+        message = str(event.get("error_message") or error_type or "")
+        friendly = _friendly_error_message(code, error_type, message)
+        transient = (
+            code in (408, 429, 500, 503)
+            or error_type
+            in {
+                "request_timeout",
+                "limit_exceeded",
+                "max_concurrent_connections_reached",
+                "service_unavailable",
+                "internal_error",
+            }
+            or "rate limit" in message.lower()
+        )
+        if transient:
+            raise _TransientError(friendly)
+        raise SonioxStreamError(friendly)
 
     def _maybe_rotate(self) -> None:
         if time.monotonic() - self._session_started >= MAX_SESSION_SECONDS:

@@ -14,7 +14,7 @@ export type Verse = {
 };
 
 export type DetectionSource =
-  | "qwen"
+  | "soniox"
   | "sensevoice"
   | "paraphrase"
   | "streaming";

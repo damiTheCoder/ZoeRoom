@@ -1,6 +1,6 @@
 """Zoe Engine entry point.
 
-Streams 16 kHz mono PCM microphone audio to Qwen3-ASR-Flash-Realtime over a
+Streams 16 kHz mono PCM microphone audio to Soniox (stt-rt-v6) over a
 realtime WebSocket.  Cumulative partials reach the studio as they arrive and
 each settled speech turn runs through the deterministic scripture parser.
 Verse text still comes from the local SQLite Bible database.
@@ -37,7 +37,7 @@ from scripture_parser import (
     format_reference,
 )
 import paraphrase_matcher
-from qwen_asr import QwenListener
+from soniox_asr import SonioxListener
 import phonetic_parser
 from auto_trigger import AutoTrigger
 from ws_bridge import bridge
@@ -338,7 +338,7 @@ def _emit_detection(
     passed: bool,
     kind: str,
     now: float,
-    source: str = "qwen",
+    source: str = "soniox",
     matched_text: Optional[str] = None,
     transcript: str = "",
 ) -> bool:
@@ -601,7 +601,7 @@ def _clear_partial_reference(state: EngineState) -> None:
 
 
 def process_update(update, state: EngineState) -> None:
-    """Handle one settled speech turn from Qwen.
+    """Handle one settled speech turn from Soniox.
 
     The turn text is split into synthetic high-confidence words so the
     deterministic parser and queue gate keep working unchanged.
@@ -823,7 +823,7 @@ def run_headless(
 
     Supported commands (one per line)::
 
-        START_RECORDING   open the Qwen realtime stream and microphone
+        START_RECORDING   open the Soniox realtime stream and microphone
         STOP_RECORDING    end the ASR stream and release the microphone
         SET_ASR_KEY       override the ASR credential (development)
         PING              reply with ``ZOE_EVENT: PONG``
@@ -852,18 +852,18 @@ def run_headless(
     scanner = state.paraphrase_scanner
 
     def on_partial(text: str) -> None:
-        # Qwen partials are cumulative: the UI replaces the gray interim text.
+        # ASR partials are cumulative: the UI replaces the gray interim text.
         # An empty string clears it at a turn boundary.
         clean = phonetic_parser.normalize_text((text or "").strip())
         bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": clean})
         if clean:
             # The scanner expects the complete current turn, which is exactly
-            # what a cumulative Qwen partial carries.
+            # what a cumulative ASR partial carries.
             scanner.feed_partial(clean)
             # Detect a reference from the partial itself; do not wait for
             # speechComplete. The settled turn suppresses the duplicate.
             _maybe_emit_partial_reference(
-                state, clean, time.monotonic(), source="qwen"
+                state, clean, time.monotonic(), source="soniox"
             )
 
     def on_final(text: str) -> None:
@@ -905,7 +905,7 @@ def run_headless(
             LOGGER.info("ASR status: %s", message)
         bridge.broadcast({"type": "ASR_STATUS", "message": message or ""})
 
-    listener = QwenListener(
+    listener = SonioxListener(
         on_partial=on_partial,
         on_final=on_final,
         on_state=on_state,
@@ -1056,7 +1056,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     print(
         "Local ASR has been removed. Run with --headless; Zoe Studio streams "
-        "audio to Qwen3-ASR-Flash-Realtime.",
+        "audio to Soniox realtime speech-to-text.",
         flush=True,
     )
     return 1

@@ -1,38 +1,37 @@
 # Zoe Engine
 
-> **Phase 54 — Qwen3-ASR-Flash-Realtime.** Record opens one Qwen realtime
-> session and streams 16 kHz PCM continuously in 100 ms blocks until Stop. The
-> provider performs endpointing with server VAD. Partial text (confirmed prefix
-> plus draft suffix) is displayed immediately and parsed for scripture
-> references as it arrives, so a detection can fire before the turn settles. The
-> local parser, phonetic normalizer and SQLite Bible still resolve every
-> reference.
+> **Soniox real-time transcription (`stt-rt-v6`).** Record opens one Soniox
+> realtime session and streams 16 kHz PCM continuously in 100 ms binary frames
+> until Stop. Endpoint detection segments the speech; provisional tokens show
+> the live transcript immediately and are parsed for scripture references as
+> they arrive, so a detection can fire before the turn settles. The local
+> parser, phonetic normalizer and SQLite Bible still resolve every reference.
 >
 > **Credentials stay server-side.** The packaged app never receives the
 > provider key. It sends a short-lived HMAC session token to the Vercel relay
-> (`/api/qwen-proxy`), which verifies the token, rate limits the session and
-> opens DashScope with `QWEN_API_KEY`. A relay function lives at most five
-> minutes, so the engine rotates at a turn boundary around 4:40 and reconnects
-> automatically after any close.
+> (`/api/soniox-proxy`), which verifies the token, rate limits the session and
+> opens Soniox with `SONIOX_API_KEY` in the `Authorization` header. A relay
+> function lives at most five minutes, so the engine rotates at an endpoint
+> around 4:40 and reconnects automatically after any close.
 >
-> **Production TLS and supervision.** The Qwen WebSocket builds its TLS context
-> from the bundled **certifi** CA store instead of the frozen interpreter's
-> default trust paths. The desktop app restarts this sidecar if it ever exits
-> and writes its output to `<app_config_dir>/logs/zoe-engine.log`. Microphone
-> streams are closed on the streaming worker to avoid a PortAudio callback race
-> during Stop.
+> **Production TLS and supervision.** The Soniox WebSocket builds its TLS
+> context from the bundled **certifi** CA store instead of the frozen
+> interpreter's default trust paths. The desktop app restarts this sidecar if
+> it ever exits and writes its output to
+> `<app_config_dir>/logs/zoe-engine.log`. Microphone streams are closed on the
+> streaming worker to avoid a PortAudio callback race during Stop.
 
 Zoe Engine is the **local speech perception layer** for Zoe Studio. While the
-operator records, it streams microphone audio to **Qwen3-ASR-Flash-Realtime**
-over a realtime WebSocket, parses settled speech turns with **deterministic rules
-only**, and sends the results to Zoe Studio over the local WebSocket bridge.
+operator records, it streams microphone audio to **Soniox** over a realtime
+WebSocket, parses settled speech turns with **deterministic rules only**, and
+sends the results to Zoe Studio over the local WebSocket bridge.
 
 The Python engine is compiled with **PyInstaller** into a standalone
 `zoe-engine-bin` sidecar. End users do **not** need Python or a terminal, and
 the only cloud dependency is the speech-to-text hop.
 
 ```
-microphone ──16 kHz PCM16──▶ Qwen realtime WebSocket ──partials/turns──▶ engine
+microphone ──16 kHz PCM16──▶ Soniox realtime WebSocket ──partials/turns──▶ engine
                                                                            │
                                                                            ▼
                                                           deterministic scripture parser
@@ -50,7 +49,7 @@ microphone ──16 kHz PCM16──▶ Qwen realtime WebSocket ──partials/tu
 ## Current scope
 
 - English scripture references (the parser is English-first).
-- Qwen3-ASR-Flash-Realtime streaming through `qwen_asr.py`.
+- Soniox `stt-rt-v6` streaming through `soniox_asr.py`.
 - Cumulative partials drive the gray live transcript (`TRANSCRIPT_LIVE`); each
   settled turn drives parsing, queuing and telemetry.
 - Chapter-only references (`Psalm 23`) are shown as **Paraphrase Match** but are
@@ -63,60 +62,55 @@ microphone ──16 kHz PCM16──▶ Qwen realtime WebSocket ──partials/tu
 - The engine binary never needs Python at runtime; Python is only needed to
   build the binary.
 
-## Qwen3-ASR-Flash-Realtime
+## Soniox real-time transcription
 
-The engine opens the relay (or DashScope directly in development) on
+The engine opens the relay (or Soniox directly in development) on
 `START_RECORDING` and streams signed 16-bit little-endian mono PCM at 16 kHz as
-Base64 `input_audio_buffer.append` events.
+binary WebSocket frames in 100 ms blocks.
 
 The credential is a bearer token in the WebSocket upgrade request. Through the
 relay it is a short-lived HMAC token; the relay replaces it with
-`QWEN_API_KEY` and adds `OpenAI-Beta: realtime=v1`.
+`SONIOX_API_KEY` in the `Authorization` header. Soniox `stt-rt-v6` requires the
+key in the header, never in the JSON body.
 
-Immediately after connecting the engine sends:
+Immediately after connecting the engine sends this JSON text frame:
 
 ```json
 {
-  "type": "session.update",
-  "session": {
-    "input_audio_format": "pcm",
-    "sample_rate": 16000,
-    "input_audio_transcription": {
-      "language": "en",
-      "corpus": { "text": "Bible scripture references. Book names: Genesis, …" }
-    },
-    "turn_detection": {
-      "type": "server_vad",
-      "threshold": 0.2,
-      "silence_duration_ms": 800
-    }
-  }
+  "model": "stt-rt-v6",
+  "audio_format": "pcm_s16le",
+  "sample_rate": 16000,
+  "num_channels": 1,
+  "language_hints": ["en"],
+  "enable_endpoint_detection": true
 }
 ```
 
-The corpus biases recognition toward all 66 Bible book names (plus bare names
-such as `Corinthians` and `Thessalonians`).
+Soniox replies with JSON text messages carrying `tokens`. Each token has `text`
+and `is_final`. Final tokens are sent once and accumulate for the current
+segment; non-final tokens are the complete current provisional tail and replace
+the previous provisional set on every response. Their concatenation drives the
+gray interim line. A final `<end>` token marks the endpoint: accumulated final
+tokens are flushed as one settled turn and run through the deterministic parser
+/ phonetic normalizer, and matching references become `DETECTION` messages
+whose verse text comes from the local SQLite Bible. Final `<fin>` markers are
+ignored.
 
-`conversation.item.input_audio_transcription.text` carries the confirmed prefix
-(`text`) and the draft suffix (`stash`); their concatenation replaces the gray
-interim line. `conversation.item.input_audio_transcription.completed` settles a
-turn; that text runs through the deterministic parser / phonetic normalizer, and
-matching references become `DETECTION` messages whose verse text comes from the
-local SQLite Bible.
-
-`STOP_RECORDING` sends `{"type": "session.finish"}`, waits for the final
-`completed` event and `session.finished`, then disconnects. Sessions rotate at a
-completed turn after about 280 seconds (before the relay's five-minute function
-limit); unexpected closes retry with backoff.
+`STOP_RECORDING` sends an empty text frame, waits for Soniox to finalize the
+tail (`finished: true`) and close, then disconnects. Sessions rotate at an
+endpoint after about 280 seconds (before the relay's five-minute function
+limit); unexpected closes retry with backoff. JSON pings (`{"type":"ping","id":N}`)
+are sent when the stream has been idle for five seconds so Soniox does not close
+the connection early.
 
 Configuration:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `ASR_SESSION_TOKEN` | empty | Short-lived token for the Vercel relay (set by the app). |
-| `QWEN_API_KEY` / `DASHSCOPE_API_KEY` | empty | Direct provider key for local development only. |
-| `ZOE_ASR_WS_URL` | `wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime` | Endpoint override (the app points this at the relay). |
-| `ZOE_ASR_LANGUAGE` | `en` | Source language. |
+| `SONIOX_API_KEY` / `SONIOX_SESSION_TOKEN` | empty | Direct provider key for local development only. |
+| `ZOE_ASR_WS_URL` | `wss://stt-rt.soniox.com/transcribe-websocket` | Endpoint override (the app points this at the relay). |
+| `ZOE_ASR_LANGUAGE` | `en` | Comma-separated language hints. |
 | `ZOE_ASR_SESSION_SECONDS` | `280` | Proactive rotation threshold. |
 
 `SET_ASR_KEY` overrides the credential for local debugging; the packaged app
@@ -139,13 +133,13 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-The runtime uses `websockets` (Qwen realtime client and the local studio
+The runtime uses `websockets` (Soniox realtime client and the local studio
 control bridge), `sounddevice` (16 kHz PCM capture) and `requests` (local studio
 HTTP endpoints). `pyinstaller` builds the sidecar; `pytest` runs the tests.
 
 ## Models
 
-None. Speech-to-text runs in Qwen3-ASR-Flash-Realtime, so the engine does not
+None. Speech-to-text runs in Soniox, so the engine does not
 bundle SenseVoice/Zipformer ONNX models or VAD files. The bundled SQLite
 Bible is the only runtime data asset.
 
@@ -197,9 +191,10 @@ studio (or a manual WebSocket/stdio command) sends `START_RECORDING`.
 | `ZOE_PARAPHRASE_INTERVAL` | `2.0` | Minimum time between paraphrase detections |
 
 The ASR endpoint and rotation variables (`ZOE_ASR_*`, `ASR_SESSION_TOKEN`,
-`QWEN_API_KEY`) are listed in the realtime section above. `config.py` still
+`SONIOX_API_KEY`) are listed in the realtime section above. `config.py` still
 defines the historical SenseVoice/VAD constants as inert values so external
-scripts that import the module do not break; the Qwen engine never reads them.
+scripts that import the module do not break; the Soniox engine never reads
+them.
 
 ### Paraphrase detection
 
@@ -297,7 +292,7 @@ Engine → studio messages:
 | `DETECTION` | parsed reference, confidence, `kind`, `source`, `matched_text`, full verse `text` and `translation` |
 | `DETECTION_CORRECTION` | replaces an earlier tentative reference (streaming → settled) |
 | `ASR_STATUS` | `{"type":"ASR_STATUS","message":"Transcription connection lost. Reconnecting…"}` |
-| `ASR_ERROR` | `{"type":"ASR_ERROR","message":"Qwen rejected the transcription credential. Try again shortly."}` |
+| `ASR_ERROR` | `{"type":"ASR_ERROR","message":"Soniox rejected the transcription credential. Try again shortly."}` |
 | `RECORDING_STARTED` | the ASR stream and microphone are active |
 | `ASR_KEY_STATE` | `{"configured":true}` after `SET_ASR_KEY` |
 | `AI_STATE` | `{"listening":true}` while streaming |
@@ -331,7 +326,7 @@ cd zoe-engine
 
 The spec bundles sounddevice, websockets, requests and the local WebSocket
 server. The output is `zoe-engine/dist/zoe-engine-bin` (about 13 MB). No ASR
-model files are bundled; Qwen performs the speech-to-text hop in the cloud.
+model files are bundled; Soniox performs the speech-to-text hop in the cloud.
 
 Copy the binary to the Tauri sidecar name for the host triple:
 
@@ -356,12 +351,12 @@ python -m pytest -q \
   test_local_retrieval.py \
   test_paraphrase_matcher.py \
   test_partial_reference.py \
-  test_qwen_stream.py
+  test_soniox_stream.py
 ```
 
-`test_qwen_stream.py` covers the session.update payload and Bible corpus,
-partial/stash handling, settled turns, close-code classification, the
-`session.finish` handshake and automatic reconnection against a loopback
+`test_soniox_stream.py` covers the start-request payload, Authorization header,
+token accumulation and endpoint splitting, the empty-frame stream end
+handshake, error mapping and automatic reconnection against a loopback
 WebSocket server.
 
 ## File layout
@@ -370,7 +365,7 @@ WebSocket server.
 zoe-engine/
 ├── config.py                 # tunables and endpoints
 ├── main.py                   # engine state, parser pipeline, headless control
-├── qwen_asr.py               # Qwen realtime WebSocket client (mic -> PCM)
+├── soniox_asr.py             # Soniox realtime WebSocket client (mic -> PCM)
 ├── scripture_parser.py       # deterministic parser
 ├── phonetic_parser.py        # word-bounded ASR reference normalization
 ├── paraphrase_matcher.py     # in-memory FTS5 paraphrase + verse text
@@ -386,7 +381,7 @@ zoe-engine/
 ├── test_local_retrieval.py
 ├── test_paraphrase_matcher.py
 ├── test_partial_reference.py
-├── test_qwen_stream.py
+├── test_soniox_stream.py
 ├── NOTICE.md
 ├── PHASE2_REPORT.md          # historical
 ├── PHASE3_REPORT.md          # historical
@@ -398,19 +393,19 @@ zoe-engine/
 
 **No live transcript, but the engine is listening** — check macOS microphone
 permission for the packaged app (`System Settings → Privacy & Security →
-Microphone`). The Live Transcript footer should say "Qwen live transcription";
+Microphone`). The Live Transcript footer should say "Soniox live transcription";
 if it says "Engine offline", the local WebSocket bridge is down.
 
-**Qwen rejects the credential** — check `QWEN_API_KEY` in the Vercel Production
-environment. A `401`/`403` upgrade or a `1008` close stops the stream instead of
-retrying.
+**Soniox rejects the credential** — check `SONIOX_API_KEY` in the Vercel
+Production environment. A `401`/`403` upgrade or a `1008` close stops the
+stream instead of retrying.
 
 **The stream reconnects repeatedly** — the Vercel relay function is capped at
-five minutes, so the engine rotates at a turn boundary near 4:40 and reconnects
+five minutes, so the engine rotates at an endpoint near 4:40 and reconnects
 with backoff after unexpected closes. Check the engine log for the close reason;
 persistent `1013`/`429` means rate limiting.
 
-**No audio reaches Qwen** — confirm the microphone is not muted, the correct
+**No audio reaches Soniox** — confirm the microphone is not muted, the correct
 input device is selected (`--device N`), and the macOS input level is audible.
 
 **Zoe Studio is not reachable** — the Tauri app starts the sidecar and its
