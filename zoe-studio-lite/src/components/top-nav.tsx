@@ -48,6 +48,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { StudioIconButton } from "@/components/studio-panel";
+import { UpdateChecker } from "@/components/update-checker";
 
 export type StudioTab =
   | "Scriptures"
@@ -512,6 +513,8 @@ export function TopNav({
         >
           <RefreshCw className={cn(refreshing && "animate-spin")} />
         </StudioIconButton>
+
+        <UpdateChecker />
 
         <StudioIconButton
           label="Settings"

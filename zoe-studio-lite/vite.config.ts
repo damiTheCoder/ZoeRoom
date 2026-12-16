@@ -6,6 +6,10 @@ import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 
 const host = process.env.TAURI_DEV_HOST;
+const packageJson = JSON.parse(
+  fs.readFileSync(new URL("./package.json", import.meta.url), "utf8"),
+) as { version?: string };
+const appVersion = packageJson.version ?? "0.0.0";
 const splashSource = fileURLToPath(
   new URL("./src-tauri/splash.html", import.meta.url),
 );
@@ -49,6 +53,9 @@ function splashHtmlPlugin(): Plugin {
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   plugins: [react(), tailwindcss(), splashHtmlPlugin()],
   resolve: {
     alias: {
