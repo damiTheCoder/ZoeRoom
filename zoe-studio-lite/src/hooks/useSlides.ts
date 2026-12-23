@@ -30,6 +30,8 @@ const normalizeSlide = (value: unknown): Slide | null => {
     mediaPath: typeof slide.mediaPath === "string" ? slide.mediaPath : "",
     mediaType: mediaTypeOf(slide.mediaType),
     mediaName: typeof slide.mediaName === "string" ? slide.mediaName : "",
+    document: typeof slide.document === "string" ? slide.document : "",
+    updatedAt: typeof slide.updatedAt === "string" ? slide.updatedAt : "",
   };
 };
 
@@ -83,8 +85,9 @@ export function useSlides() {
   }, [refresh]);
 
   const createSlide = useCallback(async (draft: SlideDraft): Promise<Slide> => {
+    const updatedAt = draft.updatedAt || new Date().toISOString();
     if (!isTauri()) {
-      const slide: Slide = { id: Date.now(), ...draft };
+      const slide: Slide = { id: Date.now(), ...draft, updatedAt };
       setSlides((current) => {
         const next = [slide, ...current];
         writeLocalSlides(next);
@@ -100,6 +103,8 @@ export function useSlides() {
       mediaPath: draft.mediaPath,
       mediaType: draft.mediaType,
       mediaName: draft.mediaName,
+      document: draft.document ?? "",
+      updatedAt,
     }).catch((reason) => {
       setError(errorMessage(reason));
       throw reason;
@@ -111,10 +116,12 @@ export function useSlides() {
 
   const updateSlide = useCallback(
     async (id: number, draft: SlideDraft): Promise<void> => {
+      const updatedAt = draft.updatedAt || new Date().toISOString();
+      const nextDraft = { ...draft, updatedAt };
       if (!isTauri()) {
         setSlides((current) => {
           const next = current.map((slide) =>
-            slide.id === id ? { ...slide, ...draft } : slide,
+            slide.id === id ? { ...slide, ...nextDraft } : slide,
           );
           writeLocalSlides(next);
           return next;
@@ -124,19 +131,21 @@ export function useSlides() {
 
       await invoke("update_slide", {
         id,
-        title: draft.title,
-        content: draft.content,
-        backgroundColor: draft.backgroundColor,
-        mediaPath: draft.mediaPath,
-        mediaType: draft.mediaType,
-        mediaName: draft.mediaName,
+        title: nextDraft.title,
+        content: nextDraft.content,
+        backgroundColor: nextDraft.backgroundColor,
+        mediaPath: nextDraft.mediaPath,
+        mediaType: nextDraft.mediaType,
+        mediaName: nextDraft.mediaName,
+        document: nextDraft.document ?? "",
+        updatedAt,
       }).catch((reason) => {
         setError(errorMessage(reason));
         throw reason;
       });
       setSlides((current) =>
         current.map((slide) =>
-          slide.id === id ? { ...slide, ...draft } : slide,
+          slide.id === id ? { ...slide, ...nextDraft } : slide,
         ),
       );
       setError(null);

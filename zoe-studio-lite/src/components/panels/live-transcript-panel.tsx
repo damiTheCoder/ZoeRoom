@@ -105,28 +105,29 @@ export function LiveTranscriptPanel({
 
   const blocked = !connected;
   const reconnecting = Boolean(status) && !error;
+  const connecting = reconnecting && /connecting/i.test(status ?? "");
 
   const badge = recording && reconnecting
     ? {
-        label: "Reconnecting",
+        label: connecting ? "Connecting" : "Reconnecting",
         className: "border-amber-500/25 bg-amber-500/[0.08] text-amber-300",
         dot: "text-amber-300",
         pulse: true,
       }
     : recording
-    ? {
-        label: "Live",
-        className:
-          "border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-400",
-        dot: "text-emerald-400",
-        pulse: true,
-      }
-    : {
-        label: "Standby",
-        className: "border-zinc-700/60 bg-zinc-800/30 text-zinc-500",
-        dot: "text-zinc-600",
-        pulse: false,
-      };
+      ? {
+          label: "Live",
+          className:
+            "border-emerald-500/25 bg-emerald-500/[0.08] text-emerald-400",
+          dot: "text-emerald-400",
+          pulse: true,
+        }
+      : {
+          label: "Standby",
+          className: "border-zinc-700/60 bg-zinc-800/30 text-zinc-500",
+          dot: "text-zinc-600",
+          pulse: false,
+        };
 
   return (
     <Panel className={cn("flex flex-col", className)}>
@@ -186,8 +187,8 @@ export function LiveTranscriptPanel({
                 Ready for the sermon
               </p>
               <p className="mt-1 max-w-[250px] text-[12px] leading-relaxed text-zinc-600">
-                Press Record and speak. Soniox transcribes live; verse text stays
-                on your machine.
+                Press Record and speak. Deepgram transcribes live; verse text
+                stays on your machine.
               </p>
             </div>
           )}
@@ -203,12 +204,10 @@ export function LiveTranscriptPanel({
           <Button
             type="button"
             onClick={onToggleRecording}
-            disabled={
-              blocked || (trialExpired && !recording)
-            }
+            disabled={blocked || (trialExpired && !recording)}
             title={
               blocked
-                ? "The local engine is offline."
+                ? "The engine is offline."
                 : trialExpired
                   ? "Your trial has ended. Please subscribe to continue using Lite Room AI."
                   : undefined
@@ -277,7 +276,9 @@ export function LiveTranscriptPanel({
                 pulse={recording}
               />
               <span className="truncate">
-                {connected ? "Soniox live transcription" : "Engine offline"}
+                {connected
+                  ? "DEEPGRAM NOVA-3 · ENGLISH · 16 KHZ"
+                  : "Engine offline"}
               </span>
             </span>
             <span className="shrink-0">
@@ -308,7 +309,7 @@ export function LiveTranscriptPanel({
           ) : recording ? (
             <p className="mt-2 flex items-center gap-1.5 text-[11px] text-zinc-600">
               <span className="size-2 animate-pulse rounded-full bg-emerald-500" />
-              Streaming to Soniox. Text appears while you speak.
+              Streaming to Deepgram. Text appears while you speak.
             </p>
           ) : null}
         </div>

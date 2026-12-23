@@ -1,9 +1,17 @@
 # YouVersion Platform API — capability summary
 
-**Status: research only.** Zoe Studio Lite does not call the YouVersion API
-yet. This document captures what the platform offers so the team can decide
-whether a future online translation tier is worth the licensing and
-operational work.
+**Status: integrated in the free Local Church Edition only (Phase 57).** The
+Church Edition Scripture browser lists YouVersion Bible versions in its
+translation dropdown alongside the installed SQLite translations, using
+`@youversion/platform-react-ui` (`YouVersionProvider` with
+`includeAuth={false}` and `useVersions` / `BibleReader`). The SDK is lazy-loaded
+only in the Church build and is configured with `VITE_YOUVERSION_APP_KEY`. The
+paid commercial edition does not bundle or call the SDK and remains 100%
+offline on SQLite.
+
+The rest of this document captures the platform's broader capabilities and
+constraints for future work (online search, licensed translations, caching and
+attribution requirements).
 
 ## Access and licensing
 

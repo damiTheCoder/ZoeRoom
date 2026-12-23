@@ -13,11 +13,7 @@ export type Verse = {
   loading?: boolean;
 };
 
-export type DetectionSource =
-  | "soniox"
-  | "sensevoice"
-  | "paraphrase"
-  | "streaming";
+export type DetectionSource = "deepgram" | "paraphrase";
 
 export type Detection = Verse & {
   confidence: number;

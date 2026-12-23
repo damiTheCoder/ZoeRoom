@@ -1,16 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
 from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 datas = []
 binaries = []
 hiddenimports = ['sounddevice', '_sounddevice']
 hiddenimports += ['websockets', 'websockets.asyncio', 'websockets.asyncio.server', 'websockets.asyncio.client']
-hiddenimports += ['soniox_asr']
+hiddenimports += ['deepgram_asr']
 hiddenimports += ['requests', 'urllib3', 'certifi', 'idna', 'charset_normalizer']
 # Bundle the CA certificate store so wss:// handshakes verify on machines
 # without a usable system OpenSSL trust directory.
 datas += collect_data_files('certifi')
 tmp_ret = collect_all('sounddevice')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+tmp_ret = collect_all('numpy')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 

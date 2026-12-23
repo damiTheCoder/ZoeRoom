@@ -1,177 +1,127 @@
 # Zoe Engine
 
-> **Soniox real-time transcription (`stt-rt-v6`).** Record opens one Soniox
-> realtime session and streams 16 kHz PCM continuously in 100 ms binary frames
-> until Stop. Endpoint detection segments the speech; provisional tokens show
-> the live transcript immediately and are parsed for scripture references as
-> they arrive, so a detection can fire before the turn settles. The local
-> parser, phonetic normalizer and SQLite Bible still resolve every reference.
->
-> **Credentials stay server-side.** The packaged app never receives the
-> provider key. It sends a short-lived HMAC session token to the Vercel relay
-> (`/api/soniox-proxy`), which verifies the token, rate limits the session and
-> opens Soniox with `SONIOX_API_KEY` in the `Authorization` header. A relay
-> function lives at most five minutes, so the engine rotates at an endpoint
-> around 4:40 and reconnects automatically after any close.
->
-> **Production TLS and supervision.** The Soniox WebSocket builds its TLS
-> context from the bundled **certifi** CA store instead of the frozen
-> interpreter's default trust paths. The desktop app restarts this sidecar if
-> it ever exits and writes its output to
-> `<app_config_dir>/logs/zoe-engine.log`. Microphone streams are closed on the
-> streaming worker to avoid a PortAudio callback race during Stop.
+Zoe Engine is the **speech perception layer** for Lite Room. While the operator
+records, it streams 16 kHz mono signed-16-bit PCM microphone audio directly to
+the **Deepgram Nova-3 streaming API** (`wss://api.deepgram.com/v1/listen`),
+parses settled speech turns with **deterministic rules only**, and sends
+results to the Tauri studio over a local WebSocket bridge.
 
-Zoe Engine is the **local speech perception layer** for Zoe Studio. While the
-operator records, it streams microphone audio to **Soniox** over a realtime
-WebSocket, parses settled speech turns with **deterministic rules only**, and
-sends the results to Zoe Studio over the local WebSocket bridge.
+**Cloud-only ASR (Phase 58).** All local ASR engines and models were removed
+(Moonshine Voice, X-ASR/`sherpa-onnx`, Silero VAD, ONNX Runtime, Muse,
+SenseVoice). The engine has no local speech-to-text fallback and no model
+downloads. The packaged PyInstaller sidecar is ~26 MB.
 
-The Python engine is compiled with **PyInstaller** into a standalone
-`zoe-engine-bin` sidecar. End users do **not** need Python or a terminal, and
-the only cloud dependency is the speech-to-text hop.
+**Deepgram credential.** The engine authenticates directly to Deepgram with
+`Authorization: Token <DEEPGRAM_API_KEY>`, read from the process environment
+or a local `.env` file (`cwd/.env`, `cwd/zoe-engine/.env`, an ancestor
+`zoe-engine/.env`, or the module directory's `.env`). The key is never logged.
+The Tauri shell passes `DEEPGRAM_API_KEY` (and optional `ZOE_ASR_WS_URL`) from
+its environment to the sidecar.
 
 ```
-microphone ──16 kHz PCM16──▶ Soniox realtime WebSocket ──partials/turns──▶ engine
-                                                                           │
-                                                                           ▼
-                                                          deterministic scripture parser
-                                                                           │
-                                                         local SQLite verse lookup
-                                                                           │
-                                                                           ▼
-                                               TRANSCRIPT_LIVE / TRANSCRIPT_SETTLED
-                                                        / DETECTION (bridge)
-                                                                           │
-                                                                           ▼
-                                                                React studio UI
+microphone ──16 kHz PCM16──▶ Deepgram Nova-3 streaming
+                              (wss://api.deepgram.com/v1/listen)
+                                        │
+                                        ▼
+                         deterministic scripture parser
+                           + phonetic normalizer
+                           + local SQLite/FTS5 Bible lookup
+                                        │
+                                        ▼
+                       TRANSCRIPT_LIVE / TRANSCRIPT_SETTLED
+                            / DETECTION / ASR_* (bridge)
+                                        │
+                                        ▼
+                                React studio UI
 ```
 
 ## Current scope
 
 - English scripture references (the parser is English-first).
-- Soniox `stt-rt-v6` streaming through `soniox_asr.py`.
-- Cumulative partials drive the gray live transcript (`TRANSCRIPT_LIVE`); each
-  settled turn drives parsing, queuing and telemetry.
-- Chapter-only references (`Psalm 23`) are shown as **Paraphrase Match** but are
-  not auto-queued.
+- Deepgram Nova-3 is the only ASR engine.
+- Interim `Results` messages drive the gray live transcript
+  (`TRANSCRIPT_LIVE`); final `Results` become settled transcript lines
+  (`TRANSCRIPT_SETTLED`) and drive parsing, queuing and telemetry.
+- Chapter-only references (`Psalm 23`) are shown as **Paraphrase Match** but
+  are not auto-queued.
 - Comma lists (`John 3:16,17`) are rejected because multi-reference selection is
   not implemented.
 - The engine starts idle. The studio sends `START_RECORDING` /
   `STOP_RECORDING` over the WebSocket bridge (`START_LISTENING` /
-  `STOP_LISTENING` remain aliases).
+  `STOP_LISTENING` remain aliases). Starting recording opens the Deepgram
+  stream immediately.
 - The engine binary never needs Python at runtime; Python is only needed to
   build the binary.
 
-## Soniox real-time transcription
+## Deepgram cloud transcription
 
-The engine opens the relay (or Soniox directly in development) on
-`START_RECORDING` and streams signed 16-bit little-endian mono PCM at 16 kHz as
-binary WebSocket frames in 100 ms blocks.
+`deepgram_asr.py` streams microphone audio directly to Deepgram Nova-3
+(`wss://api.deepgram.com/v1/listen`, overridable with `ZOE_ASR_WS_URL`).
 
-The credential is a bearer token in the WebSocket upgrade request. Through the
-relay it is a short-lived HMAC token; the relay replaces it with
-`SONIOX_API_KEY` in the `Authorization` header. Soniox `stt-rt-v6` requires the
-key in the header, never in the JSON body.
-
-Immediately after connecting the engine sends this JSON text frame:
-
-```json
-{
-  "model": "stt-rt-v6",
-  "audio_format": "pcm_s16le",
-  "sample_rate": 16000,
-  "num_channels": 1,
-  "language_hints": ["en"],
-  "enable_endpoint_detection": true
-}
-```
-
-Soniox replies with JSON text messages carrying `tokens`. Each token has `text`
-and `is_final`. Final tokens are sent once and accumulate for the current
-segment; non-final tokens are the complete current provisional tail and replace
-the previous provisional set on every response. Their concatenation drives the
-gray interim line. A final `<end>` token marks the endpoint: accumulated final
-tokens are flushed as one settled turn and run through the deterministic parser
-/ phonetic normalizer, and matching references become `DETECTION` messages
-whose verse text comes from the local SQLite Bible. Final `<fin>` markers are
-ignored.
-
-`STOP_RECORDING` sends an empty text frame, waits for Soniox to finalize the
-tail (`finished: true`) and close, then disconnects. Sessions rotate at an
-endpoint after about 280 seconds (before the relay's five-minute function
-limit); unexpected closes retry with backoff. JSON pings (`{"type":"ping","id":N}`)
-are sent when the stream has been idle for five seconds so Soniox does not close
-the connection early.
+- Authentication: `Authorization: Token <DEEPGRAM_API_KEY>`. The key is read
+  from the process environment or a local `.env` file and is never logged.
+- Audio: 16 kHz, mono, signed 16-bit little-endian PCM, captured in 40 ms
+  blocks (640 samples) via `sounddevice` and sent as binary WebSocket frames.
+- Query parameters: `model=nova-3`, `language=en`,
+  `interim_results=true`, `endpointing=300`, `smart_format=true`,
+  `encoding=linear16`, `sample_rate=16000`, `channels=1`, and a repeated
+  `keyterm` parameter for each of the 66 Bible books plus singular `Psalm`.
+- Responses: `Results` with `is_final: false` update the gray live preview
+  (`TRANSCRIPT_LIVE`); `is_final: true` emits a settled line
+  (`TRANSCRIPT_SETTLED`); `speech_final: true` marks the end of an utterance
+  and clears any remaining preview. `Error` events map to user-facing messages
+  (auth, credit, permissions, rate limits, invalid session).
+- Keepalive: `{"type":"KeepAlive"}` is sent every 4 seconds while the audio
+  queue is empty so Deepgram does not time out an idle stream.
+- Noise filtering: settled turns shorter than 3 words are ignored before the
+  parser with a debug log; known trailing artifacts (`Mm.`, `1st.`,
+  `Lord Jesus.`, `Verse first.`, speaker/sound tags) are stripped. If a
+  settled segment starts with a valid reference followed by short trailing
+  noise, the reference is parsed and the rest discarded.
+- Lifecycle: start/stop is serialized so rapid Stop → Record cycles never
+  overlap sockets. Stop sends `{"type":"CloseStream"}`, waits up to 5 seconds
+  for Deepgram to close, then force-closes the transport. Unexpected closes
+  reconnect with bounded backoff; auth failures (`401`/`403`, close `1008`)
+  stop the stream with a user-facing error instead of retrying.
+- Up to ~18 seconds of captured audio is buffered across reconnects; longer
+  backlogs drop the oldest audio so streaming stays near real time.
 
 Configuration:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `ASR_SESSION_TOKEN` | empty | Short-lived token for the Vercel relay (set by the app). |
-| `SONIOX_API_KEY` / `SONIOX_SESSION_TOKEN` | empty | Direct provider key for local development only. |
-| `ZOE_ASR_WS_URL` | `wss://stt-rt.soniox.com/transcribe-websocket` | Endpoint override (the app points this at the relay). |
-| `ZOE_ASR_LANGUAGE` | `en` | Comma-separated language hints. |
-| `ZOE_ASR_SESSION_SECONDS` | `280` | Proactive rotation threshold. |
-
-`SET_ASR_KEY` overrides the credential for local debugging; the packaged app
-does not expose a key field.
-
-## Requirements (development/build)
-
-- Python **3.12**
-- The `zoe-engine/.venv` virtualenv
-- A microphone and macOS microphone permission for live testing
-- Node/Rust stack from `zoe-studio-lite` for the Tauri app
-
-## Install
-
-```bash
-cd zoe-engine
-
-python3.12 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-```
-
-The runtime uses `websockets` (Soniox realtime client and the local studio
-control bridge), `sounddevice` (16 kHz PCM capture) and `requests` (local studio
-HTTP endpoints). `pyinstaller` builds the sidecar; `pytest` runs the tests.
-
-## Models
-
-None. Speech-to-text runs in Soniox, so the engine does not
-bundle SenseVoice/Zipformer ONNX models or VAD files. The bundled SQLite
-Bible is the only runtime data asset.
+| `DEEPGRAM_API_KEY` | empty | Deepgram API key (`Token` auth); required to record |
+| `ZOE_ASR_WS_URL` | `wss://api.deepgram.com/v1/listen` | WebSocket endpoint override |
+| `ZOE_ASR_LANGUAGE` | `en` | Language hint (first value, default `en`) |
+| `ZOE_WS_PORT` | `17893` | Local WebSocket bridge port |
 
 ## Run
 
-### Headless (what Zoe Studio uses)
+### Headless (what Lite Room uses)
 
 ```bash
 python main.py --headless
 ```
 
-The process prints `ZOE_EVENT: READY` and then waits for `START_RECORDING` /
-`STOP_RECORDING` / `PING` on stdin, or the same commands over the WebSocket
-bridge (`ZOE_WS_PORT`, default `17893`). The studio also sends `SET_ASR_KEY`,
-`SET_BIBLE_CONFIG` and `SIMULATE_TRANSCRIPT`.
+The process opens the WebSocket bridge on `127.0.0.1:17893` and waits for
+`START_RECORDING` / `STOP_RECORDING` / `PING` on stdin or the bridge. The
+microphone is opened lazily on the first start. The studio also sends
+`SET_BIBLE_CONFIG`, `GET_BIBLE_CONFIG` and the test hook
+`SIMULATE_TRANSCRIPT`.
 
-### Microphone
+### Options
 
 ```bash
 python main.py --headless --verbose   # debug logging
 python main.py --list-devices         # list audio devices
+python main.py --headless --device N  # select an input device
 ```
-
-Without `--headless` the engine explains that local ASR has been removed.
-`--device N` selects a specific input device. Recording only starts after the
-studio (or a manual WebSocket/stdio command) sends `START_RECORDING`.
 
 ## Configuration (`config.py`)
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `ZOE_BASE_URL` | `http://127.0.0.1:17890` | Legacy Zoe Studio base URL |
+| `ZOE_BASE_URL` | `http://127.0.0.1:17890` | Legacy studio base URL |
 | `ZOE_QUEUE_ENDPOINT` | `<base>/queue-verse` | Queue a resolved reference |
 | `ZOE_TRIGGER_ENDPOINT` | `<base>/trigger-display` | Push the queued reference live |
 | `ZOE_DETECTION_ENDPOINT` | `<base>/detection-event` | Report every detection candidate |
@@ -190,17 +140,12 @@ studio (or a manual WebSocket/stdio command) sends `START_RECORDING`.
 | `ZOE_PARAPHRASE_DEDUP` | `10.0` | Suppress the same quote for N seconds |
 | `ZOE_PARAPHRASE_INTERVAL` | `2.0` | Minimum time between paraphrase detections |
 
-The ASR endpoint and rotation variables (`ZOE_ASR_*`, `ASR_SESSION_TOKEN`,
-`SONIOX_API_KEY`) are listed in the realtime section above. `config.py` still
-defines the historical SenseVoice/VAD constants as inert values so external
-scripts that import the module do not break; the Soniox engine never reads
-them.
-
 ### Paraphrase detection
 
 `paraphrase_matcher.py` handles quotes that do not cite a reference ("The Lord
 is my shepherd"). It opens the same `bible.db` the studio uses (passed through
-`ZOE_BIBLE_DB`) and builds an in-memory FTS5 table for the selected translation:
+`ZOE_BIBLE_DB`) read-only and builds an in-memory FTS5 table for the selected
+translation:
 
 ```sql
 CREATE VIRTUAL TABLE verses_fts USING fts5(
@@ -212,23 +157,10 @@ CREATE VIRTUAL TABLE verses_fts USING fts5(
 );
 ```
 
-For the KJV that is about 31k verses and takes roughly 1.2 s at startup. The
-source database is opened read-only and is never modified; the FTS table is
-rebuilt when the studio changes translation. Queries use the requested shape:
-
-```sql
-SELECT book, chapter, verse, text FROM verses_fts
-WHERE verses_fts MATCH ? AND translation = ?
-ORDER BY rank LIMIT 1;
-```
-
-Measured query latency on this host is **2–8 ms** for a five-to-seven word
-phrase, so a paraphrase detection is ready well under the 50 ms target.
-
 - A `RollingBuffer` keeps the last 15 words. Both `TRANSCRIPT_LIVE` partials and
   finalized segments feed it, without duplicating the in-progress segment.
 - The scanner only queries after the buffer has been stable for **0.2 s**.
-- It tries the longest 5-7 word windows first and requires an exact FTS5 phrase
+- It tries the longest 5–7 word windows first and requires an FTS5 phrase
   match. Confidence is `0.86` for five words, up to `0.92` for seven.
 - A direct reference found in the rolling buffer wins: the paraphrase scanner
   skips that sentence. The deterministic parser remains authoritative.
@@ -236,8 +168,8 @@ phrase, so a paraphrase detection is ready well under the 50 ms target.
   between paraphrase detections.
 - The studio sends `SET_BIBLE_CONFIG` with the selected `translationId`; the
   engine rebuilds the in-memory index when it changes.
-- While the index is built, the engine also keeps a `(book, chapter, verse)`
-  text map. Every `DETECTION` includes the full verse text, so the React studio
+- While the index is built, the engine keeps a `(book, chapter, verse)` text
+  map. Every `DETECTION` includes the full verse text, so the React studio
   renders the card without a second SQLite query.
 
 Example event:
@@ -252,68 +184,51 @@ Example event:
 
 ### Phonetic reference normalization
 
-`phonetic_parser.py` is a small, word-bounded dictionary applied to every
-live partial and settled transcript before it reaches the parser:
+`phonetic_parser.py` is a small, word-bounded dictionary applied to every live
+partial and settled transcript before it reaches the parser (`5 Corinthians`
+→ `2 Corinthians`, `first cor` → `1 Corinthians`, `cha`/`ch` → `chapter`,
+`vers`/`vrs` → `verse`). Replacements are case-aware; ordinary words such as
+“which” and “Christ” are untouched.
 
-| Spoken / ASR text | Normalized |
-| --- | --- |
-| `5 Corinthians` | `2 Corinthians` |
-| `first cor` / `1st cor` | `1 Corinthians` |
-| `second cor` / `2nd cor` | `2 Corinthians` |
-| `cha` / `ch` | `chapter` |
-| `vers` / `vrs` | `verse` |
-
-The replacements are case-aware, so uppercase streaming text stays uppercase.
-Ordinary words such as “which” and “Christ” are untouched. The deterministic
-parser still owns book/chapter/verse validation; the normalizer only repairs
-the words ASR commonly clips.
-
-
-The provider does not expose per-word confidence. Settled turns are given a synthetic
-confidence of `0.97` so the deterministic parser and confidence gate keep
-working.
+Deepgram results do not expose calibrated per-word confidence in the engine's
+deterministic pipeline; settled turns use synthetic `0.97` so the parser and
+confidence gate keep working.
 
 ## HTTP and WebSocket contract
 
-When `ZOE_HTTP_DISABLED` is unset (legacy backend), the engine still posts:
+When `ZOE_HTTP_DISABLED` is unset (legacy backend), the engine can still post
+`/queue-verse`, `/trigger-display`, `/detection-event` and
+`/transcript-update`. The Tauri app uses the local bridge at
+`ws://127.0.0.1:17893` and disables legacy HTTP with `ZOE_HTTP_DISABLED=1`.
 
-- **`POST /queue-verse`** → queue a resolved reference (the 2 s auto-trigger is armed).
-- **`POST /trigger-display`** → push the queued verse live.
-- **`POST /detection-event`** → every candidate, accepted or rejected.
-- **`POST /transcript-update`** → live `guess` and committed `settled` text.
-
-The Tauri app uses the local bridge at `ws://127.0.0.1:17893` instead.
 Engine → studio messages:
 
 | `type` | Payload |
 | --- | --- |
 | `TRANSCRIPT_LIVE` | `{"type":"TRANSCRIPT_LIVE","text":"Turn with me to Genesis"}` — cumulative; replaces the gray line, empty clears it |
 | `TRANSCRIPT_SETTLED` | `{"type":"TRANSCRIPT_SETTLED","text":"Turn with me to Genesis chapter one verse eight."}` |
-| `DETECTION` | parsed reference, confidence, `kind`, `source`, `matched_text`, full verse `text` and `translation` |
+| `DETECTION` | parsed reference, confidence, `kind`, `source` (`deepgram` or `paraphrase`), `matched_text`, full verse `text` and `translation` |
 | `DETECTION_CORRECTION` | replaces an earlier tentative reference (streaming → settled) |
-| `ASR_STATUS` | `{"type":"ASR_STATUS","message":"Transcription connection lost. Reconnecting…"}` |
-| `ASR_ERROR` | `{"type":"ASR_ERROR","message":"Soniox rejected the transcription credential. Try again shortly."}` |
-| `RECORDING_STARTED` | the ASR stream and microphone are active |
-| `ASR_KEY_STATE` | `{"configured":true}` after `SET_ASR_KEY` |
+| `ASR_STATUS` | connection status or reconnecting message |
+| `ASR_ERROR` | `{"type":"ASR_ERROR","message":"Deepgram rejected the transcription credential. Check DEEPGRAM_API_KEY and try again."}` |
+| `RECORDING_STARTED` | the Deepgram stream and microphone are active |
 | `AI_STATE` | `{"listening":true}` while streaming |
 | `BIBLE_CONFIG` | `{"translation":"eng-kjv2006","ready":true,"verses":31102}` |
-| `SESSION_SUMMARY` | rolling transcript summary text |
 
 Commands from the studio:
 
 ```json
 { "command": "START_RECORDING" }
 { "command": "STOP_RECORDING" }
-{ "command": "SET_ASR_KEY", "apiKey": "..." }
 { "command": "SET_BIBLE_CONFIG", "translationId": "eng-kjv2006" }
+{ "command": "GET_BIBLE_CONFIG" }
 { "command": "SIMULATE_TRANSCRIPT", "text": "Genesis chapter one verse eight" }
 { "command": "PING" }
 ```
 
-`START_LISTENING` / `STOP_LISTENING` remain accepted as aliases. The Tauri
-process owns queue/display control (`TRIGGER_DISPLAY`, `CLEAR_QUEUE`,
-manual search), so those commands are handled on the Rust side, not by the
-Python bridge.
+`START_LISTENING` / `STOP_LISTENING` remain accepted as aliases. Queue/display
+control (`TRIGGER_DISPLAY`, `CLEAR_QUEUE`, manual search) is handled in the
+Tauri process, not by the Python bridge.
 
 ## Standalone binary / Tauri sidecar
 
@@ -324,9 +239,9 @@ cd zoe-engine
 .venv/bin/python -m PyInstaller --noconfirm zoe-engine-bin.spec
 ```
 
-The spec bundles sounddevice, websockets, requests and the local WebSocket
-server. The output is `zoe-engine/dist/zoe-engine-bin` (about 13 MB). No ASR
-model files are bundled; Soniox performs the speech-to-text hop in the cloud.
+The spec bundles sounddevice/PortAudio, websockets, requests, certifi and
+numpy. No model assets are downloaded or embedded. The output is
+`zoe-engine/dist/zoe-engine-bin` (~26 MB on macOS x86_64).
 
 Copy the binary to the Tauri sidecar name for the host triple:
 
@@ -334,30 +249,30 @@ Copy the binary to the Tauri sidecar name for the host triple:
 zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-<target-triple>
 ```
 
-The Rust backend launches it with `--headless --quiet`, sets `ZOE_WS_PORT`, and
-stops the engine on app exit. On Windows the sidecar name gets `.exe`. macOS
-requires `NSMicrophoneUsageDescription`, declared in
+The Rust backend launches it with `--headless --quiet`, sets `ZOE_WS_PORT`,
+passes `DEEPGRAM_API_KEY` (and optional `ZOE_ASR_WS_URL`) from its environment,
+and stops the engine on app exit. On Windows the sidecar name gets `.exe`. macOS requires
+`NSMicrophoneUsageDescription`, declared in
 `zoe-studio-lite/src-tauri/Info.plist`.
 
 ## Tests
 
 ```bash
 cd zoe-engine
-source .venv/bin/activate
-python -m pytest -q \
-  test_scripture_parser.py \
-  test_detection_events.py \
-  test_phonetic_parser.py \
-  test_local_retrieval.py \
-  test_paraphrase_matcher.py \
-  test_partial_reference.py \
-  test_soniox_stream.py
+.venv/bin/python -m pytest -q
 ```
 
-`test_soniox_stream.py` covers the start-request payload, Authorization header,
-token accumulation and endpoint splitting, the empty-frame stream end
-handshake, error mapping and automatic reconnection against a loopback
-WebSocket server.
+The suite covers the deterministic parser (`test_scripture_parser.py`),
+detection events (`test_detection_events.py`), phonetic normalization
+(`test_phonetic_parser.py`), local retrieval (`test_local_retrieval.py`),
+paraphrase matching (`test_paraphrase_matcher.py`), partial references
+(`test_partial_reference.py`) and the Deepgram streaming client
+(`test_deepgram_stream.py`). The Deepgram tests cover the URL query parameters
+and 66+ keyterms, `Authorization: Token` header, interim/final/speech_final
+mapping, KeepAlive frames, binary PCM16 streaming, `CloseStream` and
+force-close timeout, error mapping, short-turn and trailing-noise filtering,
+serialized start/stop lifecycle, rapid Stop → Record cycles, and automatic
+reconnection against a loopback WebSocket server.
 
 ## File layout
 
@@ -365,7 +280,7 @@ WebSocket server.
 zoe-engine/
 ├── config.py                 # tunables and endpoints
 ├── main.py                   # engine state, parser pipeline, headless control
-├── soniox_asr.py             # Soniox realtime WebSocket client (mic -> PCM)
+├── deepgram_asr.py          # Deepgram Nova-3 realtime WebSocket client
 ├── scripture_parser.py       # deterministic parser
 ├── phonetic_parser.py        # word-bounded ASR reference normalization
 ├── paraphrase_matcher.py     # in-memory FTS5 paraphrase + verse text
@@ -374,14 +289,14 @@ zoe-engine/
 ├── auto_trigger.py           # restartable 2 s quiet-period timer
 ├── requirements.txt
 ├── zoe-engine-bin.spec       # PyInstaller build
-├── dist/zoe-engine-bin       # PyInstaller output
+├── dist/zoe-engine-bin       # PyInstaller output (gitignored)
 ├── test_scripture_parser.py
 ├── test_detection_events.py
 ├── test_phonetic_parser.py
 ├── test_local_retrieval.py
 ├── test_paraphrase_matcher.py
 ├── test_partial_reference.py
-├── test_soniox_stream.py
+├── test_deepgram_stream.py
 ├── NOTICE.md
 ├── PHASE2_REPORT.md          # historical
 ├── PHASE3_REPORT.md          # historical
@@ -393,25 +308,24 @@ zoe-engine/
 
 **No live transcript, but the engine is listening** — check macOS microphone
 permission for the packaged app (`System Settings → Privacy & Security →
-Microphone`). The Live Transcript footer should say "Soniox live transcription";
-if it says "Engine offline", the local WebSocket bridge is down.
+Microphone`) and confirm the selected input device (`--device N`). The Live
+Transcript footer should say `DEEPGRAM NOVA-3 · ENGLISH · 16 KHZ`; if it says
+"Engine offline", the local WebSocket bridge is down.
 
-**Soniox rejects the credential** — check `SONIOX_API_KEY` in the Vercel
-Production environment. A `401`/`403` upgrade or a `1008` close stops the
-stream instead of retrying.
+**Deepgram rejects the credential** — set `DEEPGRAM_API_KEY` in the app's
+environment or `zoe-engine/.env` and restart the app. A `401`/`403` upgrade or
+a `1008` close stops the stream instead of retrying.
 
-**The stream reconnects repeatedly** — the Vercel relay function is capped at
-five minutes, so the engine rotates at an endpoint near 4:40 and reconnects
-with backoff after unexpected closes. Check the engine log for the close reason;
-persistent `1013`/`429` means rate limiting.
-
-**No audio reaches Soniox** — confirm the microphone is not muted, the correct
-input device is selected (`--device N`), and the macOS input level is audible.
+**The stream reconnects repeatedly** — unexpected closes reconnect with
+bounded backoff. Check the engine log for the close reason; persistent errors
+mean Deepgram is rate-limited or unreachable. Deepgram TLS uses the CA store
+bundled by `certifi`.
 
 **Zoe Studio is not reachable** — the Tauri app starts the sidecar and its
-WebSocket bridge on `127.0.0.1:17893`; the legacy HTTP endpoints on
+WebSocket bridge on `127.0.0.1:17893`; legacy HTTP endpoints on
 `127.0.0.1:17890` are disabled by `ZOE_HTTP_DISABLED=1`.
 
 **Engine crashes repeatedly** — launch the binary manually with
 `--headless --verbose` and inspect the traceback; the Tauri supervisor restarts
-the sidecar a limited number of times.
+the sidecar a limited number of times. Engine output is also written to
+`<app_config_dir>/logs/zoe-engine.log`.

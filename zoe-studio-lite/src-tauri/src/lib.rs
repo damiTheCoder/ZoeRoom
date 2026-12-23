@@ -28,8 +28,6 @@ const AI_ENGINE_BINARY: &str = "zoe-engine-bin-x86_64-pc-windows-msvc.exe";
 const AI_ENGINE_BINARY: &str = "zoe-engine-bin";
 
 const AI_WS_PORT: &str = "17893";
-/// Vercel WebSocket relay that injects the Soniox key server-side.
-const ASR_PROXY_URL: &str = "wss://zoe-landing-kappa.vercel.app/api/soniox-proxy";
 static BIBLE_DB_INSTALL_LOCK: Mutex<()> = Mutex::new(());
 static ENGINE_SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
@@ -109,6 +107,32 @@ fn copy_bible_database(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 // Bible translations
 // ---------------------------------------------------------------------------
 
+const TRANSLATION_PRIORITY: [&str; 5] = ["KJV", "NKJV", "NLT", "NIV", "MSG"];
+
+fn translation_priority_rank(short_name: &str) -> usize {
+    let label = short_name.trim();
+    TRANSLATION_PRIORITY
+        .iter()
+        .position(|priority| priority.eq_ignore_ascii_case(label))
+        .unwrap_or(TRANSLATION_PRIORITY.len())
+}
+
+/// Curated translation order shared with the frontend dropdown:
+/// KJV, NKJV, NLT, NIV, MSG first, then everything else alphabetically.
+fn sort_installed_translations(translations: &mut [InstalledTranslation]) {
+    translations.sort_by(|a, b| {
+        translation_priority_rank(&a.short_name)
+            .cmp(&translation_priority_rank(&b.short_name))
+            .then_with(|| {
+                a.short_name
+                    .to_lowercase()
+                    .cmp(&b.short_name.to_lowercase())
+            })
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InstalledTranslation {
@@ -151,6 +175,8 @@ struct Slide {
     media_path: String,
     media_type: String,
     media_name: String,
+    document: String,
+    updated_at: String,
 }
 
 #[derive(Serialize)]
@@ -798,6 +824,13 @@ async fn ensure_fts(
         .commit()
         .await
         .map_err(|error| format!("Could not commit FTS build: {error}"))?;
+
+    // Reclaim the pages the FTS rebuild replaced so a locally installed Bible
+    // translation does not leave bible.db permanently bloated.
+    sqlx::query("VACUUM")
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| format!("Could not compact bible.db after FTS build: {error}"))?;
     Ok(())
 }
 
@@ -938,6 +971,45 @@ async fn resolve_compact_reference(
     })
 }
 
+async fn resolve_parsed_reference(
+    conn: &mut SqliteConnection,
+    translation: &str,
+    parsed: ParsedReference,
+) -> Result<SmartSearchResult, String> {
+    let verses = fetch_chapter(
+        conn,
+        translation,
+        &parsed.book,
+        parsed.chapter,
+    )
+    .await?;
+    let selected = parsed.verse.and_then(|verse| {
+        verses
+            .iter()
+            .any(|row| row.verse == verse)
+            .then_some(verse)
+    });
+    let missing_verse = parsed.verse.filter(|verse| Some(*verse) != selected);
+    let reference =
+        reference_label(&parsed.book, parsed.chapter, parsed.verse);
+    let kind = if missing_verse.is_some() {
+        "missing"
+    } else if verses.is_empty() {
+        "empty"
+    } else {
+        "direct"
+    };
+    Ok(SmartSearchResult {
+        kind: kind.to_string(),
+        book: parsed.book,
+        chapter: parsed.chapter,
+        verse: selected,
+        reference,
+        verses,
+        missing_verse,
+    })
+}
+
 #[tauri::command]
 async fn smart_search(
     app: tauri::AppHandle,
@@ -977,38 +1049,7 @@ async fn smart_search(
     }
 
     if let Some(parsed) = parse_reference(trimmed) {
-        let verses = fetch_chapter(
-            &mut conn,
-            &translation,
-            &parsed.book,
-            parsed.chapter,
-        )
-        .await?;
-        let selected = parsed.verse.and_then(|verse| {
-            verses
-                .iter()
-                .any(|row| row.verse == verse)
-                .then_some(verse)
-        });
-        let missing_verse = parsed.verse.filter(|verse| Some(*verse) != selected);
-        let reference =
-            reference_label(&parsed.book, parsed.chapter, parsed.verse);
-        let kind = if missing_verse.is_some() {
-            "missing"
-        } else if verses.is_empty() {
-            "empty"
-        } else {
-            "direct"
-        };
-        return Ok(SmartSearchResult {
-            kind: kind.to_string(),
-            book: parsed.book,
-            chapter: parsed.chapter,
-            verse: selected,
-            reference,
-            verses,
-            missing_verse,
-        });
+        return resolve_parsed_reference(&mut conn, &translation, parsed).await;
     }
 
     if let Some(best) = search_verse_text(&mut conn, &translation, trimmed).await? {
@@ -1094,6 +1135,15 @@ async fn ensure_translation_tables(conn: &mut SqliteConnection) -> Result<(), St
         .execute(&mut *conn)
         .await
         .map_err(|error| format!("Could not refresh translation counts: {error}"))?;
+
+        // The backfilled metadata only runs on legacy databases; compact the
+        // file once so the new translations table and indexes are packed.
+        sqlx::query("VACUUM")
+            .execute(&mut *conn)
+            .await
+            .map_err(|error| {
+                format!("Could not compact bible.db after translation metadata: {error}")
+            })?;
     }
 
     Ok(())
@@ -1175,7 +1225,9 @@ async fn ensure_studio_tables(conn: &mut SqliteConnection) -> Result<(), String>
             background_color TEXT NOT NULL DEFAULT '#101014',
             media_path TEXT NOT NULL DEFAULT '',
             media_type TEXT NOT NULL DEFAULT '',
-            media_name TEXT NOT NULL DEFAULT ''
+            media_name TEXT NOT NULL DEFAULT '',
+            document TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
         )",
     )
     .execute(&mut *conn)
@@ -1216,6 +1268,22 @@ async fn ensure_studio_tables(conn: &mut SqliteConnection) -> Result<(), String>
         .execute(&mut *conn)
         .await
         .map_err(|error| format!("Could not add slides.media_name: {error}"))?;
+    }
+    if !has_column("document") {
+        sqlx::query(
+            "ALTER TABLE slides ADD COLUMN document TEXT NOT NULL DEFAULT ''",
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| format!("Could not add slides.document: {error}"))?;
+    }
+    if !has_column("updated_at") {
+        sqlx::query(
+            "ALTER TABLE slides ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+        )
+        .execute(&mut *conn)
+        .await
+        .map_err(|error| format!("Could not add slides.updated_at: {error}"))?;
     }
 
     sqlx::query(
@@ -1288,7 +1356,7 @@ async fn get_all_slides(app: tauri::AppHandle) -> Result<Vec<Slide>, String> {
 
     let rows = sqlx::query(
         "SELECT id, title, content, background_color,
-                media_path, media_type, media_name
+                media_path, media_type, media_name, document, updated_at
            FROM slides
           ORDER BY id DESC",
     )
@@ -1306,6 +1374,8 @@ async fn get_all_slides(app: tauri::AppHandle) -> Result<Vec<Slide>, String> {
             media_path: row.get::<String, _>("media_path"),
             media_type: row.get::<String, _>("media_type"),
             media_name: row.get::<String, _>("media_name"),
+            document: row.get::<String, _>("document"),
+            updated_at: row.get::<String, _>("updated_at"),
         })
         .collect())
 }
@@ -1319,13 +1389,15 @@ async fn create_slide(
     media_path: String,
     media_type: String,
     media_name: String,
+    document: String,
+    updated_at: String,
 ) -> Result<Slide, String> {
     let mut conn = connect_studio_db(&app).await?;
 
     sqlx::query(
         "INSERT INTO slides
-            (title, content, background_color, media_path, media_type, media_name)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (title, content, background_color, media_path, media_type, media_name, document, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )
     .bind(&title)
     .bind(&content)
@@ -1333,6 +1405,8 @@ async fn create_slide(
     .bind(&media_path)
     .bind(&media_type)
     .bind(&media_name)
+    .bind(&document)
+    .bind(&updated_at)
     .execute(&mut conn)
     .await
     .map_err(|error| format!("Could not create slide: {error}"))?;
@@ -1350,6 +1424,8 @@ async fn create_slide(
         media_path,
         media_type,
         media_name,
+        document,
+        updated_at,
     })
 }
 
@@ -1363,6 +1439,8 @@ async fn update_slide(
     media_path: String,
     media_type: String,
     media_name: String,
+    document: String,
+    updated_at: String,
 ) -> Result<(), String> {
     let mut conn = connect_studio_db(&app).await?;
 
@@ -1373,8 +1451,10 @@ async fn update_slide(
                 background_color = ?3,
                 media_path = ?4,
                 media_type = ?5,
-                media_name = ?6
-          WHERE id = ?7",
+                media_name = ?6,
+                document = ?7,
+                updated_at = ?8
+          WHERE id = ?9",
     )
     .bind(&title)
     .bind(&content)
@@ -1382,6 +1462,8 @@ async fn update_slide(
     .bind(&media_path)
     .bind(&media_type)
     .bind(&media_name)
+    .bind(&document)
+    .bind(&updated_at)
     .bind(id)
     .execute(&mut conn)
     .await
@@ -1629,27 +1711,6 @@ fn activation_hash(email: &str, expires_at_ms: i64) -> String {
         email.trim().to_lowercase(),
         expires_at_ms
     ))
-}
-
-/// Short-lived token the ASR proxy verifies before injecting the API key.
-fn asr_session_token() -> String {
-    use base64::Engine;
-
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let window = elapsed.as_secs() / 3600;
-    // Unique per app launch so rate limits never pool across installs.
-    let session = format!(
-        "{}-{}",
-        std::process::id(),
-        elapsed.as_nanos()
-    );
-    let signature = hmac_hex(&format!("asr|{window}|{session}"));
-    let payload = format!(
-        r#"{{"w":{window},"id":"{session}","s":"{signature}"}}"#
-    );
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
 }
 
 /// Prepaid credit signature: `email|hours|issued_at`.
@@ -1939,16 +2000,13 @@ async fn list_installed_translations(
                 COALESCE(language, 'English') AS language, verse_count, installed_at
            FROM translations
           WHERE verse_count > 0
-          ORDER BY
-            CASE WHEN short_name = 'KJV' THEN 0 ELSE 1 END,
-            short_name,
-            name",
+          ORDER BY short_name, name",
     )
     .fetch_all(&mut conn)
     .await
     .map_err(|error| format!("Could not read installed translations: {error}"))?;
 
-    Ok(rows
+    let mut translations: Vec<InstalledTranslation> = rows
         .into_iter()
         .map(|row| InstalledTranslation {
             id: row.get::<String, _>("id"),
@@ -1958,7 +2016,9 @@ async fn list_installed_translations(
             verse_count: row.get::<i64, _>("verse_count"),
             installed_at: row.get::<Option<String>, _>("installed_at"),
         })
-        .collect())
+        .collect();
+    sort_installed_translations(&mut translations);
+    Ok(translations)
 }
 
 /// Resolve the architecture-specific Python engine.  On a universal macOS
@@ -2043,10 +2103,20 @@ fn start_ai_engine(
         .command(engine.clone())
         .args(["--headless", "--quiet"])
         .env("ZOE_HTTP_DISABLED", "1")
-        .env("ZOE_WS_PORT", AI_WS_PORT)
-        .env("ZOE_ASR_WS_URL", ASR_PROXY_URL)
-        .env("ASR_SESSION_TOKEN", asr_session_token());
+        .env("ZOE_WS_PORT", AI_WS_PORT);
 
+    if let Ok(api_key) = std::env::var("DEEPGRAM_API_KEY") {
+        let api_key = api_key.trim();
+        if !api_key.is_empty() {
+            command = command.env("DEEPGRAM_API_KEY", api_key);
+        }
+    }
+    if let Ok(ws_url) = std::env::var("ZOE_ASR_WS_URL") {
+        let ws_url = ws_url.trim();
+        if !ws_url.is_empty() {
+            command = command.env("ZOE_ASR_WS_URL", ws_url);
+        }
+    }
     if let Some(path) = bible_db {
         command = command.env("ZOE_BIBLE_DB", path);
     }
@@ -2454,6 +2524,55 @@ pub fn run() {
 }
 
 #[cfg(test)]
+mod translation_order_tests {
+    use super::{sort_installed_translations, InstalledTranslation};
+
+    fn translation(short_name: &str, name: &str) -> InstalledTranslation {
+        InstalledTranslation {
+            id: short_name.to_lowercase(),
+            name: name.to_string(),
+            short_name: short_name.to_string(),
+            language: "English".to_string(),
+            verse_count: 31102,
+            installed_at: None,
+        }
+    }
+
+    #[test]
+    fn orders_curated_priority_then_alphabetical() {
+        let mut rows = vec![
+            translation("WEB", "World English Bible"),
+            translation("ASV", "American Standard Version"),
+            translation("MSG", "The Message"),
+            translation("NIV", "New International Version"),
+            translation("KJV", "King James Version"),
+            translation("NLT", "New Living Translation"),
+            translation("NKJV", "New King James Version"),
+            translation("BBE", "Bible in Basic English"),
+        ];
+
+        sort_installed_translations(&mut rows);
+
+        let order: Vec<&str> =
+            rows.iter().map(|row| row.short_name.as_str()).collect();
+        assert_eq!(
+            order,
+            vec!["KJV", "NKJV", "NLT", "NIV", "MSG", "ASV", "BBE", "WEB"]
+        );
+    }
+
+    #[test]
+    fn priority_match_is_case_insensitive() {
+        let mut rows = vec![
+            translation("asv", "American Standard Version"),
+            translation("kjv", "King James Version"),
+        ];
+        sort_installed_translations(&mut rows);
+        assert_eq!(rows[0].short_name, "kjv");
+    }
+}
+
+#[cfg(test)]
 mod smart_search_tests {
     use super::{
         compact_digit_candidates, fetch_chapter, parse_compact_reference,
@@ -2800,8 +2919,9 @@ mod smart_search_fts_tests {
 #[cfg(test)]
 mod compact_search_tests {
     use super::{
-        parse_compact_reference, parse_military_reference,
-        resolve_compact_reference, resolve_explicit_verse, SmartSearchResult,
+        parse_compact_reference, parse_military_reference, parse_reference,
+        resolve_compact_reference, resolve_explicit_verse,
+        resolve_parsed_reference, SmartSearchResult,
     };
     use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
     use sqlx::Connection;
@@ -2901,6 +3021,33 @@ mod compact_search_tests {
     }
 
     #[test]
+    fn parsed_reference_with_missing_verse_reports_missing() {
+        tauri::async_runtime::block_on(async {
+            let (mut conn, path) = temp_db().await;
+            // 1 Corinthians 5 has no verse 17, even though 2 Corinthians 5:17
+            // exists in the same database. The operator must get a clear
+            // "missing" result rather than a wrong-book fallback.
+            let parsed =
+                parse_reference("1 cor 5 17").expect("parsed reference");
+            let result = resolve_parsed_reference(
+                &mut conn,
+                "eng-kjv2006",
+                parsed,
+            )
+            .await
+            .expect("resolve parsed reference");
+            assert_eq!(result.kind, "missing");
+            assert_eq!(result.reference, "1 Corinthians 5:17");
+            assert_eq!(result.verse, None);
+            assert_eq!(result.missing_verse, Some(17));
+            assert_eq!(result.book, "1 Corinthians");
+            assert_eq!(result.chapter, 5);
+            let _ = conn.close().await;
+            let _ = std::fs::remove_file(path);
+        });
+    }
+
+    #[test]
     fn resolves_military_fast_format() {
         tauri::async_runtime::block_on(async {
             let (mut conn, path) = temp_db().await;
@@ -2971,12 +3118,14 @@ mod studio_db_tests {
             ensure_studio_tables(&mut conn).await.expect("create tables");
 
             sqlx::query(
-                "INSERT INTO slides (title, content, background_color)
-                 VALUES (?1, ?2, ?3)",
+                "INSERT INTO slides (title, content, background_color, document, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
             )
             .bind("Welcome to Church")
             .bind("Sunday Service\n10:00 AM")
             .bind("#1a2338")
+            .bind(r#"{"version":1,"slides":[]}"#)
+            .bind("2026-01-01T10:00:00.000Z")
             .execute(&mut conn)
             .await
             .expect("insert slide");
@@ -2986,7 +3135,8 @@ mod studio_db_tests {
                 .await
                 .expect("slide id");
             let slide = sqlx::query(
-                "SELECT title, content, background_color FROM slides WHERE id = ?1",
+                "SELECT title, content, background_color, document, updated_at
+                   FROM slides WHERE id = ?1",
             )
             .bind(slide_id)
             .fetch_one(&mut conn)
@@ -2997,15 +3147,26 @@ mod studio_db_tests {
                 slide.get::<String, _>("background_color"),
                 "#1a2338"
             );
+            assert_eq!(
+                slide.get::<String, _>("document"),
+                r#"{"version":1,"slides":[]}"#
+            );
+            assert_eq!(
+                slide.get::<String, _>("updated_at"),
+                "2026-01-01T10:00:00.000Z"
+            );
 
             sqlx::query(
                 "UPDATE slides
-                    SET title = ?1, content = ?2, background_color = ?3
-                  WHERE id = ?4",
+                    SET title = ?1, content = ?2, background_color = ?3,
+                        document = ?4, updated_at = ?5
+                  WHERE id = ?6",
             )
             .bind("Announcements")
             .bind("Youth night Friday")
             .bind("#111f21")
+            .bind(r#"{"version":1,"slides":[{"id":"s1"}]}"#)
+            .bind("2026-01-02T10:00:00.000Z")
             .bind(slide_id)
             .execute(&mut conn)
             .await
@@ -3017,6 +3178,21 @@ mod studio_db_tests {
                     .await
                     .expect("updated slide");
             assert_eq!(title, "Announcements");
+            let updated = sqlx::query(
+                "SELECT document, updated_at FROM slides WHERE id = ?1",
+            )
+            .bind(slide_id)
+            .fetch_one(&mut conn)
+            .await
+            .expect("updated slide document");
+            assert_eq!(
+                updated.get::<String, _>("document"),
+                r#"{"version":1,"slides":[{"id":"s1"}]}"#
+            );
+            assert_eq!(
+                updated.get::<String, _>("updated_at"),
+                "2026-01-02T10:00:00.000Z"
+            );
 
             sqlx::query("DELETE FROM slides WHERE id = ?1")
                 .bind(slide_id)
@@ -3146,9 +3322,11 @@ mod studio_db_tests {
             assert!(names.contains(&"media_path".to_string()));
             assert!(names.contains(&"media_type".to_string()));
             assert!(names.contains(&"media_name".to_string()));
+            assert!(names.contains(&"document".to_string()));
+            assert!(names.contains(&"updated_at".to_string()));
 
             let row = sqlx::query(
-                "SELECT title, media_path, media_type, media_name
+                "SELECT title, media_path, media_type, media_name, document, updated_at
                    FROM slides LIMIT 1",
             )
             .fetch_one(&mut conn)
@@ -3158,6 +3336,8 @@ mod studio_db_tests {
             assert_eq!(row.get::<String, _>("media_path"), "");
             assert_eq!(row.get::<String, _>("media_type"), "");
             assert_eq!(row.get::<String, _>("media_name"), "");
+            assert_eq!(row.get::<String, _>("document"), "");
+            assert_eq!(row.get::<String, _>("updated_at"), "");
 
             let _ = conn.close().await;
             let _ = std::fs::remove_file(path);

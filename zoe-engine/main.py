@@ -1,9 +1,10 @@
 """Zoe Engine entry point.
 
-Streams 16 kHz mono PCM microphone audio to Soniox (stt-rt-v6) over a
-realtime WebSocket.  Cumulative partials reach the studio as they arrive and
-each settled speech turn runs through the deterministic scripture parser.
-Verse text still comes from the local SQLite Bible database.
+Streams 16 kHz mono PCM microphone audio directly to the Deepgram Nova-3
+streaming API (`wss://api.deepgram.com/v1/listen`) over a WebSocket.  Interim
+results drive the live preview and each final speech turn runs through the
+deterministic scripture parser.  Verse text still comes from the local SQLite
+Bible database.
 
 Use ``--headless`` when Zoe Studio owns the process.  In that mode the engine
 does not touch the microphone until it receives ``START_RECORDING`` on stdin
@@ -22,7 +23,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, Callable, List, Optional, Sequence, Tuple
 
 from config import (
     CONFIDENCE_THRESHOLD,
@@ -37,7 +38,13 @@ from scripture_parser import (
     format_reference,
 )
 import paraphrase_matcher
-from soniox_asr import SonioxListener
+from deepgram_asr import (
+    MODEL as DEEPGRAM_MODEL,
+    DeepgramListener,
+    is_artifact_text,
+    sanitize_transcript,
+    transcript_word_count,
+)
 import phonetic_parser
 from auto_trigger import AutoTrigger
 from ws_bridge import bridge
@@ -338,7 +345,7 @@ def _emit_detection(
     passed: bool,
     kind: str,
     now: float,
-    source: str = "soniox",
+    source: str = "deepgram",
     matched_text: Optional[str] = None,
     transcript: str = "",
 ) -> bool:
@@ -387,7 +394,7 @@ def _partial_reference_candidate(text: str) -> bool:
 
 
 def _maybe_emit_partial_reference(
-    state: EngineState, text: str, now: float, source: str = "sensevoice"
+    state: EngineState, text: str, now: float, source: str = "deepgram"
 ) -> None:
     """Parse a partial immediately and broadcast a direct detection."""
     text = phonetic_parser.normalize_text(text)
@@ -549,7 +556,7 @@ def _emit_detection_correction(
     passed: bool = False,
     kind: str = "direct",
     raw: str = "",
-    source: str = "sensevoice",
+    source: str = "deepgram",
 ) -> None:
     """Tell the studio that a newer transcript replaced a partial hit."""
     bridge.broadcast(
@@ -600,11 +607,59 @@ def _clear_partial_reference(state: EngineState) -> None:
     state.streaming_raw = ""
 
 
-def process_update(update, state: EngineState) -> None:
-    """Handle one settled speech turn from Soniox.
+def _strip_reference_tail_noise(text: str) -> str:
+    """Drop a short trailing noise fragment after a complete reference.
+
+    Deepgram can append short word-like artifacts after the sentence that
+    carries the reference.  Known artifacts are already removed by
+    ``sanitize_transcript``; if a tiny tail follows a sentence whose prefix
+    parses as a valid reference, truncate to that reference sentence.  The
+    same check also handles an artifact suffix with no sentence punctuation.
+    """
+    cleaned = " ".join((text or "").split())
+    if not cleaned:
+        return ""
+    match = re.match(r"^(.*[.!?])\s+(.+)$", cleaned, re.S)
+    if match is not None:
+        prefix = match.group(1).strip()
+        tail = match.group(2).strip()
+        if (
+            prefix
+            and tail
+            and transcript_word_count(tail) <= 3
+            and extract_reference_with_metadata(prefix) is not None
+        ):
+            return prefix
+    words = cleaned.split()
+    for tail_len in range(3, 0, -1):
+        if len(words) <= tail_len:
+            continue
+        tail = " ".join(words[-tail_len:])
+        if not is_artifact_text(tail):
+            continue
+        prefix = " ".join(words[:-tail_len])
+        if extract_reference_with_metadata(prefix) is not None:
+            return prefix
+    return cleaned
+
+
+def _prepare_draft_text(text: str) -> str:
+    return _strip_reference_tail_noise(sanitize_transcript(text))
+
+
+def _prepare_settled_text(text: str) -> str:
+    return _strip_reference_tail_noise(sanitize_transcript(text))
+
+
+def process_update(
+    update, state: EngineState, source: Optional[str] = None
+) -> None:
+    """Handle one settled speech turn from the selected ASR engine.
 
     The turn text is split into synthetic high-confidence words so the
-    deterministic parser and queue gate keep working unchanged.
+    deterministic parser and queue gate keep working unchanged.  ``source``
+    is the runtime engine/source label; tests omitting it keep the legacy
+    defaults.
     """
     _send_live_transcript(update, state)
     _print_update(update, state)
@@ -644,6 +699,7 @@ def process_update(update, state: EngineState) -> None:
                 False,
                 "direct",
                 previous_raw or previous,
+                source=source or "deepgram",
             )
             _clear_partial_reference(state)
         if raw and _looks_like_reference(raw):
@@ -658,6 +714,7 @@ def process_update(update, state: EngineState) -> None:
                 False,
                 "rejected",
                 now,
+                source=source or "deepgram",
                 transcript=update.text,
             )
         return
@@ -687,7 +744,14 @@ def process_update(update, state: EngineState) -> None:
     previous, _previous_raw = _recent_partial_reference(state, now)
     if previous and previous != reference:
         _emit_detection_correction(
-            state, previous, reference, minimum, passed, kind, raw
+            state,
+            previous,
+            reference,
+            minimum,
+            passed,
+            kind,
+            raw,
+            source=source or "deepgram",
         )
         _clear_partial_reference(state)
         return
@@ -706,6 +770,7 @@ def process_update(update, state: EngineState) -> None:
         passed,
         kind,
         now,
+        source=source or "deepgram",
         matched_text=raw,
         transcript=update.text,
     )
@@ -814,8 +879,246 @@ def _configure_logging(verbose: bool) -> None:
     )
 
 
+DEEPGRAM_SESSION_CLOSE_WAIT_SECONDS = 5.0
+
+
+class DeepgramSessionController:
+    """Serialize Deepgram start/stop without overlapping WebSockets.
+
+    ``deepgram_session_state`` is always one of:
+      * ``idle``    - no session is open or closing
+      * ``open``    - exactly one Deepgram session is active
+      * ``closing`` - Stop was requested and we are waiting for session_done
+                      (or a clean code-1000 close) before marking it closed
+    """
+
+    def __init__(
+        self,
+        listener: DeepgramListener,
+        on_status: Optional[Callable[[str], None]] = None,
+        close_wait_seconds: float = DEEPGRAM_SESSION_CLOSE_WAIT_SECONDS,
+    ) -> None:
+        self._listener = listener
+        self._on_status = on_status
+        self._close_wait_seconds = close_wait_seconds
+        self._cond = threading.Condition()
+        self.deepgram_session_state = "idle"
+        self._desired_active = False
+        self._start_requested = False
+        self._start_deadline: Optional[float] = None
+        self._command_generation = 0
+        self._shutdown = False
+        self._thread: Optional[threading.Thread] = None
+
+    # -- public thread-safe commands ---------------------------------------
+
+    def start(self) -> None:
+        with self._cond:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._shutdown = False
+            self._thread = threading.Thread(
+                target=self._run, name="zoe-deepgram-lifecycle", daemon=True
+            )
+            self._thread.start()
+
+    def request_start(self) -> None:
+        with self._cond:
+            if self._shutdown:
+                return
+            now = time.monotonic()
+            self._command_generation += 1
+            self._desired_active = True
+            self._start_requested = True
+            state = self.deepgram_session_state
+            if state == "closing":
+                if self._start_deadline is None:
+                    self._start_deadline = now + self._close_wait_seconds
+            elif state == "open":
+                # Close the current session first, then open the new one.
+                self._start_deadline = now + self._close_wait_seconds
+            self._cond.notify_all()
+
+    def request_stop(self) -> None:
+        clear_waiting = False
+        with self._cond:
+            self._command_generation += 1
+            clear_waiting = (
+                self.deepgram_session_state == "closing"
+                and self._desired_active
+            )
+            self._desired_active = False
+            self._start_requested = False
+            self._start_deadline = None
+            self._cond.notify_all()
+        if clear_waiting:
+            self._status("")
+
+    def shutdown(self, timeout: float = 6.0) -> None:
+        with self._cond:
+            self._shutdown = True
+            self._desired_active = False
+            self._start_requested = False
+            self._cond.notify_all()
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=timeout)
+
+    @property
+    def state(self) -> str:
+        with self._cond:
+            return self.deepgram_session_state
+
+    # -- controller loop ----------------------------------------------------
+
+    def _status(self, message: str) -> None:
+        if self._on_status is None:
+            return
+        try:
+            self._on_status(message)
+        except Exception:
+            LOGGER.exception("ASR status callback failed")
+
+    def _set_state_locked(self, state: str) -> None:
+        if self.deepgram_session_state == state:
+            return
+        LOGGER.info(
+            "Deepgram session state: %s -> %s",
+            self.deepgram_session_state,
+            state,
+        )
+        self.deepgram_session_state = state
+        self._cond.notify_all()
+
+    def _run(self) -> None:
+        while True:
+            action = ""
+            with self._cond:
+                while not action:
+                    if self._shutdown:
+                        return
+                    state = self.deepgram_session_state
+                    alive = self._listener.is_alive()
+                    now = time.monotonic()
+                    if state == "idle":
+                        if self._desired_active:
+                            action = "start"
+                        else:
+                            self._cond.wait(timeout=0.2)
+                    elif state == "open":
+                        if not alive:
+                            # Session ended on its own (error/close).
+                            self._set_state_locked("idle")
+                            self._desired_active = False
+                            self._start_requested = False
+                            self._start_deadline = None
+                            continue
+                        if not self._desired_active:
+                            action = "stop"
+                        elif self._start_requested:
+                            action = "restart"
+                        else:
+                            self._cond.wait(timeout=0.05)
+                    else:  # closing
+                        if not alive:
+                            self._set_state_locked("idle")
+                            if not self._desired_active:
+                                self._start_deadline = None
+                            continue
+                        if (
+                            self._desired_active
+                            and self._start_deadline is not None
+                        ):
+                            if now >= self._start_deadline:
+                                action = "force_close_start"
+                            else:
+                                self._cond.wait(
+                                    timeout=min(
+                                        0.05,
+                                        max(0.0, self._start_deadline - now),
+                                    )
+                                )
+                        else:
+                            self._cond.wait(timeout=0.05)
+
+            if action == "start":
+                self._start_session()
+            elif action in ("stop", "restart"):
+                self._stop_session(action == "restart")
+            elif action == "force_close_start":
+                self._force_close_for_start()
+
+    def _start_session(self) -> None:
+        with self._cond:
+            if self._shutdown:
+                return
+            if not self._desired_active or self.deepgram_session_state != "idle":
+                return
+            # Defensive: never open a second Deepgram WebSocket.
+            if self._listener.is_alive():
+                self._set_state_locked("closing")
+                if self._desired_active and self._start_deadline is None:
+                    self._start_deadline = (
+                        time.monotonic() + self._close_wait_seconds
+                    )
+                return
+            generation = self._command_generation
+            self._start_requested = False
+        started = bool(self._listener.start())
+        with self._cond:
+            if started:
+                self._start_deadline = None
+                self._set_state_locked("open")
+                if self._command_generation == generation:
+                    self._start_requested = False
+                elif self._desired_active and self._start_requested:
+                    # A new Start clicked while this session was opening:
+                    # close this one before opening another.
+                    if self._start_deadline is None:
+                        self._start_deadline = (
+                            time.monotonic() + self._close_wait_seconds
+                        )
+            else:
+                self._desired_active = False
+                self._start_requested = False
+                self._start_deadline = None
+                self._set_state_locked("idle")
+
+    def _stop_session(self, restart: bool) -> None:
+        with self._cond:
+            self._start_requested = False
+        self._listener.stop()
+        with self._cond:
+            if not self._listener.is_alive():
+                self._set_state_locked("idle")
+            else:
+                self._set_state_locked("closing")
+                if restart and self._desired_active:
+                    if self._start_deadline is None:
+                        self._start_deadline = (
+                            time.monotonic() + self._close_wait_seconds
+                        )
+            if not self._desired_active:
+                self._start_deadline = None
+
+    def _force_close_for_start(self) -> None:
+        LOGGER.warning(
+            "Deepgram session still closing after %.1fs; force-closing "
+            "the previous session",
+            self._close_wait_seconds,
+        )
+        self._listener.force_close()
+        closed = self._listener.wait_closed(1.0)
+        with self._cond:
+            if closed or not self._listener.is_alive():
+                self._set_state_locked("idle")
+                self._start_deadline = None
+            else:
+                # Never overlap sockets; retry shortly.
+                self._start_deadline = time.monotonic() + 1.0
+
+
 def run_headless(
-    model_dir: Optional[str] = None,
     device: Optional[int] = None,
     quiet: bool = False,
 ) -> int:
@@ -823,9 +1126,8 @@ def run_headless(
 
     Supported commands (one per line)::
 
-        START_RECORDING   open the Soniox realtime stream and microphone
+        START_RECORDING   open the Deepgram realtime stream
         STOP_RECORDING    end the ASR stream and release the microphone
-        SET_ASR_KEY       override the ASR credential (development)
         PING              reply with ``ZOE_EVENT: PONG``
 
     The microphone is opened lazily on the first START, so Zoe Studio starts
@@ -836,6 +1138,7 @@ def run_headless(
     accepted as aliases for older clients.
     """
     LOGGER.info("Zoe Engine starting in headless mode (stdin + WebSocket control).")
+    LOGGER.info("Cloud ASR: Deepgram Nova-3 (%s)", DEEPGRAM_MODEL)
     _log_paraphrase_status()
     print(
         "Zoe Engine started in headless mode. "
@@ -851,28 +1154,53 @@ def run_headless(
     )
     scanner = state.paraphrase_scanner
 
-    def on_partial(text: str) -> None:
-        # ASR partials are cumulative: the UI replaces the gray interim text.
-        # An empty string clears it at a turn boundary.
-        clean = phonetic_parser.normalize_text((text or "").strip())
+    def on_draft(text: str) -> None:
+        # Every cleaned Deepgram draft drives the gray live preview.  The live
+        # text is replaced on each update; an empty string clears it on commit.
+        clean = phonetic_parser.normalize_text(sanitize_transcript(text))
         bridge.broadcast({"type": "TRANSCRIPT_LIVE", "text": clean})
-        if clean:
-            # The scanner expects the complete current turn, which is exactly
-            # what a cumulative ASR partial carries.
-            scanner.feed_partial(clean)
-            # Detect a reference from the partial itself; do not wait for
-            # speechComplete. The settled turn suppresses the duplicate.
-            _maybe_emit_partial_reference(
-                state, clean, time.monotonic(), source="soniox"
+
+    def on_partial(text: str) -> None:
+        # Deepgram interim Results feed the partial path directly.  The
+        # deterministic parser still ignores very short fragments and strips
+        # trailing transcription noise before looking for a reference.
+        clean = _prepare_draft_text(text)
+        if not clean:
+            return
+        words = transcript_word_count(clean)
+        if words < 3:
+            LOGGER.debug(
+                "Filtered short Deepgram draft turn (%d words): %r", words, text
             )
+            return
+        clean = phonetic_parser.normalize_text(clean)
+        if not clean:
+            return
+        # The scanner expects the complete current turn, which is exactly
+        # what a cumulative ASR partial carries.
+        scanner.feed_partial(clean)
+        # Detect a reference from the partial itself; do not wait for
+        # speechComplete. The settled turn suppresses the duplicate.
+        _maybe_emit_partial_reference(
+            state, clean, time.monotonic(), source="deepgram"
+        )
 
     def on_final(text: str) -> None:
-        text = phonetic_parser.normalize_text((text or "").strip())
+        clean = _prepare_settled_text(text)
+        if not clean:
+            return
+        words_count = transcript_word_count(clean)
+        if words_count < 3:
+            LOGGER.debug(
+                "Filtered short Deepgram settled turn (%d words): %r",
+                words_count,
+                text,
+            )
+            return
+        text = phonetic_parser.normalize_text(clean)
         if not text:
             return
-        words: List[Word] = [
-            (word, 0.97) for word in text.split() if word
-        ]
+        words: List[Word] = [(word, 0.97) for word in text.split() if word]
         if not words:
             return
         # Each settled turn is new, so allow a repeated sentence to be
@@ -887,6 +1215,7 @@ def run_headless(
                 guess=[],
             ),
             state,
+            source="deepgram",
         )
         scanner.feed_final(text)
 
@@ -905,25 +1234,32 @@ def run_headless(
             LOGGER.info("ASR status: %s", message)
         bridge.broadcast({"type": "ASR_STATUS", "message": message or ""})
 
-    listener = SonioxListener(
+    deepgram_listener = DeepgramListener(
         on_partial=on_partial,
         on_final=on_final,
         on_state=on_state,
         on_error=on_error,
         on_status=on_status,
+        on_draft=on_draft,
         device=device,
         quiet=quiet,
     )
 
+    deepgram_controller = DeepgramSessionController(
+        deepgram_listener,
+        on_status=on_status,
+        close_wait_seconds=DEEPGRAM_SESSION_CLOSE_WAIT_SECONDS,
+    )
+    deepgram_controller.start()
+
     def handle_command(command: str) -> None:
         if command in {"START_RECORDING", "START_LISTENING"}:
-            listener.start()
+            deepgram_controller.request_start()
         elif command in {"STOP_RECORDING", "STOP_LISTENING"}:
-            listener.stop()
+            deepgram_controller.request_stop()
         elif command == "PING":
             _emit_event("PONG")
         elif command not in {
-            "SET_ASR_KEY",
             "SET_BIBLE_CONFIG",
             "GET_BIBLE_CONFIG",
             "SIMULATE_TRANSCRIPT",
@@ -950,20 +1286,10 @@ def run_headless(
             bridge.broadcast(
                 {"type": "BIBLE_CONFIG", **PARAPHRASE_MATCHER.status()}
             )
-        elif command == "SET_ASR_KEY":
-            key = message.get("apiKey") or message.get("api_key")
-            if isinstance(key, str):
-                listener.set_api_key(key)
-            bridge.broadcast(
-                {
-                    "type": "ASR_KEY_STATE",
-                    "configured": bool(listener.api_key),
-                }
-            )
         elif command == "SIMULATE_TRANSCRIPT":
             # Test hook: feed a sentence through the same settled-transcript
-            # path used by the ASR service. Useful for parser/UI verification without a
-            # cloud key; it never pretends to be live microphone audio.
+            # path used by the live ASR stream. Useful for parser/UI
+            # verification without microphone audio.
             text = str(message.get("text") or "").strip()
             if text:
                 LOGGER.info("Simulated transcript: %s", text)
@@ -1017,7 +1343,8 @@ def run_headless(
     except KeyboardInterrupt:
         LOGGER.info("Headless shutdown requested.")
     finally:
-        listener.shutdown()
+        deepgram_controller.shutdown()
+        deepgram_listener.shutdown()
         if state.paraphrase_scanner is not None:
             state.paraphrase_scanner.wait_for_pending(2.0)
             state.paraphrase_scanner.stop()
@@ -1055,8 +1382,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     print(
-        "Local ASR has been removed. Run with --headless; Zoe Studio streams "
-        "audio to Soniox realtime speech-to-text.",
+        "Run with --headless; Zoe Studio opens the Deepgram realtime stream "
+        "over the WebSocket bridge.",
         flush=True,
     )
     return 1

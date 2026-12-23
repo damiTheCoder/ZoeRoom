@@ -59,6 +59,10 @@ export function RecentDetectionsPanel({
                   .toLowerCase()
                   .includes("verse not found");
                 const direct = detection.kind === "direct";
+                const sourceLabel =
+                  detection.source === "paraphrase"
+                    ? "Phrase match"
+                    : "Deepgram ASR";
                 return (
                   <article
                     key={detection.id}
@@ -99,9 +103,7 @@ export function RecentDetectionsPanel({
                                 : "Detection"}
                           </span>
                           <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-zinc-600">
-                            {detection.source === "paraphrase"
-                              ? "Phrase match"
-                              : "Soniox ASR"}
+                            {sourceLabel}
                           </span>
                         </div>
                       </div>
@@ -193,7 +195,7 @@ export function RecentDetectionsPanel({
         <span>
           {detections.length
             ? `${detections.length} recent`
-            : "Soniox + local parser"}
+            : "Deepgram + local parser"}
         </span>
       </div>
     </Panel>

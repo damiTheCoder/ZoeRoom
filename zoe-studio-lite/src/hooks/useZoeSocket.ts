@@ -4,6 +4,9 @@ import type { TranscriptChunk } from "@/data/bible";
 export const ZOE_SOCKET_URL = "ws://127.0.0.1:17893";
 const RECONNECT_DELAY_MS = 1000;
 const MAX_SETTLED_CHUNKS = 200;
+// ASR partials can arrive many times per second; repaint the gray preview at
+// most every ~120 ms to keep the studio responsive during live speech.
+const LIVE_TRANSCRIPT_THROTTLE_MS = 120;
 
 export type ZoeSocketStatus = "connecting" | "open" | "closed";
 
@@ -60,7 +63,6 @@ type ZoeSocketMessage =
   | { type: "TRANSCRIPT_SETTLED"; text?: string }
   | { type: "ASR_ERROR"; message?: string }
   | { type: "ASR_STATUS"; message?: string }
-  | { type: "ASR_KEY_STATE"; configured?: boolean }
   | { type: "RECORDING_STARTED" }
   | ZoeDetectionMessage
   | ZoeDetectionCorrectionMessage
@@ -68,7 +70,11 @@ type ZoeSocketMessage =
   | BibleConfigMessage
   | { type: "AI_STATE"; listening?: boolean };
 
-type ZoeCommand = "START_LISTENING" | "STOP_LISTENING" | "START_RECORDING" | "STOP_RECORDING";
+type ZoeCommand =
+  | "START_LISTENING"
+  | "STOP_LISTENING"
+  | "START_RECORDING"
+  | "STOP_RECORDING";
 
 type UseZoeSocketOptions = {
   url?: string;
@@ -130,6 +136,8 @@ export function useZoeSocket({
   const connectRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
   const sequenceRef = useRef(0);
+  const pendingLiveRef = useRef<string | null>(null);
+  const liveFlushTimerRef = useRef<number | null>(null);
   const onDetectionRef = useRef(onDetection);
   const onDetectionCorrectionRef = useRef(onDetectionCorrection);
   const onSessionSummaryRef = useRef(onSessionSummary);
@@ -140,93 +148,134 @@ export function useZoeSocket({
     onSessionSummaryRef.current = onSessionSummary;
   }, [onDetection, onDetectionCorrection, onSessionSummary]);
 
-  const handleMessage = useCallback((raw: string) => {
-    let message: ZoeSocketMessage | null = null;
-    try {
-      message = JSON.parse(raw) as ZoeSocketMessage;
-    } catch {
-      return;
-    }
-    if (!message || typeof message !== "object" || !("type" in message)) return;
-
-    switch (message.type) {
-      case "TRANSCRIPT_LIVE": {
-        // ASR partials are cumulative: replace the gray interim text.
-        const text = typeof message.text === "string" ? message.text.trim() : "";
-        setLiveText(text);
-        if (text) setLiveTime(clockTime());
-        return;
-      }
-      case "TRANSCRIPT_SETTLED": {
-        const text = typeof message.text === "string" ? message.text.trim() : "";
-        setLiveText("");
-        if (!text) return;
-        sequenceRef.current += 1;
-        const chunk: TranscriptChunk = {
-          id: `zoe-settled-${sequenceRef.current}`,
-          time: clockTime(),
-          text,
-          settled: true,
-        };
-        setSettled((current) =>
-          [...current, chunk].slice(-MAX_SETTLED_CHUNKS),
-        );
-        return;
-      }
-      case "DETECTION": {
-        onDetectionRef.current?.(message);
-        return;
-      }
-      case "ASR_ERROR": {
-        setAsrError(
-          typeof message.message === "string"
-            ? message.message
-            : "Live transcription is unavailable.",
-        );
-        setAsrStatus("");
-        setListening(false);
-        setRecording(false);
-        setLiveText("");
-        return;
-      }
-      case "ASR_STATUS": {
-        setAsrStatus(
-          typeof message.message === "string" ? message.message : "",
-        );
-        return;
-      }
-      case "ASR_KEY_STATE": {
-        // A new session starts clean; stale ASR errors are confusing.
-        setAsrError(null);
-        return;
-      }
-      case "DETECTION_CORRECTION": {
-        onDetectionCorrectionRef.current?.(message);
-        return;
-      }
-      case "SESSION_SUMMARY": {
-        onSessionSummaryRef.current?.(message);
-        return;
-      }
-      case "RECORDING_STARTED": {
-        setRecording(true);
-        setAsrError(null);
-        return;
-      }
-      case "AI_STATE": {
-        const active = Boolean(message.listening);
-        setListening(active);
-        if (!active) setRecording(false);
-        return;
-      }
-      case "BIBLE_CONFIG": {
-        setBibleStatus(message);
-        return;
-      }
-      default:
-        return;
+  const cancelLiveFlush = useCallback(() => {
+    pendingLiveRef.current = null;
+    if (liveFlushTimerRef.current !== null) {
+      window.clearTimeout(liveFlushTimerRef.current);
+      liveFlushTimerRef.current = null;
     }
   }, []);
+
+  const flushLive = useCallback(() => {
+    const pending = pendingLiveRef.current;
+    pendingLiveRef.current = null;
+    if (liveFlushTimerRef.current !== null) {
+      window.clearTimeout(liveFlushTimerRef.current);
+      liveFlushTimerRef.current = null;
+    }
+    if (pending === null) return;
+    setLiveText(pending);
+    if (pending) setLiveTime(clockTime());
+  }, []);
+
+  // Coalesce bursty cumulative partials into a trailing update every 120 ms.
+  const queueLiveText = useCallback(
+    (text: string) => {
+      pendingLiveRef.current = text;
+      if (liveFlushTimerRef.current !== null) return;
+      liveFlushTimerRef.current = window.setTimeout(
+        flushLive,
+        LIVE_TRANSCRIPT_THROTTLE_MS,
+      );
+    },
+    [flushLive],
+  );
+
+  const handleMessage = useCallback(
+    (raw: string) => {
+      let message: ZoeSocketMessage | null = null;
+      try {
+        message = JSON.parse(raw) as ZoeSocketMessage;
+      } catch {
+        return;
+      }
+      if (!message || typeof message !== "object" || !("type" in message)) {
+        return;
+      }
+
+      switch (message.type) {
+        case "TRANSCRIPT_LIVE": {
+          // ASR partials are cumulative: replace the gray interim text.
+          const text =
+            typeof message.text === "string" ? message.text.trim() : "";
+          if (!text) {
+            cancelLiveFlush();
+            setLiveText("");
+            return;
+          }
+          queueLiveText(text);
+          return;
+        }
+        case "TRANSCRIPT_SETTLED": {
+          const text =
+            typeof message.text === "string" ? message.text.trim() : "";
+          cancelLiveFlush();
+          setLiveText("");
+          if (!text) return;
+          sequenceRef.current += 1;
+          const chunk: TranscriptChunk = {
+            id: `zoe-settled-${sequenceRef.current}`,
+            time: clockTime(),
+            text,
+            settled: true,
+          };
+          setSettled((current) =>
+            [...current, chunk].slice(-MAX_SETTLED_CHUNKS),
+          );
+          return;
+        }
+        case "DETECTION": {
+          onDetectionRef.current?.(message);
+          return;
+        }
+        case "ASR_ERROR": {
+          cancelLiveFlush();
+          setAsrError(
+            typeof message.message === "string"
+              ? message.message
+              : "Live transcription is unavailable.",
+          );
+          setAsrStatus("");
+          setListening(false);
+          setRecording(false);
+          setLiveText("");
+          return;
+        }
+        case "ASR_STATUS": {
+          setAsrStatus(
+            typeof message.message === "string" ? message.message : "",
+          );
+          return;
+        }
+        case "DETECTION_CORRECTION": {
+          onDetectionCorrectionRef.current?.(message);
+          return;
+        }
+        case "SESSION_SUMMARY": {
+          onSessionSummaryRef.current?.(message);
+          return;
+        }
+        case "RECORDING_STARTED": {
+          setRecording(true);
+          setAsrError(null);
+          return;
+        }
+        case "AI_STATE": {
+          const active = Boolean(message.listening);
+          setListening(active);
+          if (!active) setRecording(false);
+          return;
+        }
+        case "BIBLE_CONFIG": {
+          setBibleStatus(message);
+          return;
+        }
+        default:
+          return;
+      }
+    },
+    [cancelLiveFlush, queueLiveText],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -266,7 +315,7 @@ export function useZoeSocket({
 
       socket.onopen = () => {
         if (!mountedRef.current || socketRef.current !== socket) return;
-        // The config effect below pushes the current AI settings whenever the
+        // The config effect below pushes the current translation whenever the
         // status flips to "open", so reconnects are covered too.
         setReconnecting(false);
         setStatus("open");
@@ -290,6 +339,7 @@ export function useZoeSocket({
         setListening(false);
         setRecording(false);
         setAsrStatus("");
+        cancelLiveFlush();
         setLiveText("");
         scheduleReconnect();
       };
@@ -301,6 +351,7 @@ export function useZoeSocket({
     return () => {
       mountedRef.current = false;
       connectRef.current = null;
+      cancelLiveFlush();
       if (reconnectRef.current !== null) {
         window.clearTimeout(reconnectRef.current);
         reconnectRef.current = null;
@@ -309,7 +360,7 @@ export function useZoeSocket({
       socketRef.current = null;
       socket?.close();
     };
-  }, [url, handleMessage]);
+  }, [url, handleMessage, cancelLiveFlush]);
 
   const sendCommand = useCallback((command: ZoeCommand) => {
     const socket = socketRef.current;
@@ -385,18 +436,20 @@ export function useZoeSocket({
 
   const clearTranscript = useCallback(() => {
     setSettled([]);
+    cancelLiveFlush();
     setLiveText("");
-  }, []);
+  }, [cancelLiveFlush]);
 
   const refresh = useCallback(() => {
     setSettled([]);
+    cancelLiveFlush();
     setLiveText("");
     setAsrError(null);
     setAsrStatus("");
     setListening(false);
     setRecording(false);
     forceReconnect();
-  }, [forceReconnect]);
+  }, [cancelLiveFlush, forceReconnect]);
 
   const chunks = useMemo(() => {
     if (!liveText.trim()) return settled;

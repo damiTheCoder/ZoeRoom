@@ -10,6 +10,8 @@ interface ImportMetaEnv {
   readonly VITE_SUPABASE_URL?: string;
   /** Public anon/publishable key for the congregation live bridge. */
   readonly VITE_SUPABASE_ANON_KEY?: string;
+  /** YouVersion Platform App Key for the Church Edition online Bible reader. */
+  readonly VITE_YOUVERSION_APP_KEY?: string;
 }
 
 interface ImportMeta {

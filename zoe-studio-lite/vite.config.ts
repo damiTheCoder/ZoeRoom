@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import fs from "node:fs";
@@ -52,36 +52,79 @@ function splashHtmlPlugin(): Plugin {
 }
 
 // https://vite.dev/config/
-export default defineConfig(() => ({
-  define: {
-    __APP_VERSION__: JSON.stringify(appVersion),
-  },
-  plugins: [react(), tailwindcss(), splashHtmlPlugin()],
-  resolve: {
-    alias: {
-      "@": fileURLToPath(new URL("./src", import.meta.url)),
-    },
-  },
+export default defineConfig(({ mode }) => {
+  const isChurchBuild =
+    mode === "church" || process.env.VITE_CHURCH_EDITION === "true";
 
-  // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
-  //
-  // 1. prevent Vite from obscuring rust errors
-  clearScreen: false,
-  // 2. tauri expects a fixed port, fail if that port is not available
-  server: {
-    port: 1420,
-    strictPort: true,
-    host: host || false,
-    hmr: host
-      ? {
-          protocol: "ws",
-          host,
-          port: 1421,
-        }
-      : undefined,
-    watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+  // The Tauri Church build runs `vite build` in production mode, so Vite would
+  // not load `.env.church` on its own. Load it whenever the Church flag is set
+  // (from the build script, CI or `--mode church`) so the YouVersion App Key is
+  // available without requiring the caller to export it manually. Real
+  // environment variables always win over file values.
+  if (isChurchBuild) {
+    const churchEnv = loadEnv("church", process.cwd(), "VITE_");
+    for (const [key, value] of Object.entries(churchEnv)) {
+      if (process.env[key] === undefined) {
+        process.env[key] = value;
+      }
+    }
+  }
+
+  return {
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
     },
-  },
-}));
+    build: {
+      // esbuild is substantially faster than the default minifier and keeps
+      // the initial bundle small.
+      minify: "esbuild",
+    },
+    plugins: [react(), tailwindcss(), splashHtmlPlugin()],
+    resolve: {
+      alias: [
+        // Non-Church builds use a slim entry that never imports the Church-only
+        // YouVersion module, so the SDK cannot be emitted even as an unreferenced
+        // dynamic-import chunk when VITE_YOUVERSION_APP_KEY is present in env.
+        ...(isChurchBuild
+          ? []
+          : [
+              {
+                find: /^@\/components\/scripture-browser-panel$/,
+                replacement: fileURLToPath(
+                  new URL(
+                    "./src/components/scripture-browser-panel.paid.tsx",
+                    import.meta.url,
+                  ),
+                ),
+              },
+            ]),
+        {
+          find: "@",
+          replacement: fileURLToPath(new URL("./src", import.meta.url)),
+        },
+      ],
+    },
+
+    // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
+    //
+    // 1. prevent Vite from obscuring rust errors
+    clearScreen: false,
+    // 2. tauri expects a fixed port, fail if that port is not available
+    server: {
+      port: 1420,
+      strictPort: true,
+      host: host || false,
+      hmr: host
+        ? {
+            protocol: "ws",
+            host,
+            port: 1421,
+          }
+        : undefined,
+      watch: {
+        // 3. tell Vite to ignore watching `src-tauri`
+        ignored: ["**/src-tauri/**"],
+      },
+    },
+  };
+});

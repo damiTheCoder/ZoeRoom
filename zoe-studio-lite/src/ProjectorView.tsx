@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import logo from "@/assets/lite-room-logo.png";
 import { SlideMedia } from "@/components/slide-media";
+import { SlideCanvas } from "@/components/slide-canvas";
 import { GradientBackground } from "@/components/gradient-background";
 import { readableTextColor } from "@/data/media";
+import type { DeckSlide } from "@/lib/slide-deck";
 import { useTimerRemaining } from "@/hooks/useTimerRemaining";
 import { formatClock } from "@/lib/timer";
 import {
@@ -67,6 +69,41 @@ function SlideProjection({
 }: {
   payload: Extract<ProjectorPayload, { type: "SLIDE" }>;
 }) {
+  const hasDeck = Boolean(
+    payload.background || (payload.items && payload.items.length > 0),
+  );
+
+  if (hasDeck) {
+    const slide: DeckSlide = {
+      id: "projector",
+      section: payload.section ?? "",
+      background:
+        payload.background ?? {
+          type: "solid",
+          color: payload.backgroundColor || "#101014",
+          gradientFrom: "#101014",
+          gradientTo: "#1d2b4a",
+          gradientAngle: 160,
+          mediaPath: "",
+          mediaType: "",
+          mediaName: "",
+          animatedStyle: "liquid",
+          animatedColors: ["#1d4ed8", "#0f766e"],
+          animated: true,
+        },
+      items: payload.items ?? [],
+    };
+    return (
+      <div className="relative h-full w-full overflow-hidden">
+        <SlideCanvas
+          slide={slide}
+          context={{ title: payload.title }}
+          className="h-full w-full"
+        />
+      </div>
+    );
+  }
+
   const hasMedia = Boolean(payload.mediaPath && payload.mediaType);
   const hasText = Boolean(payload.title.trim() || payload.content.trim());
   const foreground =

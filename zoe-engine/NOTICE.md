@@ -1,25 +1,15 @@
 # Third-party notices
 
-## Historical ASR models (removed)
+## Speech-to-text
 
-Earlier phases used SenseVoiceSmall and a streaming Zipformer through
-sherpa-onnx. Those models and the sherpa-onnx runtime are no longer bundled or
-required; the engine uses Meta Muse Voice Transcribe for speech-to-text.
+Speech-to-text is provided by **Deepgram Nova-3** streaming transcription
+(`wss://api.deepgram.com/v1/listen`). No local ASR model, VAD model or
+inference runtime (Moonshine Voice, X-ASR/sherpa-onnx, Silero VAD, ONNX
+Runtime, Muse, SenseVoice) is bundled or required by Zoe Engine. Earlier
+phases used those components; their code, models and runtime dependencies have
+been removed.
 
-## Silero VAD
-
-The local speech gate uses the Silero VAD ONNX model, bundled at
-`models/silero_vad.onnx` (~2 MB).
-
-- Source: <https://github.com/snakers4/silero-vad>
-- License: MIT
-
-## ONNX Runtime
-
-The Silero model runs on **ONNX Runtime**.
-
-- Source: <https://github.com/microsoft/onnxruntime>
-- License: MIT
+- Deepgram: <https://deepgram.com/>
 
 ## PyInstaller
 
@@ -32,8 +22,9 @@ applications.
 
 ## Python dependencies
 
-`numpy`, `onnxruntime`, `sounddevice`, `requests`, `websockets` and `pytest`
-retain their own licenses. See the installed package metadata for details.
+`numpy`, `sounddevice` (PortAudio), `requests`, `websockets`, `certifi` and
+`pytest` retain their own licenses. See the installed package
+metadata for details.
 
 ## Historical Earlybird code
 

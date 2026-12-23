@@ -128,7 +128,7 @@ class PartialReferenceTests(unittest.TestCase):
         self.assertTrue(corrections, "no DETECTION_CORRECTION emitted")
         self.assertEqual(corrections[-1]["previous"], "John 3:16")
         self.assertEqual(corrections[-1]["reference"], "Genesis 1:1")
-        self.assertEqual(corrections[-1]["source"], "sensevoice")
+        self.assertEqual(corrections[-1]["source"], "deepgram")
 
     def test_streaming_growth_corrects_the_earlier_card(self):
         state = main.EngineState(quiet=True)
@@ -157,6 +157,21 @@ class PartialReferenceTests(unittest.TestCase):
         self.assertEqual(corrections[-1]["previous"], "John 3:6")
         self.assertEqual(corrections[-1]["reference"], "John 3:16")
         self.assertEqual(corrections[-1]["source"], "streaming")
+
+    def test_trailing_noise_is_removed_from_settled_text(self):
+        base = "Turn with me to First Corinthians chapter five verse seventeen"
+        for noise in ("Mm.", "1st.", "Lord Jesus.", "Verse first."):
+            self.assertEqual(
+                main._prepare_settled_text(f"{base} {noise}"), base
+            )
+            self.assertEqual(
+                main._prepare_settled_text(f"{base}. {noise}"), f"{base}."
+            )
+        self.assertEqual(main._prepare_settled_text("Mm. 1st."), "")
+
+    def test_short_draft_noise_is_empty(self):
+        for noise in ("Mm.", "1st.", "Lord Jesus.", "Verse first."):
+            self.assertEqual(main._prepare_draft_text(noise), "")
 
     def test_final_without_reference_removes_streaming_card(self):
         state = main.EngineState(quiet=True)

@@ -1,6 +1,7 @@
 import { convertFileSrc, isTauri } from "@tauri-apps/api/core";
 import { emitTo, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import type { SlideBackground, SlideItem } from "@/lib/slide-deck";
 
 export const PROJECTOR_LABEL = "projector";
 export const PROJECTOR_CONTENT_EVENT = "push_content";
@@ -33,6 +34,10 @@ export type ProjectorSlide = {
   mediaPath?: string;
   mediaType?: "image" | "video" | "";
   mediaName?: string;
+  /** Phase 60 deck items and background; absent for legacy slides. */
+  items?: SlideItem[];
+  background?: SlideBackground;
+  section?: string;
 };
 
 export type ProjectorSong = {
@@ -86,18 +91,36 @@ const getOutboundChannel = () => {
   return outboundChannel;
 };
 
-const writeState = (state: ProjectorState) => {
-  try {
-    localStorage.setItem(PROJECTOR_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // localStorage can be unavailable in restricted contexts.
+// Last state persisted for each channel. Repeated identical writes skip both
+// localStorage/broadcast and native event emission; projector-ready syncs
+// pass `force` to re-send without rewriting storage.
+let lastStateKey: string | null = null;
+let lastBackgroundKey: string | null = null;
+
+/**
+ * Persist a projector state and broadcast it to browser preview tabs. Returns
+ * whether the state should also be emitted to the native projector window.
+ */
+const writeState = (state: ProjectorState, force = false) => {
+  const key = JSON.stringify(state);
+  const changed = key !== lastStateKey;
+
+  if (changed) {
+    lastStateKey = key;
+    try {
+      localStorage.setItem(PROJECTOR_STORAGE_KEY, key);
+    } catch {
+      // localStorage can be unavailable in restricted contexts.
+    }
+
+    try {
+      getOutboundChannel()?.postMessage(state);
+    } catch {
+      // BroadcastChannel is a best-effort fallback for the browser preview.
+    }
   }
 
-  try {
-    getOutboundChannel()?.postMessage(state);
-  } catch {
-    // BroadcastChannel is a best-effort fallback for the browser preview.
-  }
+  return changed || force;
 };
 
 const isPayload = (value: unknown): value is ProjectorPayload => {
@@ -141,22 +164,31 @@ export const readProjectorBackground = (): ProjectorBackground | null => {
 
 export const setProjectorBackground = async (
   background: ProjectorBackground,
+  options?: { force?: boolean },
 ) => {
-  try {
-    localStorage.setItem(
-      PROJECTOR_BACKGROUND_STORAGE_KEY,
-      JSON.stringify(background),
-    );
-  } catch {
-    // localStorage can be unavailable in restricted contexts.
+  const key = JSON.stringify(background);
+  const changed = key !== lastBackgroundKey;
+
+  if (changed) {
+    lastBackgroundKey = key;
+    try {
+      localStorage.setItem(PROJECTOR_BACKGROUND_STORAGE_KEY, key);
+    } catch {
+      // localStorage can be unavailable in restricted contexts.
+    }
   }
+
+  if (!changed && !options?.force) return;
 
   await emit(PROJECTOR_BACKGROUND_EVENT, background);
 };
 
 /** Update the projector without forcing it on screen (used for live syncs). */
-export const updateProjectorContent = async (payload: ProjectorPayload) => {
-  writeState({ kind: "content", payload });
+export const updateProjectorContent = async (
+  payload: ProjectorPayload,
+  options?: { force?: boolean },
+) => {
+  if (!writeState({ kind: "content", payload }, options?.force)) return;
   await emit(PROJECTOR_CONTENT_EVENT, payload);
 };
 
@@ -226,19 +258,23 @@ export const showProjector = async () => {
   }
 };
 
-export const presentOnProjector = async (payload: ProjectorPayload) => {
-  writeState({ kind: "content", payload });
+export const presentOnProjector = async (
+  payload: ProjectorPayload,
+  options?: { force?: boolean },
+) => {
+  const shouldEmit = writeState({ kind: "content", payload }, options?.force);
   await showProjector();
+  if (!shouldEmit) return;
   await emit(PROJECTOR_CONTENT_EVENT, payload);
 };
 
-export const blackProjector = async () => {
-  writeState({ kind: "black" });
+export const blackProjector = async (options?: { force?: boolean }) => {
+  if (!writeState({ kind: "black" }, options?.force)) return;
   await emit(PROJECTOR_BLACK_EVENT);
 };
 
-export const clearProjector = async () => {
-  writeState({ kind: "clear" });
+export const clearProjector = async (options?: { force?: boolean }) => {
+  if (!writeState({ kind: "clear" }, options?.force)) return;
   await emit(PROJECTOR_CLEAR_EVENT);
 };
 

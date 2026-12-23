@@ -34,6 +34,7 @@ import type {
   ProjectorPayload,
 } from "@/lib/projector";
 import { SlideMedia } from "@/components/slide-media";
+import { SlideCanvas } from "@/components/slide-canvas";
 import { subscribeVerseDragOver } from "@/lib/verseDrag";
 
 type MainOutputPanelProps = {
@@ -211,45 +212,62 @@ export function MainOutputPanel({
             </div>
           ) : payload?.type === "SLIDE" ? (
             <>
-              <div
-                className="absolute inset-0"
-                style={{ backgroundColor: payload.backgroundColor }}
-              />
-              {slideHasMedia ? (
-                <SlideMedia
-                  path={payload.mediaPath ?? ""}
-                  type={payload.mediaType ?? ""}
-                  className="absolute inset-0 h-full w-full object-contain"
-                />
-              ) : null}
-              {slideHasMedia && slideHasText ? (
-                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/45" />
-              ) : null}
-              {!slideHasMedia ? (
-                <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_120%,rgba(255,255,255,0.16),transparent_58%)]" />
-              ) : null}
-
-              {slideHasMedia && !slideHasText ? null : (
-                <div className="relative flex h-full flex-col justify-center px-4 py-3 text-center">
-                  <div
-                    className="text-[9px] font-bold uppercase tracking-[0.24em] opacity-60"
-                    style={{ color: slideForeground }}
-                  >
-                    Custom slide
-                  </div>
-                  <p
-                    className="mt-1 line-clamp-2 text-[15px] font-bold leading-[1.15] tracking-[-0.02em]"
-                    style={{ color: slideForeground }}
-                  >
-                    {payload.title || "Untitled slide"}
-                  </p>
-                  <p
-                    className="mt-1 line-clamp-3 whitespace-pre-wrap text-[10px] font-medium leading-[1.4] opacity-90"
-                    style={{ color: slideForeground }}
-                  >
-                    {payload.content}
-                  </p>
+              {payload.background && payload.items ? (
+                <div className="absolute inset-0">
+                  <SlideCanvas
+                    slide={{
+                      id: "main-output",
+                      section: payload.section ?? "",
+                      background: payload.background,
+                      items: payload.items,
+                    }}
+                    context={{ title: payload.title }}
+                    className="h-full w-full"
+                  />
                 </div>
+              ) : (
+                <>
+                  <div
+                    className="absolute inset-0"
+                    style={{ backgroundColor: payload.backgroundColor }}
+                  />
+                  {slideHasMedia ? (
+                    <SlideMedia
+                      path={payload.mediaPath ?? ""}
+                      type={payload.mediaType ?? ""}
+                      className="absolute inset-0 h-full w-full object-contain"
+                    />
+                  ) : null}
+                  {slideHasMedia && slideHasText ? (
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/45" />
+                  ) : null}
+                  {!slideHasMedia ? (
+                    <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_120%,rgba(255,255,255,0.16),transparent_58%)]" />
+                  ) : null}
+
+                  {slideHasMedia && !slideHasText ? null : (
+                    <div className="relative flex h-full flex-col justify-center px-4 py-3 text-center">
+                      <div
+                        className="text-[9px] font-bold uppercase tracking-[0.24em] opacity-60"
+                        style={{ color: slideForeground }}
+                      >
+                        Custom slide
+                      </div>
+                      <p
+                        className="mt-1 line-clamp-2 text-[15px] font-bold leading-[1.15] tracking-[-0.02em]"
+                        style={{ color: slideForeground }}
+                      >
+                        {payload.title || "Untitled slide"}
+                      </p>
+                      <p
+                        className="mt-1 line-clamp-3 whitespace-pre-wrap text-[10px] font-medium leading-[1.4] opacity-90"
+                        style={{ color: slideForeground }}
+                      >
+                        {payload.content}
+                      </p>
+                    </div>
+                  )}
+                </>
               )}
 
               <div className="absolute right-2.5 top-2.5 flex items-center gap-1 rounded-full border border-white/15 bg-black/15 px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-[0.16em] text-white/80 backdrop-blur-sm">

@@ -1,14 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
+import type {
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+  RefObject,
+} from "react";
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
   Database,
+  Globe2,
   HardDrive,
   Loader2,
+  RotateCw,
   Search,
   Tags,
   Zap,
@@ -35,10 +42,218 @@ import {
   type Translation,
   type Verse,
 } from "@/data/bible";
+import { IS_CHURCH_EDITION } from "@/lib/edition";
 import { emitVerseDragOver } from "@/lib/verseDrag";
 
 const DRAG_PREVIEW_MAX_CHARS = 120;
 const DRAG_THRESHOLD = 6;
+
+export type YouVersionVersionOption = {
+  id: number;
+  shortName: string;
+  title: string;
+};
+
+export type YouVersionPanelBinding = {
+  configured: boolean;
+  selectedVersion: YouVersionVersionOption | null;
+  englishVersions: YouVersionVersionOption[];
+  loading: boolean;
+  error: string | null;
+  onSelectVersion: (version: YouVersionVersionOption) => void;
+  onRetry: () => void;
+  reader: ReactNode;
+};
+
+type VersionPickerProps = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  triggerLabel: string;
+  installedTranslations: ScriptureBrowserPanelProps["installedTranslations"];
+  translationId: string;
+  selectedYouVersion: YouVersionVersionOption | null;
+  youVersion?: YouVersionPanelBinding;
+  onTranslationChange: (translationId: string) => void;
+  onClose: () => void;
+};
+
+function VersionPicker({
+  open,
+  onOpenChange,
+  triggerLabel,
+  installedTranslations,
+  translationId,
+  selectedYouVersion,
+  youVersion,
+  onTranslationChange,
+  onClose,
+}: VersionPickerProps) {
+  const renderYouVersionItem = (option: YouVersionVersionOption) => {
+    const selected = selectedYouVersion?.id === option.id;
+    return (
+      <CommandItem
+        key={`youversion-${option.id}`}
+        value={`${option.shortName} ${option.title} ${option.id} youversion`}
+        onSelect={() => {
+          youVersion?.onSelectVersion(option);
+          onClose();
+        }}
+        className={cn(
+          "gap-2 px-2 py-2 text-[12px]",
+          selected && "text-orange-200",
+        )}
+      >
+        <Check
+          className={cn(
+            "size-3 shrink-0",
+            selected ? "opacity-100" : "opacity-0",
+          )}
+        />
+        <span className="w-16 shrink-0 truncate font-bold uppercase tracking-[0.08em]">
+          {option.shortName}
+        </span>
+        <span className="truncate text-zinc-500">{option.title}</span>
+        <Globe2 className="ml-auto size-2.5 shrink-0 text-orange-400/60" />
+      </CommandItem>
+    );
+  };
+
+  const retryItem = youVersion ? (
+    <CommandItem
+      value="retry youversion versions"
+      onSelect={() => youVersion.onRetry()}
+      className="gap-2 px-2 py-1.5 text-[11px] text-zinc-400"
+    >
+      <RotateCw className="size-3 shrink-0 text-orange-400" />
+      Retry loading YouVersion versions
+    </CommandItem>
+  ) : null;
+
+  const hasYouVersion =
+    Boolean(youVersion) && youVersion!.englishVersions.length > 0;
+
+  return (
+    <Popover open={open} onOpenChange={onOpenChange}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          role="combobox"
+          aria-expanded={open}
+          aria-label="Choose Bible translation or YouVersion version"
+          className="flex h-8 w-[124px] shrink-0 items-center justify-between gap-1 rounded-md border border-[#2e2e33] bg-[#18181b] px-2.5 text-[12px] font-bold uppercase tracking-[0.1em] text-zinc-300 transition-colors hover:bg-[#1d1d21]"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            {selectedYouVersion ? (
+              <Globe2 className="size-3 shrink-0 text-orange-400" />
+            ) : null}
+            <span className="truncate">{triggerLabel}</span>
+          </span>
+          <ChevronsUpDown className="size-3 shrink-0 text-zinc-600" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={6}
+        avoidCollisions={false}
+        className="z-[100] max-h-[min(60vh,440px)] w-[340px] overflow-y-auto border-[#27272a] p-0 shadow-2xl shadow-black/70"
+      >
+        <Command>
+          <CommandInput
+            placeholder="Search translations and versions…"
+            autoFocus
+          />
+          <CommandList className="max-h-[min(320px,50vh)]">
+            <CommandEmpty>No translation or version found.</CommandEmpty>
+            <CommandGroup heading="Installed translations">
+              {installedTranslations.map((option) => {
+                const selected =
+                  !selectedYouVersion && option.id === translationId;
+                return (
+                  <CommandItem
+                    key={option.id}
+                    value={`${option.shortName} ${option.name} ${option.id}`}
+                    onSelect={() => {
+                      onTranslationChange(option.id);
+                      onClose();
+                    }}
+                    className={cn(
+                      "gap-2 px-2 py-2 text-[12px]",
+                      selected && "text-orange-200",
+                    )}
+                  >
+                    <Check
+                      className={cn(
+                        "size-3 shrink-0",
+                        selected ? "opacity-100" : "opacity-0",
+                      )}
+                    />
+                    <span className="w-14 shrink-0 truncate font-bold uppercase tracking-[0.08em]">
+                      {option.shortName}
+                    </span>
+                    <span className="truncate text-zinc-500">
+                      {option.name}
+                    </span>
+                  </CommandItem>
+                );
+              })}
+            </CommandGroup>
+
+            {youVersion ? (
+              !youVersion.configured ? (
+                <CommandGroup heading="YouVersion (online)">
+                  <CommandItem
+                    disabled
+                    value="youversion not configured"
+                    className="gap-2 px-2 py-2 text-[11px] text-zinc-500"
+                  >
+                    <AlertTriangle className="size-3 shrink-0 text-amber-400" />
+                    Add VITE_YOUVERSION_APP_KEY to enable online versions
+                  </CommandItem>
+                </CommandGroup>
+              ) : hasYouVersion ? (
+                <>
+                  <CommandGroup
+                    heading={`YouVersion · English${youVersion.loading ? " …" : ""}`}
+                  >
+                    {youVersion.englishVersions.map(renderYouVersionItem)}
+                  </CommandGroup>
+                  {youVersion.error ? retryItem : null}
+                </>
+              ) : youVersion.loading ? (
+                <CommandGroup heading="YouVersion · Online">
+                  <div className="flex items-center gap-2 px-2 py-2 text-[11px] text-zinc-500">
+                    <Loader2 className="size-3 shrink-0 animate-spin text-orange-400" />
+                    Loading YouVersion versions…
+                  </div>
+                </CommandGroup>
+              ) : youVersion.error ? (
+                <CommandGroup heading="YouVersion · Online">
+                  <div className="flex items-start gap-2 px-2 py-2 text-[11px] leading-snug text-amber-300/80">
+                    <AlertTriangle className="mt-0.5 size-3 shrink-0" />
+                    <span className="min-w-0">
+                      YouVersion versions unavailable
+                      <span className="mt-0.5 block truncate text-zinc-600">
+                        {youVersion.error}
+                      </span>
+                    </span>
+                  </div>
+                  {retryItem}
+                </CommandGroup>
+              ) : (
+                <CommandGroup heading="YouVersion · Online">
+                  <div className="px-2 py-2 text-[11px] text-zinc-500">
+                    No YouVersion versions available for this App Key.
+                  </div>
+                </CommandGroup>
+              )
+            ) : null}
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 function buildDragPreview(verse: Verse, translation: Translation) {
   const preview = document.createElement("div");
@@ -80,7 +295,7 @@ function buildDragPreview(verse: Verse, translation: Translation) {
   return preview;
 }
 
-type ScriptureBrowserPanelProps = {
+export type ScriptureBrowserPanelProps = {
   verses: Verse[];
   selectedVerse: Verse;
   translation: Translation;
@@ -113,7 +328,7 @@ type ScriptureBrowserPanelProps = {
   className?: string;
 };
 
-export function ScriptureBrowserPanel({
+export function ScriptureBrowserPanelCore({
   verses,
   selectedVerse,
   translation,
@@ -140,7 +355,8 @@ export function ScriptureBrowserPanel({
   onPresentVerse,
   onAddToQueue,
   className,
-}: ScriptureBrowserPanelProps) {
+  youVersion,
+}: ScriptureBrowserPanelProps & { youVersion?: YouVersionPanelBinding }) {
   const activeRowRef = useRef<HTMLButtonElement>(null);
   const [translationOpen, setTranslationOpen] = useState(false);
   const suppressClickRef = useRef(false);
@@ -302,65 +518,52 @@ export function ScriptureBrowserPanel({
         behavior: "auto",
       });
     }
-  }, [selectedVerse.id]);
+  }, [selectedVerse.id, verses]);
+
+  const selectedYouVersion = youVersion?.selectedVersion ?? null;
+  const versionPicker = (
+    <VersionPicker
+      open={translationOpen}
+      onOpenChange={setTranslationOpen}
+      triggerLabel={selectedYouVersion ? selectedYouVersion.shortName : translation}
+      installedTranslations={installedTranslations}
+      translationId={translationId}
+      selectedYouVersion={selectedYouVersion}
+      youVersion={youVersion}
+      onTranslationChange={onTranslationChange}
+      onClose={() => setTranslationOpen(false)}
+    />
+  );
+
+  if (selectedYouVersion) {
+    return (
+      <Panel className={cn("flex flex-col", className)}>
+        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[#27272a] bg-[#101012] px-2.5">
+          {versionPicker}
+          <div className="flex min-w-0 flex-1 items-center gap-2 pl-1">
+            <Globe2 className="size-3.5 shrink-0 text-orange-400" />
+            <span className="truncate text-[13px] font-semibold text-zinc-200">
+              {selectedYouVersion.title}
+            </span>
+            <span className="hidden shrink-0 rounded border border-[#2e2e33] bg-[#1a1a1d] px-1 py-0.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-zinc-500 sm:inline">
+              YouVersion · Online
+            </span>
+          </div>
+          <span className="ml-auto shrink-0 text-[10px] font-medium uppercase tracking-[0.12em] text-zinc-600">
+            Read-only · No sign-in
+          </span>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col bg-[#0b0b0d]">
+          {youVersion?.reader}
+        </div>
+      </Panel>
+    );
+  }
 
   return (
     <Panel className={cn("flex flex-col", className)}>
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-[#27272a] bg-[#101012] px-2.5">
-        <Popover open={translationOpen} onOpenChange={setTranslationOpen}>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              role="combobox"
-              aria-expanded={translationOpen}
-              aria-label="Choose Bible translation"
-              className="flex h-8 w-[112px] shrink-0 items-center justify-between gap-1 rounded-md border border-[#2e2e33] bg-[#18181b] px-2.5 text-[12px] font-bold uppercase tracking-[0.1em] text-zinc-300 transition-colors hover:bg-[#1d1d21]"
-            >
-              <span className="truncate">{translation}</span>
-              <ChevronsUpDown className="size-3 shrink-0 text-zinc-600" />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent className="w-[300px] border-[#27272a] p-0">
-            <Command>
-              <CommandInput placeholder="Search translations…" autoFocus />
-              <CommandList>
-                <CommandEmpty>No translation found.</CommandEmpty>
-                <CommandGroup heading="Installed translations">
-                  {installedTranslations.map((option) => {
-                    const selected = option.id === translationId;
-                    return (
-                      <CommandItem
-                        key={option.id}
-                        value={`${option.shortName} ${option.name} ${option.id}`}
-                        onSelect={() => {
-                          onTranslationChange(option.id);
-                          setTranslationOpen(false);
-                        }}
-                        className={cn(
-                          "gap-2 px-2 py-2 text-[12px]",
-                          selected && "text-orange-200",
-                        )}
-                      >
-                        <Check
-                          className={cn(
-                            "size-3 shrink-0",
-                            selected ? "opacity-100" : "opacity-0",
-                          )}
-                        />
-                        <span className="w-14 shrink-0 font-bold uppercase tracking-[0.08em]">
-                          {option.shortName}
-                        </span>
-                        <span className="truncate text-zinc-500">
-                          {option.name}
-                        </span>
-                      </CommandItem>
-                    );
-                  })}
-                </CommandGroup>
-              </CommandList>
-            </Command>
-          </PopoverContent>
-        </Popover>
+        {versionPicker}
 
         <div className="flex shrink-0 items-center rounded-md border border-[#2e2e33] bg-[#18181b] p-0.5">
           <button
@@ -416,7 +619,7 @@ export function ScriptureBrowserPanel({
               }
             }}
             placeholder="REV22 10 or JN3 16"
-            title={searchError ? "Verse not found" : undefined}
+            title={searchError ? (searchStatus ?? "Verse not found") : undefined}
             className={cn(
               "h-8 border-[#2e2e33] bg-[#18181b] pl-7 pr-12 text-[12px] text-zinc-200 placeholder:text-zinc-600 focus-visible:border-blue-500/40 focus-visible:ring-blue-500/15",
               autoPresent &&
@@ -433,8 +636,8 @@ export function ScriptureBrowserPanel({
             </span>
           )}
           {searchError ? (
-            <span className="pointer-events-none absolute left-0 top-9 z-30 whitespace-nowrap rounded-md border border-red-500/30 bg-[#1a0d0f] px-2 py-1 text-[11px] font-medium text-red-300 shadow-lg">
-              Verse not found
+            <span className="pointer-events-none absolute left-0 top-9 z-30 max-w-[min(420px,70vw)] truncate rounded-md border border-red-500/30 bg-[#1a0d0f] px-2 py-1 text-[11px] font-medium text-red-300 shadow-lg">
+              {searchStatus ?? "Verse not found"}
             </span>
           ) : null}
         </div>
@@ -462,8 +665,16 @@ export function ScriptureBrowserPanel({
         </div>
       </div>
 
-      <div className="flex h-6 shrink-0 items-center border-b border-[#27272a] bg-[#0d0d0f] px-4 text-[10px] font-medium tracking-[0.02em] text-zinc-600">
-        Type Book+Chapter, Space, Verse. Example: REV22 10
+      <div className="flex h-7 shrink-0 items-center justify-between gap-3 border-b border-[#27272a] bg-[#0d0d0f] px-3 text-[10px] font-medium tracking-[0.02em] text-zinc-600">
+        <span className="truncate">
+          Type Book+Chapter, Space, Verse. Example: REV22 10
+        </span>
+        {IS_CHURCH_EDITION ? (
+          <span className="hidden shrink-0 items-center gap-1 pl-2 uppercase tracking-[0.1em] text-zinc-600 sm:flex">
+            <Globe2 className="size-2.5" />
+            YouVersion versions in translation menu
+          </span>
+        ) : null}
       </div>
 
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[#27272a] px-4">

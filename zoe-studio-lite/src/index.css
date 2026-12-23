@@ -605,10 +605,28 @@
   }
 }
 
+@keyframes slide-line-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(0.35em);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.slide-line-reveal {
+  animation: slide-line-reveal 0.45s ease-out both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .zoe-blob,
   .zoe-warp,
-  .zoe-glass {
+  .zoe-glass,
+  .slide-line-reveal {
     animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
 }

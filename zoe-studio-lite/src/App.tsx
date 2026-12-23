@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { emit } from "@tauri-apps/api/event";
@@ -10,19 +10,17 @@ import { LiveTranscriptPanel } from "@/components/panels/live-transcript-panel";
 import { RecentDetectionsPanel } from "@/components/panels/recent-detections-panel";
 import { LiveDisplayPanel } from "@/components/panels/live-display-panel";
 import { MainOutputPanel } from "@/components/panels/main-output-panel";
-import { ScriptureBrowserPanel } from "@/components/panels/scripture-browser-panel";
+import { ScriptureBrowserPanel } from "@/components/scripture-browser-panel";
 import { PreviewPanel } from "@/components/panels/preview-panel";
-import { SlidesListPanel } from "@/components/panels/slides-list-panel";
-import { SlideEditorPanel } from "@/components/panels/slide-editor-panel";
-import { SongsListPanel } from "@/components/panels/songs-list-panel";
-import { SongEditorPanel } from "@/components/panels/song-editor-panel";
-import { TimerPanel } from "@/components/panels/timer-panel";
-import { BackgroundsPanel } from "@/components/panels/backgrounds-panel";
 import { VersionManager } from "@/components/version-manager";
 import { HardLockModal } from "@/components/hard-lock-modal";
 import { generateRoomCode, useBroadcast } from "@/hooks/useBroadcast";
 import { useWallet } from "@/hooks/useWallet";
-import { IS_CHURCH_EDITION } from "@/lib/edition";
+import {
+  CHURCH_BIBLE_SOURCE_KEY,
+  IS_CHURCH_EDITION,
+  type BibleSourcePreference,
+} from "@/lib/edition";
 import { readTokenHours } from "@/lib/activation-token";
 import {
   SEED_TRANSLATION,
@@ -44,6 +42,19 @@ import {
   type SlideDraft,
   type SlideMedia,
 } from "@/data/media";
+import {
+  cloneSlideDocument,
+  deckFromSlide,
+  deckFromText,
+  deckPlainText,
+  deckTitleFromText,
+  emptyDeck,
+  parseSlideDocument,
+  serializeSlideDocument,
+  type DeckSlide,
+  type SlideDocument,
+} from "@/lib/slide-deck";
+import type { NewSlideRequest } from "@/components/new-slide-dialog";
 
 import { useBible } from "@/hooks/use-bible";
 import { useCountdown } from "@/hooks/useCountdown";
@@ -89,6 +100,55 @@ const LOADING_VERSE: Verse = {
   text: "Loading scripture…",
 };
 
+// Media and utility tabs are split into lazy chunks so the initial Scriptures
+// workspace stays small and fast to open.
+const SlidesListPanel = lazy(() =>
+  import("@/components/panels/slides-list-panel").then((module) => ({
+    default: module.SlidesListPanel,
+  })),
+);
+const SlideEditorPanel = lazy(() =>
+  import("@/components/panels/slide-editor-panel").then((module) => ({
+    default: module.SlideEditorPanel,
+  })),
+);
+const SongsListPanel = lazy(() =>
+  import("@/components/panels/songs-list-panel").then((module) => ({
+    default: module.SongsListPanel,
+  })),
+);
+const SongEditorPanel = lazy(() =>
+  import("@/components/panels/song-editor-panel").then((module) => ({
+    default: module.SongEditorPanel,
+  })),
+);
+const TimerPanel = lazy(() =>
+  import("@/components/panels/timer-panel").then((module) => ({
+    default: module.TimerPanel,
+  })),
+);
+const BackgroundsPanel = lazy(() =>
+  import("@/components/panels/backgrounds-panel").then((module) => ({
+    default: module.BackgroundsPanel,
+  })),
+);
+const NewSlideDialog = lazy(() =>
+  import("@/components/new-slide-dialog").then((module) => ({
+    default: module.NewSlideDialog,
+  })),
+);
+
+const readBibleSourcePreference = (): BibleSourcePreference => {
+  if (!IS_CHURCH_EDITION) return "offline";
+  try {
+    const stored = localStorage.getItem(CHURCH_BIBLE_SOURCE_KEY);
+    if (stored === "online" || stored === "offline") return stored;
+  } catch {
+    // Storage can be unavailable; fall back to the online default.
+  }
+  return "online";
+};
+
 const SUBSCRIPTION_URL = "https://paystack.shop/pay/79rwwcpkrb";
 
 const initialTab = (): StudioTab => {
@@ -105,6 +165,18 @@ function App() {
   const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
   const [live, setLive] = useState(true);
   const [blackout, setBlackout] = useState(false);
+  const [bibleSource, setBibleSource] = useState<BibleSourcePreference>(
+    readBibleSourcePreference,
+  );
+
+  useEffect(() => {
+    if (!IS_CHURCH_EDITION) return;
+    try {
+      localStorage.setItem(CHURCH_BIBLE_SOURCE_KEY, bibleSource);
+    } catch {
+      // Storage can be unavailable; the in-memory preference still works.
+    }
+  }, [bibleSource]);
 
   const versions = useVersions();
   const [selectedTranslationId, setSelectedTranslationId] = useState(
@@ -195,6 +267,9 @@ function App() {
   const [subscriptionBusy, setSubscriptionBusy] = useState(false);
   const [selectedSlideId, setSelectedSlideId] = useState<number | null>(null);
   const [slideDraft, setSlideDraft] = useState<SlideDraft | null>(null);
+  const [slideSearch, setSlideSearch] = useState("");
+  const [newSlideOpen, setNewSlideOpen] = useState(false);
+  const [newSlideInitialText, setNewSlideInitialText] = useState("");
   const [selectedSongId, setSelectedSongId] = useState<number | null>(null);
   const [songDraft, setSongDraft] = useState<SongDraft | null>(null);
   const [songSearch, setSongSearch] = useState("");
@@ -234,6 +309,7 @@ function App() {
     id: number;
     draft: SlideDraft;
   } | null>(null);
+  const quickSlideFromClipboardRef = useRef<() => void>(() => {});
   const pendingSongSaveRef = useRef<{
     id: number;
     draft: SongDraft;
@@ -279,6 +355,11 @@ function App() {
       hadSearchRef.current = false;
       setSearchMatchKind(null);
       setSearchStatus(null);
+      setSearchError(false);
+      if (searchErrorTimerRef.current !== null) {
+        window.clearTimeout(searchErrorTimerRef.current);
+        searchErrorTimerRef.current = null;
+      }
       setSearchResults(null);
       setSearching(false);
       setListTitle("Genesis 1");
@@ -306,7 +387,13 @@ function App() {
 
         if (result?.kind === "missing") {
           setSearchError(true);
+          setSearchResults([]);
           setSearchMatchKind(null);
+          setCurrentChapter({
+            book: result.book,
+            chapter: result.chapter,
+          });
+          setListTitle(result.reference);
           setSearchStatus(`Verse not found · ${result.reference}`);
           if (searchErrorTimerRef.current !== null) {
             window.clearTimeout(searchErrorTimerRef.current);
@@ -314,12 +401,16 @@ function App() {
           searchErrorTimerRef.current = window.setTimeout(() => {
             setSearchError(false);
             searchErrorTimerRef.current = null;
-          }, 1600);
+          }, 2600);
           return;
         }
 
         if (!result || result.kind === "empty" || result.verses.length === 0) {
           setSearchError(false);
+          if (searchErrorTimerRef.current !== null) {
+            window.clearTimeout(searchErrorTimerRef.current);
+            searchErrorTimerRef.current = null;
+          }
           setSearchResults([]);
           setSearchMatchKind(null);
           setListTitle(`Search · “${query}”`);
@@ -440,12 +531,7 @@ function App() {
       ...verse,
       confidence,
       detectedAt: "now",
-      source:
-        source === "paraphrase" ||
-        source === "streaming" ||
-        source === "soniox"
-          ? source
-          : "soniox",
+      source: source === "paraphrase" ? "paraphrase" : "deepgram",
       kind: kind || "direct",
       matchedText,
       reference: formatReference(verse),
@@ -610,9 +696,10 @@ function App() {
     broadcastClear,
   } = useBroadcast(roomCode);
 
-  // Prepaid credit only drains while the AI is recording. Stopping pauses it.
-  // The Church Edition has permanent access and must never be stopped by an
-  // empty wallet (its balance is always zero because it never purchases one).
+  // Prepaid credit only drains while the engine is recording. The Church
+  // Edition has permanent access and must never be stopped by an empty wallet
+  // (its balance is always zero because it never purchases one), and stopping
+  // Recording pauses the wallet.
   useEffect(() => {
     if (IS_CHURCH_EDITION || !recording) return;
     const timer = window.setInterval(() => {
@@ -627,7 +714,7 @@ function App() {
     if (!wallet.wallet) return;
     sendCommand("STOP_RECORDING");
     showToast("Your AI credit has run out. Top up to keep recording.", "error");
-  }, [recording, wallet.wallet, walletRemaining]);
+  }, [recording, sendCommand, wallet.wallet, walletRemaining]);
 
   const lastBroadcastTranscriptRef = useRef<string | null>(null);
   useEffect(() => {
@@ -741,7 +828,7 @@ function App() {
       sendCommand("STOP_RECORDING");
       return;
     }
-    if (trialExpired) {
+    if (trialExpired && !IS_CHURCH_EDITION) {
       showToast(
         "Your trial has ended. Please subscribe to continue using Lite Room AI.",
       );
@@ -776,12 +863,14 @@ function App() {
 
         const current = projectorStateRef.current;
         if (current.blackout || !current.live) {
-          void blackProjector();
+          void blackProjector({ force: true });
           return;
         }
 
         if (current.activePayload) {
-          void presentOnProjector(current.activePayload);
+          // Bypass projector dedupe: this window may have missed the original
+          // emission while hidden or reloading.
+          void presentOnProjector(current.activePayload, { force: true });
         }
       }),
     [],
@@ -986,17 +1075,69 @@ function App() {
     setSlideDraft(slide ? draftFromSlide(slide) : null);
   };
 
-  const handleCreateSlide = async () => {
+  const draftFromDeck = (
+    deck: SlideDocument,
+    title: string,
+  ): SlideDraft => {
+    const firstSlide = deck.slides[0];
+    const firstMedia = firstSlide?.items.find(
+      (item) => item.kind === "media" && item.mediaPath,
+    );
+    const media =
+      firstMedia && firstMedia.kind === "media"
+        ? firstMedia
+        : firstSlide?.background.type === "image" &&
+            firstSlide.background.mediaPath
+          ? {
+              mediaPath: firstSlide.background.mediaPath,
+              mediaType: firstSlide.background.mediaType,
+              mediaName: firstSlide.background.mediaName,
+            }
+          : null;
+    return {
+      title,
+      content: deckPlainText(deck),
+      backgroundColor:
+        firstSlide?.background.color || DEFAULT_SLIDE_BACKGROUND,
+      mediaPath: media?.mediaPath ?? "",
+      mediaType: media?.mediaType ?? "",
+      mediaName: media?.mediaName ?? "",
+      document: serializeSlideDocument(deck),
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  const openNewSlideDialog = (initialText = "") => {
+    flushSlideSave();
+    setNewSlideInitialText(initialText);
+    setNewSlideOpen(true);
+  };
+
+  const createSlideFromRequest = async (request: NewSlideRequest) => {
     flushSlideSave();
     try {
-      const slide = await slidesLibrary.createSlide({
-        title: "",
-        content: "",
-        backgroundColor: DEFAULT_SLIDE_BACKGROUND,
-        mediaPath: "",
-        mediaType: "",
-        mediaName: "",
-      });
+      const now = new Date().toISOString();
+      let title = request.title.trim();
+      let deck: SlideDocument;
+      if (request.kind === "blank") {
+        deck = {
+          version: 1,
+          slides: [
+            {
+              ...emptyDeck().slides[0],
+            },
+          ],
+        };
+      } else {
+        title = title || deckTitleFromText(request.text);
+        deck = deckFromText(request.text, {
+          maxLines: request.maxLines,
+        });
+      }
+      const draft = draftFromDeck(deck, title);
+      draft.updatedAt = now;
+      const slide = await slidesLibrary.createSlide(draft);
+      setSlideSearch("");
       setSelectedSlideId(slide.id);
       setSlideDraft(draftFromSlide(slide));
       window.setTimeout(() => slideTitleInputRef.current?.focus(), 0);
@@ -1004,6 +1145,40 @@ function App() {
       // The hook stores the error for the list footer.
     }
   };
+
+  quickSlideFromClipboardRef.current = () => {
+    if (trialExpired || newSlideOpen) return;
+    void (async () => {
+      let text = "";
+      try {
+        text = (await navigator.clipboard.readText()).trim();
+      } catch {
+        text = "";
+      }
+      if (!text) {
+        openNewSlideDialog();
+        return;
+      }
+      setActiveTab("Slides");
+      await createSlideFromRequest({
+        kind: "text",
+        title: deckTitleFromText(text),
+        text,
+        maxLines: 0,
+      });
+    })();
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || !event.altKey) return;
+      if (event.key.toLowerCase() !== "i") return;
+      event.preventDefault();
+      quickSlideFromClipboardRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const disposeSlideMedia = (path: string) => {
     if (!path) return;
@@ -1019,12 +1194,14 @@ function App() {
   const createMediaSlide = async (media: SlideMedia) => {
     flushSlideSave();
     const slide = await slidesLibrary.createSlide({
-      title: "",
+      title: media.name || "Media slide",
       content: "",
       backgroundColor: DEFAULT_SLIDE_BACKGROUND,
       mediaPath: media.path,
       mediaType: media.mediaType,
       mediaName: media.name,
+      document: "",
+      updatedAt: new Date().toISOString(),
     });
     setSelectedSlideId(slide.id);
     setSlideDraft(draftFromSlide(slide));
@@ -1080,14 +1257,34 @@ function App() {
     }
   };
 
-  const handlePickSlideMedia = async () => {
-    if (!slideDraft || selectedSlideId === null) return;
+  const slideMediaPaths = (slide: Slide) => {
+    const paths = new Set<string>();
+    if (slide.mediaPath) paths.add(slide.mediaPath);
+    const deck = parseSlideDocument(slide.document);
+    if (!deck) return paths;
+    for (const deckSlide of deck.slides) {
+      if (
+        deckSlide.background.type === "image" &&
+        deckSlide.background.mediaPath
+      ) {
+        paths.add(deckSlide.background.mediaPath);
+      }
+      for (const item of deckSlide.items) {
+        if (item.kind === "media" && item.mediaPath) {
+          paths.add(item.mediaPath);
+        }
+      }
+    }
+    return paths;
+  };
 
+  const handleImportItemMedia = async (): Promise<SlideMedia | null> => {
+    if (!isTauri()) return null;
     try {
       const selected = await open({
         multiple: false,
         directory: false,
-        title: "Choose an image or video for this slide",
+        title: "Choose an image or video",
         filters: [
           {
             name: "Images and videos",
@@ -1106,58 +1303,43 @@ function App() {
           },
         ],
       });
+      if (typeof selected !== "string") return null;
+      return await slidesLibrary.importMedia(selected);
+    } catch {
+      return null;
+    }
+  };
 
-      if (typeof selected !== "string") return;
-
-      const media = await slidesLibrary.importMedia(selected);
-      const previous = slideDraft.mediaPath;
-      handleSlideDraftChange({
-        mediaPath: media.path,
-        mediaType: media.mediaType,
-        mediaName: media.name,
-      });
-      if (previous && previous !== media.path) {
-        // Keep the file while the slide is on air so replacing media does not
-        // blank a live projection.
-        if (activeSlideId !== selectedSlideId) {
-          disposeSlideMedia(previous);
-        }
-      }
+  const handleRenameSlide = async (id: number, title: string) => {
+    flushSlideSave();
+    const source = slidesLibrary.slides.find((slide) => slide.id === id);
+    if (!source) return;
+    const next: SlideDraft = {
+      ...draftFromSlide(source),
+      title,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      await slidesLibrary.updateSlide(id, next);
+      if (selectedSlideId === id) setSlideDraft(next);
     } catch {
       // The hook stores the error for the list footer.
     }
   };
 
-  const handleSlideMediaFile = (file: File) => {
-    if (!slideDraft) return;
-
-    const mediaType = file.type.startsWith("video/") ? "video" : "image";
-    const path = URL.createObjectURL(file);
-    const previous = slideDraft.mediaPath;
-    handleSlideDraftChange({
-      mediaPath: path,
-      mediaType,
-      mediaName: file.name,
-    });
-    if (
-      previous &&
-      previous !== path &&
-      activeSlideId !== selectedSlideId
-    ) {
-      disposeSlideMedia(previous);
-    }
-  };
-
-  const handleRemoveSlideMedia = () => {
-    if (!slideDraft) return;
-    const previous = slideDraft.mediaPath;
-    handleSlideDraftChange({
-      mediaPath: "",
-      mediaType: "",
-      mediaName: "",
-    });
-    if (previous && activeSlideId !== selectedSlideId) {
-      disposeSlideMedia(previous);
+  const handleDuplicateSlide = async (id: number) => {
+    flushSlideSave();
+    const source = slidesLibrary.slides.find((slide) => slide.id === id);
+    if (!source) return;
+    try {
+      const clonedDeck = cloneSlideDocument(deckFromSlide(source));
+      const title = `${source.title.trim() || "Untitled slide"} copy`;
+      const draft = draftFromDeck(clonedDeck, title);
+      const slide = await slidesLibrary.createSlide(draft);
+      setSelectedSlideId(slide.id);
+      setSlideDraft(draftFromSlide(slide));
+    } catch {
+      // The hook stores the error for the list footer.
     }
   };
 
@@ -1171,8 +1353,14 @@ function App() {
 
     try {
       await slidesLibrary.deleteSlide(id);
-      if (slideToDelete?.mediaPath) {
-        disposeSlideMedia(slideToDelete.mediaPath);
+      if (slideToDelete && !wasActive) {
+        const remainingPaths = new Set<string>();
+        for (const slide of remaining) {
+          slideMediaPaths(slide).forEach((path) => remainingPaths.add(path));
+        }
+        slideMediaPaths(slideToDelete).forEach((path) => {
+          if (!remainingPaths.has(path)) disposeSlideMedia(path);
+        });
       }
       if (wasActive) {
         void clearProjector();
@@ -1192,20 +1380,55 @@ function App() {
   const presentSlide = (
     draft?: SlideDraft,
     slideId: number | null = selectedSlideId,
+    deckSlide?: DeckSlide,
   ) => {
-    const current = draft ?? slideDraft;
+    const pending = pendingSlideSaveRef.current;
+    const current =
+      draft ??
+      (slideId !== null && pending?.id === slideId ? pending.draft : null) ??
+      slideDraft;
     if (!current) return;
 
     flushSlideSave();
+
+    const row =
+      slideId !== null
+        ? slidesLibrary.slides.find((slide) => slide.id === slideId)
+        : undefined;
+    const deck =
+      parseSlideDocument(current.document) ??
+      (row
+        ? deckFromSlide(row)
+        : deckSlide
+          ? { version: 1 as const, slides: [deckSlide] }
+          : null);
+
+    let activeDeckSlide = deckSlide;
+    if (activeDeckSlide && deck) {
+      activeDeckSlide =
+        deck.slides.find((slide) => slide.id === activeDeckSlide?.id) ??
+        activeDeckSlide;
+    }
+    if (!activeDeckSlide) activeDeckSlide = deck?.slides[0];
+
     const payload: ProjectorPayload = {
       type: "SLIDE",
       title: current.title.trim(),
       content: current.content,
       backgroundColor:
-        current.backgroundColor || DEFAULT_SLIDE_BACKGROUND,
+        activeDeckSlide?.background.color ||
+        current.backgroundColor ||
+        DEFAULT_SLIDE_BACKGROUND,
       mediaPath: current.mediaPath,
       mediaType: current.mediaType,
       mediaName: current.mediaName,
+      ...(activeDeckSlide
+        ? {
+            items: activeDeckSlide.items,
+            background: activeDeckSlide.background,
+            section: activeDeckSlide.section || undefined,
+          }
+        : {}),
     };
     void presentOnProjector(payload);
     setActivePayload(payload);
@@ -1509,6 +1732,11 @@ function App() {
     if (!value.trim()) {
       setSearchStatus(null);
       setSearchMatchKind(null);
+      setSearchError(false);
+      if (searchErrorTimerRef.current !== null) {
+        window.clearTimeout(searchErrorTimerRef.current);
+        searchErrorTimerRef.current = null;
+      }
     }
   };
 
@@ -1653,6 +1881,8 @@ function App() {
         onSubscribe={handleSubscribe}
         onActivate={handleActivate}
         onEmailSaved={handleEmailSaved}
+        bibleSource={bibleSource}
+        onBibleSourceChange={setBibleSource}
         versionsPanel={
           <VersionManager
             installed={versions.installed}
@@ -1670,6 +1900,13 @@ function App() {
       />
 
       <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
+        <Suspense
+          fallback={
+            <div className="flex flex-1 items-center justify-center text-[12px] text-zinc-600">
+              Loading…
+            </div>
+          }
+        >
         {activeTab === "Scriptures" ? (
           <div className="studio-grid">
             <LiveTranscriptPanel
@@ -1678,9 +1915,15 @@ function App() {
               detections={detections}
               recording={recording}
               connected={engineConnected}
-              trialExpired={trialExpired}
-              walletRemainingMinutes={walletRemaining}
-              walletPurchasedMinutes={wallet.wallet?.purchasedMinutes ?? 0}
+              trialExpired={IS_CHURCH_EDITION ? false : trialExpired}
+              walletRemainingMinutes={
+                IS_CHURCH_EDITION ? 0 : walletRemaining
+              }
+              walletPurchasedMinutes={
+                IS_CHURCH_EDITION
+                  ? 0
+                  : (wallet.wallet?.purchasedMinutes ?? 0)
+              }
               error={asrError}
               status={asrStatus}
               onToggleRecording={handleToggleRecording}
@@ -1728,6 +1971,7 @@ function App() {
               translation={translation}
               translationId={selectedTranslationId}
               installedTranslations={versions.installed}
+              useYouVersion={IS_CHURCH_EDITION && bibleSource === "online"}
               onTranslationChange={(id) => {
                 void handleTranslationChange(id);
               }}
@@ -1768,9 +2012,13 @@ function App() {
               selectedId={selectedSlideId}
               loading={slidesLibrary.loading}
               error={slidesLibrary.error}
+              search={slideSearch}
+              onSearchChange={setSlideSearch}
               onSelect={selectSlide}
-              onCreate={() => void handleCreateSlide()}
+              onCreate={() => openNewSlideDialog()}
               onDelete={(id) => void handleDeleteSlide(id)}
+              onRename={(id, title) => void handleRenameSlide(id, title)}
+              onDuplicate={(id) => void handleDuplicateSlide(id)}
               onImportMedia={() => void handleAddMedia()}
               onMediaFile={(file) => void handleAddMediaFile(file)}
               onPresentMedia={presentMediaSlide}
@@ -1778,6 +2026,11 @@ function App() {
 
             <SlideEditorPanel
               className="media-editor"
+              slide={
+                slidesLibrary.slides.find(
+                  (item) => item.id === selectedSlideId,
+                ) ?? null
+              }
               draft={slideDraft}
               isLive={
                 activePayload?.type === "SLIDE" &&
@@ -1785,11 +2038,11 @@ function App() {
                 activeSlideId === selectedSlideId
               }
               onChange={handleSlideDraftChange}
-              onPresent={() => presentSlide()}
-              onCreate={() => void handleCreateSlide()}
-              onPickMedia={() => void handlePickSlideMedia()}
-              onMediaFile={handleSlideMediaFile}
-              onRemoveMedia={handleRemoveSlideMedia}
+              onPresent={(deckSlide) =>
+                presentSlide(undefined, selectedSlideId, deckSlide)
+              }
+              onCreate={() => openNewSlideDialog()}
+              onImportItemMedia={handleImportItemMedia}
               titleInputRef={slideTitleInputRef}
             />
 
@@ -1872,7 +2125,22 @@ function App() {
             />
           </div>
         )}
+        </Suspense>
       </main>
+
+      {newSlideOpen ? (
+        <Suspense fallback={null}>
+          <NewSlideDialog
+            open={newSlideOpen}
+            onOpenChange={(open) => {
+              setNewSlideOpen(open);
+              if (!open) setNewSlideInitialText("");
+            }}
+            initialText={newSlideInitialText}
+            onCreate={(request) => void createSlideFromRequest(request)}
+          />
+        </Suspense>
+      ) : null}
 
       {subscription.state?.status === "expired" ? (
         <HardLockModal

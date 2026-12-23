@@ -1,9 +1,11 @@
 # Zoe Engine runtime dependencies.
 #
-# Speech-to-text runs in Meta Muse Voice Transcribe over a realtime WebSocket.
-# The PyInstaller build bundles the Python runtime, sounddevice/PortAudio,
-# websockets and requests into a single executable, so end users do not need
-# Python installed.
+# Cloud transcription streams microphone audio directly to Deepgram Nova-3
+# (`wss://api.deepgram.com/v1/listen`) with `DEEPGRAM_API_KEY` from the
+# environment or a local `.env` file.  The PyInstaller build bundles the
+# Python runtime, numpy, sounddevice/PortAudio, websockets, requests and
+# certifi into a single executable.
+numpy==2.5.5
 sounddevice==0.5.6
 requests==2.34.2
 websockets==17.4

@@ -8,6 +8,10 @@ export type Slide = {
   mediaPath: string;
   mediaType: SlideMediaType;
   mediaName: string;
+  /** JSON slide-deck document (Phase 60). Empty for legacy rows. */
+  document?: string;
+  /** ISO timestamp of the last edit. */
+  updatedAt?: string;
 };
 
 export type Song = {
@@ -35,6 +39,8 @@ export const draftFromSlide = (slide: Slide): SlideDraft => ({
   mediaPath: slide.mediaPath ?? "",
   mediaType: slide.mediaType ?? "",
   mediaName: slide.mediaName ?? "",
+  document: slide.document ?? "",
+  updatedAt: slide.updatedAt ?? "",
 });
 
 export const draftFromSong = (song: Song): SongDraft => ({

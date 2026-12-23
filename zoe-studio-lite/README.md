@@ -4,7 +4,153 @@ A premium, desktop-first live scripture presentation studio built with Tauri 2,
 React, TypeScript, Vite, Tailwind CSS v4, shadcn/ui, Lucide, and SQLite. The
 on-screen congregation brand is **Lite Room**.
 
-## Phase 54 — Qwen3-ASR-Flash-Realtime (current)
+## Phase 65 — Deepgram Nova-3 as sole ASR (current)
+
+- **Deepgram Nova-3** streaming (`wss://api.deepgram.com/v1/listen`) is the
+  sole cloud ASR. The previous hosted provider, its Vercel relay and all
+  session-rotation logic have been removed. The engine authenticates with
+  `Authorization: Token <DEEPGRAM_API_KEY>` read from the process environment
+  (or a local `zoe-engine/.env`); the key is never logged.
+- Settings → General shows `Cloud ASR: Deepgram Nova-3`. The Live Transcript
+  footer reads `DEEPGRAM NOVA-3 · ENGLISH · 16 KHZ`; loading/error states use
+  Deepgram wording. Detection cards label Deepgram sources `Deepgram ASR`,
+  and the recent-detections footer says `Deepgram + local parser`.
+- The engine streams 16 kHz PCM16 mono as binary WebSocket frames with
+  `model=nova-3`, `language=en`, `interim_results=true`, `endpointing=300`,
+  `smart_format=true`, and all 66 Bible books plus singular `Psalm` as
+  repeated `keyterm` query parameters. It sends `{"type":"KeepAlive"}` every
+  few seconds during silence to keep the stream open. Interim `Results` update
+  the gray live preview; final `Results` and `speech_final` settle each turn.
+  Short turns (<3 words) and trailing noise artifacts (`Mm.`, `1st.`,
+  `Lord Jesus.`, `Verse first.`) are filtered before parsing.
+- Start/Stop lifecycle is serialized so rapid Stop → Record cycles never
+  overlap sockets. Stop sends `CloseStream` and waits briefly for Deepgram to
+  close, force-closing on timeout. Unexpected closes reconnect with bounded
+  backoff. Detection sources are `deepgram` or `paraphrase`.
+
+## Phase 59 — Curated translations, upward dropdown, hardened search
+
+- Translation priority is **KJV, NKJV, NLT, NIV, MSG**, followed by the
+  remaining translations alphabetically. This order applies in both the Rust
+  `list_installed_translations` command and the online YouVersion version
+  list. The Church Edition translation dropdown lists installed SQLite
+  translations plus readable YouVersion English versions from
+  `useVersions("en")`; licensed versions the App Key cannot read (403/404) are
+  not offered.
+- Settings → **General → Bible source** (Church Edition only) toggles
+  **Use YouVersion (Online)** (default) and **Local SQLite (Offline)**,
+  persisted in `localStorage["literoom:church-bible-source"]`. Offline mode
+  bypasses the lazy YouVersion chunk entirely. The paid commercial edition has
+  no toggle and never includes the YouVersion SDK in its bundle.
+- The translation dropdown always opens **upward** through the Popover portal
+  (`side="top"`, `avoidCollisions={false}`, `z-[100]`, scrollable max height)
+  so it is never clipped by panel edges.
+- Manual search handles compact type-to-live references (`jn316`), military
+  format (`REV22 10`), abbreviated references (`1 cor 5 17`), and phrases
+  (`the lord is my shepherd`). A missing verse clears stale results, reports
+  `Verse not found · <reference>`, and the selected verse scrolls into view.
+- Performance/size: `build.minify` uses `esbuild`; Settings, Slides, Songs,
+  Timer and Backgrounds panels are lazy-loaded with `React.lazy`/`Suspense`;
+  `TRANSCRIPT_LIVE` updates are throttled (~120 ms); projector writes and
+  emissions are deduplicated (with a forced resend on projector ready);
+  `bible.db` is `VACUUM`ed after FTS or translation metadata changes; unused
+  `clsx`/`tailwind-merge` dependencies were removed.
+
+## Phase 58 — Cloud ASR proxy-only, local ASR removed (superseded)
+
+- All local ASR engines and models were removed: Moonshine Voice, X-ASR,
+  Silero VAD, ONNX Runtime and their model directories, hotwords, vocab files
+  and Settings → ASR Engine UI. The packaged engine sidecar is small (~26 MB)
+  instead of hundreds of megabytes.
+- Cloud ASR (now Direct Deepgram Nova-3, see Phase 65) is the only ASR
+  engine. Clicking **Record** opens the cloud stream immediately. The engine
+  authenticates directly with `DEEPGRAM_API_KEY`. Earlier phases used a Vercel
+  relay and short-lived HMAC session token; those have been removed.
+- Detection sources are `deepgram` or `paraphrase`; transcript and detection
+  panels no longer show local-engine labels or model loading states.
+- Projector state writes and broadcast/emission calls are deduplicated across
+  identical states, while projector-ready resends the current payload
+  forcefully so a newly opened or reloaded projector catches up.
+
+## Phase 57 — YouVersion React SDK in the Church Edition only (superseded)
+
+- The free **Local Church Edition** (`VITE_CHURCH_EDITION=true`) lists
+  YouVersion Bible versions directly in the Scripture browser's existing
+  translation dropdown, alongside the installed SQLite translations.
+- Picking a YouVersion version opens a read-only online reader using
+  `@youversion/platform-react-ui` (`YouVersionProvider` with
+  `includeAuth={false}`, `theme="dark"` and a controlled `BibleReader.Root`).
+  The version label in the dropdown and panel header follows the reader's own
+  version changes. No sign-in, notes or account UI is offered. Picking an
+  installed translation clears the YouVersion selection and returns to the
+  local SQLite Bible.
+- The SDK is lazy-loaded only in the Church Edition. Non-Church builds resolve
+  `@/components/scripture-browser-panel` to `scripture-browser-panel.paid.tsx`
+  in `vite.config.ts`, so the SDK and its dynamic import never enter the paid
+  module graph. The paid commercial edition keeps `IS_CHURCH_EDITION=false`
+  and remains 100% offline on the local SQLite database.
+- The Church Edition build reads `VITE_YOUVERSION_APP_KEY` from the build
+  environment (`.env.church` / `.env.church.local` locally, or the
+  `VITE_YOUVERSION_APP_KEY` GitHub Actions secret in release CI). If the key is
+  missing the dropdown shows a configuration message while installed SQLite
+  translations keep working normally.
+- The YouVersion reader starts on John 1 with the SDK's own version/chapter
+  navigation and attribution. It is reading-only; detected references,
+  projection queues and the deterministic parser still use the local SQLite
+  Bible.
+
+## Phase 56 — Local Moonshine Voice default, X-ASR experimental, Cloud ASR optional (superseded)
+
+- **ASR Engine** in Settings now offered three choices: **Local (Moonshine,
+  Free)** (default), **Cloud ASR (Paid)** (optional fallback) and
+  **Local (X-ASR, Experimental)** (the older local engine).
+- Moonshine runs the quantized **Medium Streaming English** model
+  (`moonshine-voice` 0.1.6, ~447 MB) entirely on this computer, with no
+  internet, no Vercel proxy and no AI credit. All 66 canonical Bible book
+  names plus common spoken variants (`First Corinthians`, `Psalms`,
+  `Song of Songs`, etc.) are registered as Moonshine key terms with a default
+  `keyterm_boost` of `2.0` (configurable 1.5–3.0).
+- The Live Transcript footer showed the selected engine
+  (`MOONSHINE MEDIUM STREAMING · ENGLISH · 16 KHZ` / `X-ASR LOCAL · ENGLISH · 16 KHZ`
+  / cloud engine label) with a model loading indicator while the
+  first model load runs (~10–30 s for Moonshine, ~35 s for X-ASR). Recording
+  starts once the selected local model is ready; model errors appear inline.
+- Detection cards labeled their source (`Moonshine local` / `X-ASR local` /
+  `Cloud ASR`) and the recent-detections footer names the active local engine
+  plus local parser.
+- Engine choice is persisted in `localStorage["zoe.asrEngine"]` (default
+  `moonshine`) and sent with `SET_ASR_ENGINE`; the engine reports
+  `ASR_ENGINE_STATE` for the selected engine, keeps that engine's callbacks
+  authoritative, and preloads local models in the background at startup and on
+  engine switch.
+- While Moonshine or X-ASR is selected the wallet/trial credit path is bypassed
+  and the selected detection `source` label is preserved. References absent from
+  the bundled Bible database (for example `1 Corinthians 5:17`, since
+  1 Corinthians 5 ends at verse 13) show **Verse not found in this translation**
+  with Add to Queue disabled; valid references such as `1 Corinthians 15:17`
+  resolve verse text from local SQLite.
+
+## Phase 55 — Local X-ASR default, Cloud ASR optional (superseded)
+
+- **ASR Engine** in Settings defaults to **Local (X-ASR, Free)**: the bundled
+  `sherpa-onnx` streaming transducer runs on this computer with no internet, no
+  Vercel proxy and no AI credit. **Cloud ASR (Paid)** remains an optional
+  fallback.
+- The Live Transcript footer shows the active engine and language
+  (local engine footer) plus a
+  model loading indicator (`LOADING MODEL`, ~35 s first-start load) or model
+  error. Detection cards label their source (local engine / cloud engine).
+- Engine choice is persisted in `localStorage["zoe.asrEngine"]` and sent with
+  `SET_ASR_ENGINE`; the engine reports `ASR_ENGINE_STATE` to every client,
+  keeps the selected engine's callbacks authoritative and preloads the local
+  model once at startup (reused across recording turns and engine switches).
+- While Local is selected the wallet/trial credit path is bypassed. The React
+  client preserves the engine's `source` label (`x-asr` / cloud) on
+  detections. References that do not exist in the bundled Bible database (for
+  example `1 Corinthians 5:17`, since 1 Corinthians 5 ends at verse 13) show
+  **Verse not found in this translation** with Add to Queue disabled.
+
+## Phase 54 — Qwen3-ASR-Flash-Realtime (superseded)
 
 - **Record** streams 16 kHz PCM to Qwen through the Vercel relay
   (`/api/qwen-proxy`). The engine sends `session.update` with `pcm`, 16 kHz,
@@ -938,7 +1084,7 @@ Septuagint, Tanakh-only, or New-Testament-only).
 
 ```bash
 npm install
-npm run bible:build # optional: regenerate the bundled 53-translation DB
+npm run bible:build # optional: regenerate the bundled 29-translation DB
 npm run dev         # frontend preview; the SQLite library needs the desktop shell
 npm run tauri dev   # native desktop app with SQLite, AI, and projector
 ```
@@ -956,9 +1102,9 @@ cd src-tauri && cargo check
 
 ### Production build
 
-The packaged app needs the engine sidecar and the large runtime resources
-(`bible.db`, `models/`). For a local build, place them in
-`src-tauri/binaries/` and `src-tauri/resources/` before running:
+The packaged app needs the engine sidecar and the bundled `bible.db` (no
+speech models are shipped; ASR runs through Deepgram Nova-3). - For local builds, place the engine sidecar and `bible.db` in
+  `src-tauri/binaries/` and `src-tauri/resources/` before running:
 
 ```bash
 # macOS Intel example
@@ -1001,8 +1147,11 @@ src/
   ProjectorView.tsx           Borderless congregation output
   components/top-nav.tsx      Navigation, outputs, themes, dialogs
   components/studio-panel.tsx Shared panel chrome and icon buttons
+  components/settings-dialog.tsx Lazy Settings dialog and Church Bible source toggle
+  components/scripture-browser-panel.tsx Church wrapper (lazy YouVersion or offline)
+  components/scripture-browser-panel.paid.tsx Paid build alias (SQLite only)
   components/panels/          Transcript, detections, display, output,
-                              browser, and preview panes
+                              browser, YouVersion reader, and preview panes
   components/ui/              shadcn/ui primitives
   assets/zoe-room-logo.png    Transparent Zoe Room mark
   assets/fonts/               Glacial Indifference OTF files
@@ -1017,9 +1166,8 @@ src/
   index.css                   Tailwind theme and responsive studio grid
 scripts/fetch-ebible-list.js  Download and filter the eBible catalogue
 scripts/download-and-convert.js USFX zip → SQLite Bible conversion
-src-tauri/binaries/           Packaged SenseVoice engine sidecar
-src-tauri/resources/models/   SenseVoice, streaming Zipformer, hotwords, VAD
-src-tauri/resources/bible.db  53-translation SQLite Bible
+src-tauri/binaries/           Packaged Deepgram engine sidecar (~26 MB)
+src-tauri/resources/bible.db  29-translation SQLite Bible
 src-tauri/splash.html         Premium startup window (Vite serves at /splash.html)
 src-tauri/Info.plist          Microphone usage description
 src-tauri/entitlements.plist  Audio-input entitlement

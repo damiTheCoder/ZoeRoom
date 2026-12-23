@@ -10,15 +10,16 @@ Outbound message types
 ``TRANSCRIPT_SETTLED`` settled turn text (white transcript, appended)
 ``DETECTION``          parsed scripture reference with confidence
 ``AI_STATE``           microphone streaming state
-``RECORDING_STARTED``  the ASR realtime stream is active
-``ASR_STATUS``         transient operator status (reconnecting, session rotated)
+``RECORDING_STARTED``  the Deepgram realtime stream is active
+``ASR_STATUS``         transient operator status (reconnecting)
 ``ASR_ERROR``          the live stream stopped with a user-facing error
 
 Inbound commands
 ----------------
 ``{"command": "START_RECORDING"}``  (START_LISTENING is an alias)
 ``{"command": "STOP_RECORDING"}``   (STOP_LISTENING is an alias)
-``{"command": "SET_ASR_KEY", "apiKey": "..."}``
+``{"command": "SET_BIBLE_CONFIG", "translationId": "..."}``
+``{"command": "GET_BIBLE_CONFIG"}``
 ``{"command": "SIMULATE_TRANSCRIPT", "text": "..."}``
 """
 
@@ -52,8 +53,19 @@ class WebSocketBridge:
         self._listening = False
         self._on_command: Optional[Callable[[str], None]] = None
         self._on_message: Optional[Callable[[dict], None]] = None
+        self._snapshot_provider: Optional[Callable[[], object]] = None
 
     # -- public API ---------------------------------------------------------
+
+    def set_snapshot_provider(
+        self, provider: Optional[Callable[[], object]]
+    ) -> None:
+        """Register snapshots sent to each newly connected studio client.
+
+        The provider may return one payload dict or a list of payload dicts.
+        Existing clients receive live updates from the engine as usual.
+        """
+        self._snapshot_provider = provider
 
     def start(
         self,
@@ -133,6 +145,23 @@ class WebSocketBridge:
                     separators=(",", ":"),
                 )
             )
+            provider = self._snapshot_provider
+            if provider is not None:
+                try:
+                    snapshot = provider()
+                except Exception:
+                    LOGGER.exception("WebSocket snapshot provider failed")
+                    snapshot = None
+                if isinstance(snapshot, dict):
+                    payloads = [snapshot]
+                elif isinstance(snapshot, (list, tuple)):
+                    payloads = [item for item in snapshot if isinstance(item, dict)]
+                else:
+                    payloads = []
+                for payload in payloads:
+                    await websocket.send(
+                        json.dumps(payload, separators=(",", ":"))
+                    )
             async for raw in websocket:
                 self._handle_raw(raw)
         except Exception:

@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Panel, PanelHeader, StatusDot } from "@/components/studio-panel";
 import { SlideMedia } from "@/components/slide-media";
+import { SlideCanvas } from "@/components/slide-canvas";
 import { GradientBackground } from "@/components/gradient-background";
 import { useTimerRemaining } from "@/hooks/useTimerRemaining";
 import {
@@ -234,6 +235,19 @@ export function LiveDisplayPanel({
               </div>
             </div>
 
+            {payload.background && payload.items ? (
+              <div className="shrink-0 overflow-hidden rounded-lg shadow-[0_18px_45px_-24px_rgba(0,0,0,0.9)]">
+                <SlideCanvas
+                  slide={{
+                    id: "live-display",
+                    section: payload.section ?? "",
+                    background: payload.background,
+                    items: payload.items,
+                  }}
+                  context={{ title: payload.title }}
+                />
+              </div>
+            ) : (
             <div
               className="relative flex aspect-video shrink-0 flex-col items-center justify-center overflow-hidden rounded-lg px-5 text-center shadow-[0_18px_45px_-24px_rgba(0,0,0,0.9)]"
               style={{ backgroundColor: payload.backgroundColor }}
@@ -270,6 +284,7 @@ export function LiveDisplayPanel({
                 </>
               )}
             </div>
+            )}
 
             <div className="rounded-lg border border-[#27272a] bg-[#101012] px-3 py-2.5">
               <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-400">

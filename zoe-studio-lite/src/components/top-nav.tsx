@@ -1,14 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ReactNode } from "react";
 import {
   Bell,
   BookOpen,
-  Check,
   CircleHelp,
   Clapperboard,
-  Cpu,
-  CreditCard,
   ExternalLink,
   Keyboard,
   Layers,
@@ -23,9 +20,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { ActivationForm } from "@/components/activation-form";
 import liteRoomLogo from "@/assets/lite-room-logo.png";
-import { IS_CHURCH_EDITION } from "@/lib/edition";
+import type { BibleSourcePreference } from "@/lib/edition";
 import type { SubscriptionState } from "@/hooks/useSubscription";
 import type { WalletState } from "@/hooks/useWallet";
 import {
@@ -49,6 +45,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { StudioIconButton } from "@/components/studio-panel";
 import { UpdateChecker } from "@/components/update-checker";
+import type { SettingsTab } from "@/components/settings-dialog";
+
+const SettingsDialog = lazy(() =>
+  import("@/components/settings-dialog").then((module) => ({
+    default: module.SettingsDialog,
+  })),
+);
 
 export type StudioTab =
   | "Scriptures"
@@ -77,6 +80,8 @@ type TopNavProps = {
   onSubscribe: (email: string) => void;
   onActivate: (email: string, code: string) => void;
   onEmailSaved: (email: string) => void;
+  bibleSource?: BibleSourcePreference;
+  onBibleSourceChange?: (source: BibleSourcePreference) => void;
 };
 
 const tabs: { label: StudioTab; icon: typeof BookOpen }[] = [
@@ -115,13 +120,13 @@ export function TopNav({
   onSubscribe,
   onActivate,
   onEmailSaved,
+  bibleSource = "online",
+  onBibleSourceChange,
 }: TopNavProps) {
   const [theme, setTheme] = useState("midnight");
   const [helpOpen, setHelpOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<
-    "general" | "versions" | "detection" | "subscription"
-  >("general");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [projector, setProjector] = useState(true);
   const [stageDisplay, setStageDisplay] = useState(true);
 
@@ -137,8 +142,6 @@ export function TopNav({
       }
     })();
   };
-
-  const subscriptionStatus = subscription?.status ?? "trial";
 
   // The hard-lock modal needs to open Settings without owning its state.
   useEffect(() => {
@@ -582,270 +585,27 @@ export function TopNav({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="max-h-[88vh] overflow-y-auto border border-[#27272a] bg-[#141416] text-zinc-200 shadow-2xl shadow-black/70 sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle className="text-base font-semibold text-white">
-              Lite Room settings
-            </DialogTitle>
-            <DialogDescription className="text-[14px] leading-relaxed text-zinc-500">
-              Configure how Lite Room behaves during a live service.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#27272a] bg-[#0f0f11] p-0.5">
-            <button
-              type="button"
-              onClick={() => setSettingsTab("general")}
-              className={cn(
-                "flex h-7 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition-colors",
-                settingsTab === "general"
-                  ? "brand-gradient text-white"
-                  : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200",
-              )}
-            >
-              <Settings className="size-3" />
-              General
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettingsTab("versions")}
-              className={cn(
-                "flex h-7 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition-colors",
-                settingsTab === "versions"
-                  ? "brand-gradient text-white"
-                  : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200",
-              )}
-            >
-              <BookOpen className="size-3" />
-              Versions
-              <span
-                className={cn(
-                  "rounded px-1 py-0.5 text-[10px] font-semibold",
-                  settingsTab === "versions"
-                    ? "bg-black/15 text-white"
-                    : "bg-[#1a1a1d] text-zinc-500",
-                )}
-              >
-                {installedTranslationCount}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettingsTab("detection")}
-              className={cn(
-                "flex h-7 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition-colors",
-                settingsTab === "detection"
-                  ? "brand-gradient text-white"
-                  : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200",
-              )}
-            >
-              <Cpu className="size-3" />
-              Detection
-              <span
-                className={cn(
-                  "size-1.5 rounded-full",
-                  settingsTab === "detection" ? "bg-white" : "bg-emerald-400",
-                )}
-              />
-            </button>
-            {IS_CHURCH_EDITION ? null : (
-              <button
-                type="button"
-                onClick={() => setSettingsTab("subscription")}
-                className={cn(
-                  "flex h-7 items-center gap-1.5 rounded-md px-3 text-[12px] font-medium transition-colors",
-                  settingsTab === "subscription"
-                    ? "brand-gradient text-white"
-                    : "text-zinc-500 hover:bg-white/[0.04] hover:text-zinc-200",
-                )}
-              >
-                <CreditCard className="size-3" />
-                Subscription
-                <span
-                  className={cn(
-                    "size-1.5 rounded-full",
-                    settingsTab === "subscription"
-                      ? "bg-white"
-                      : subscriptionStatus === "active"
-                        ? "bg-emerald-400"
-                        : subscriptionStatus === "trial"
-                          ? "bg-orange-400"
-                          : "bg-red-400",
-                  )}
-                />
-              </button>
-            )}
-          </div>
-
-          {settingsTab === "general" ? (
-            <>
-              <div className="space-y-2">
-                {[
-                  ["Auto-advance queue", "Move to the next slide after a verse is presented.", true],
-                  ["Show verse history", "Keep recent verses visible in the live display.", true],
-                  ["Lower-third safe area", "Keep text clear of lower-third overlays.", false],
-                ].map(([title, description, checked]) => (
-                  <label
-                    key={title as string}
-                    className="flex cursor-pointer items-center gap-3 rounded-lg border border-[#27272a] bg-[#0f0f11] p-3"
-                  >
-                    <span className="flex size-4 items-center justify-center rounded border border-zinc-700 bg-zinc-900">
-                      {checked ? (
-                        <Check
-                          className="size-3 text-orange-400"
-                          strokeWidth={3}
-                        />
-                      ) : null}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-[13px] font-medium text-zinc-200">
-                        {title as string}
-                      </span>
-                      <span className="mt-0.5 block text-[12px] leading-relaxed text-zinc-500">
-                        {description as string}
-                      </span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      defaultChecked={checked as boolean}
-                      className="sr-only"
-                    />
-                  </label>
-                ))}
-              </div>
-
-              <div className="flex items-center justify-between rounded-lg border border-[#27272a] bg-[#0f0f11] p-3">
-                <div>
-                  <div className="text-[13px] font-medium text-zinc-200">
-                    Output resolution
-                  </div>
-                  <div className="mt-0.5 text-[12px] text-zinc-500">
-                    Projector 2 · 60 fps
-                  </div>
-                </div>
-                <span className="rounded-md border border-[#2b2b2f] bg-zinc-900 px-2 py-1 font-mono text-[12px] text-zinc-400">
-                  1920 × 1080
-                </span>
-              </div>
-            </>
-          ) : settingsTab === "versions" ? (
-            <div>{versionsPanel}</div>
-          ) : settingsTab === "subscription" && !IS_CHURCH_EDITION ? (
-            <div className="space-y-2">
-              {wallet && wallet.purchasedMinutes > 0 ? (
-                <div className="rounded-lg border border-[#27272a] bg-[#0f0f11] p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-zinc-500">
-                      AI credit
-                    </span>
-                    <span className="font-mono text-[13px] font-semibold text-zinc-100">
-                      {Math.floor(wallet.remainingMinutes / 60)}h{" "}
-                      {wallet.remainingMinutes % 60}m remaining
-                    </span>
-                  </div>
-                  <div className="mt-2 h-2 overflow-hidden rounded-full bg-zinc-800">
-                    <div
-                      className="h-full rounded-full bg-[#4d7cff]"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          (wallet.remainingMinutes /
-                            wallet.purchasedMinutes) *
-                            100,
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                  <p className="mt-2 text-[11.5px] leading-relaxed text-zinc-600">
-                    {wallet.usedMinutes} of {wallet.purchasedMinutes} minutes
-                    used. Credit only drains while the AI is recording.
-                  </p>
-                </div>
-              ) : null}
-
-              <ActivationForm
-                subscription={subscription}
-                loading={subscriptionLoading}
-                busy={subscriptionBusy}
-                onSubscribe={onSubscribe}
-                onActivate={onActivate}
-                onEmailSaved={onEmailSaved}
-              />
-
-              <div className="rounded-lg border border-[#27272a] bg-[#0f0f11] p-3 text-[12px] leading-relaxed text-zinc-500">
-                Every new install includes a 14-day free trial. After that, buy
-                prepaid credit at ₦750/hour — minutes roll over and only count
-                while you record. Manual scripture search and presentation stay
-                available without credit.
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <div className="flex items-start gap-3 rounded-lg border border-[#27272a] bg-[#0f0f11] p-3">
-                <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-emerald-500/20 bg-emerald-500/10">
-                  <Cpu className="size-4 text-emerald-400" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium text-zinc-200">
-                    100% local detection
-                  </div>
-                  <div className="mt-0.5 text-[12px] leading-relaxed text-zinc-500">
-                    References are parsed, phonetically normalized, and matched
-                    against SQLite FTS5 on this computer. No API key and no
-                    network request are used.
-                  </div>
-                </div>
-                <span className="mt-0.5 rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 py-1 text-[10px] font-bold uppercase tracking-[0.1em] text-emerald-300">
-                  Offline
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between rounded-lg border border-[#27272a] bg-[#0f0f11] p-3">
-                <div>
-                  <div className="text-[13px] font-medium text-zinc-200">
-                    Retrieval pipeline
-                  </div>
-                  <div className="mt-0.5 text-[12px] text-zinc-500">
-                    Deterministic parser → phonetic normalizer → FTS5
-                    paraphrase search.
-                  </div>
-                </div>
-                <span className="rounded-md border border-[#2b2b2f] bg-zinc-900 px-2 py-1 font-mono text-[11px] text-zinc-400">
-                  SQLite
-                </span>
-              </div>
-            </div>
-          )}
-
-          <DialogFooter className="-mx-4 -mb-4 border-[#27272a] bg-[#101012]">
-            {settingsTab === "general" ? (
-              <>
-                <Button
-                  variant="outline"
-                  className="border-[#2b2b2f] bg-transparent text-zinc-300 hover:bg-white/[0.05] hover:text-white"
-                  onClick={() => setSettingsOpen(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  className="brand-gradient text-white hover:brightness-110"
-                  onClick={() => setSettingsOpen(false)}
-                >
-                  Save changes
-                </Button>
-              </>
-            ) : (
-              <Button
-                className="brand-gradient text-white hover:brightness-110"
-                onClick={() => setSettingsOpen(false)}
-              >
-                Close
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+          <SettingsDialog
+            open={settingsOpen}
+            onOpenChange={setSettingsOpen}
+            tab={settingsTab}
+            onTabChange={setSettingsTab}
+            versionsPanel={versionsPanel}
+            installedTranslationCount={installedTranslationCount}
+            subscription={subscription}
+            subscriptionLoading={subscriptionLoading}
+            subscriptionBusy={subscriptionBusy}
+            wallet={wallet}
+            onSubscribe={onSubscribe}
+            onActivate={onActivate}
+            onEmailSaved={onEmailSaved}
+            bibleSource={bibleSource}
+            onBibleSourceChange={onBibleSourceChange ?? (() => {})}
+          />
+        </Suspense>
+      ) : null}
     </header>
   );
 }
