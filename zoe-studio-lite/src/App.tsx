@@ -694,8 +694,20 @@ function App() {
   const {
     broadcastVerse,
     broadcastTranscript,
+    broadcastRecording,
     broadcastClear,
   } = useBroadcast(roomCode);
+
+  // Mirror the studio's recording state so the congregation page shows a flat
+  // line when idle and animates the waveform only while recording. The short
+  // heartbeat lets phones that join mid-service pick up the current state.
+  useEffect(() => {
+    broadcastRecording(recording);
+    const timer = window.setInterval(() => {
+      broadcastRecording(recording);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [recording, broadcastRecording]);
 
   // Prepaid credit only drains while the engine is recording. The Church
   // Edition has permanent access and must never be stopped by an empty wallet

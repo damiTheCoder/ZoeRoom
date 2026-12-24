@@ -9,6 +9,7 @@ import {
 export type LiveBroadcastMessage =
   | { type: "VERSE"; reference: string; text: string; translation?: string }
   | { type: "TRANSCRIPT"; text: string }
+  | { type: "RECORDING"; active: boolean }
   | { type: "CLEAR" };
 
 const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -131,12 +132,18 @@ export function useBroadcast(roomCode: string | null) {
 
   const broadcastClear = useCallback(() => send({ type: "CLEAR" }), [send]);
 
+  const broadcastRecording = useCallback(
+    (active: boolean) => send({ type: "RECORDING", active }),
+    [send],
+  );
+
   return {
     configured: isLiveBridgeConfigured,
     connected,
     send,
     broadcastVerse,
     broadcastTranscript,
+    broadcastRecording,
     broadcastClear,
   };
 }
