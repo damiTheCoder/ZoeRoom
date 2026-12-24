@@ -31,6 +31,7 @@ import json
 import logging
 import os
 import re
+import socket
 import ssl
 import threading
 import time
@@ -54,6 +55,49 @@ DEFAULT_WS_URL = (
     os.environ.get("ZOE_ASR_WS_URL", "wss://api.deepgram.com/v1/listen").strip()
     or "wss://api.deepgram.com/v1/listen"
 )
+
+_LOCAL_PROXY_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_PROXY_ENV_KEYS = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
+
+
+def _drop_unreachable_local_proxy() -> None:
+    """Ignore a dead loopback proxy so Deepgram can connect directly.
+
+    Development launchers sometimes leave ``HTTPS_PROXY=127.0.0.1:<port>``
+    behind after a local CONNECT proxy exits; websockets then fails every
+    attempt with ``[Errno 61] Connect call failed``.  Remote proxies are left
+    untouched, and a healthy local proxy keeps being used.
+    """
+    for key in _PROXY_ENV_KEYS:
+        value = (os.environ.get(key) or "").strip()
+        if not value:
+            continue
+        try:
+            parsed = urlsplit(value if "://" in value else f"http://{value}")
+            host = parsed.hostname
+            port = parsed.port or 80
+        except ValueError:
+            continue
+        if host not in _LOCAL_PROXY_HOSTS:
+            continue
+        try:
+            with socket.create_connection((host, port), timeout=0.35):
+                pass
+        except OSError:
+            for proxy_key in _PROXY_ENV_KEYS:
+                os.environ.pop(proxy_key, None)
+            LOGGER.warning(
+                "Ignoring unreachable local proxy %s; connecting directly",
+                value,
+            )
+            return
 
 
 def _language() -> str:
@@ -898,6 +942,7 @@ class DeepgramListener:
         return {"Authorization": f"Token {self._credential}"}
 
     async def _run_connection(self) -> Tuple[str, str]:
+        _drop_unreachable_local_proxy()
         url = self._url()
         LOGGER.info("Connecting to Deepgram realtime (model=%s)", MODEL)
         self._safe_status("Connecting to Deepgram…")

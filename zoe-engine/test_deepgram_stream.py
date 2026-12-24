@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import socket
 import tempfile
 import threading
 import time
@@ -412,6 +413,36 @@ class DeepgramProtocolUnitTests(unittest.TestCase):
         self.assertTrue(captured.errors)
         self.assertIn("DEEPGRAM_API_KEY", captured.errors[-1])
         fake_sd.RawInputStream.assert_not_called()
+
+    def test_unreachable_local_proxy_is_ignored(self):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        proxy = f"http://127.0.0.1:{port}"
+        env = {
+            "HTTPS_PROXY": proxy,
+            "https_proxy": proxy,
+            "HTTP_PROXY": proxy,
+            "http_proxy": proxy,
+        }
+        with patch.dict(os.environ, env, clear=False):
+            deepgram_asr._drop_unreachable_local_proxy()
+            for key in env:
+                self.assertNotIn(key, os.environ)
+
+    def test_healthy_local_proxy_is_kept(self):
+        server = socket.socket()
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        try:
+            port = server.getsockname()[1]
+            proxy = f"http://127.0.0.1:{port}"
+            with patch.dict(os.environ, {"HTTPS_PROXY": proxy}, clear=False):
+                deepgram_asr._drop_unreachable_local_proxy()
+                self.assertEqual(os.environ.get("HTTPS_PROXY"), proxy)
+        finally:
+            server.close()
 
 
 class DeepgramLoopbackTests(unittest.TestCase):
