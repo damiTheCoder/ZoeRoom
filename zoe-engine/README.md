@@ -15,8 +15,9 @@ downloads. The packaged PyInstaller sidecar is ~26 MB.
 `Authorization: Token <DEEPGRAM_API_KEY>`, read from the process environment
 or a local `.env` file (`cwd/.env`, `cwd/zoe-engine/.env`, an ancestor
 `zoe-engine/.env`, or the module directory's `.env`). The key is never logged.
-The Tauri shell passes `DEEPGRAM_API_KEY` (and optional `ZOE_ASR_WS_URL`) from
-its environment to the sidecar.
+The Tauri shell resolves `DEEPGRAM_API_KEY` from its environment or from the
+build-time masked key embedded in release builds, then passes it to the
+sidecar (along with optional `ZOE_ASR_WS_URL`).
 
 ```
 microphone ──16 kHz PCM16──▶ Deepgram Nova-3 streaming
@@ -250,8 +251,9 @@ zoe-studio-lite/src-tauri/binaries/zoe-engine-bin-<target-triple>
 ```
 
 The Rust backend launches it with `--headless --quiet`, sets `ZOE_WS_PORT`,
-passes `DEEPGRAM_API_KEY` (and optional `ZOE_ASR_WS_URL`) from its environment,
-and stops the engine on app exit. On Windows the sidecar name gets `.exe`. macOS requires
+passes `DEEPGRAM_API_KEY` (resolved from its environment or the build-time
+embedded key) and optional `ZOE_ASR_WS_URL` to the engine, and stops it on app
+exit. On Windows the sidecar name gets `.exe`. macOS requires
 `NSMicrophoneUsageDescription`, declared in
 `zoe-studio-lite/src-tauri/Info.plist`.
 
@@ -312,9 +314,10 @@ Microphone`) and confirm the selected input device (`--device N`). The Live
 Transcript footer should say `DEEPGRAM NOVA-3 · ENGLISH · 16 KHZ`; if it says
 "Engine offline", the local WebSocket bridge is down.
 
-**Deepgram rejects the credential** — set `DEEPGRAM_API_KEY` in the app's
-environment or `zoe-engine/.env` and restart the app. A `401`/`403` upgrade or
-a `1008` close stops the stream instead of retrying.
+**Deepgram rejects the credential** — confirm the build was given
+`DEEPGRAM_API_KEY` (release builds embed the GitHub Actions secret; local runs
+can use the app's environment or `zoe-engine/.env`) and restart the app. A
+`401`/`403` upgrade or a `1008` close stops the stream instead of retrying.
 
 **The stream reconnects repeatedly** — unexpected closes reconnect with
 bounded backoff. Check the engine log for the close reason; persistent errors

@@ -9,8 +9,10 @@ on-screen congregation brand is **Lite Room**.
 - **Deepgram Nova-3** streaming (`wss://api.deepgram.com/v1/listen`) is the
   sole cloud ASR. The previous hosted provider, its Vercel relay and all
   session-rotation logic have been removed. The engine authenticates with
-  `Authorization: Token <DEEPGRAM_API_KEY>` read from the process environment
-  (or a local `zoe-engine/.env`); the key is never logged.
+  `Authorization: Token <DEEPGRAM_API_KEY>`. Release builds embed the key from
+  the `DEEPGRAM_API_KEY` build secret in masked form inside the Tauri binary
+  and pass it to the sidecar; local runs can also use the process environment
+  or a local `zoe-engine/.env`. The key is never logged.
 - Settings → General shows `Cloud ASR: Deepgram Nova-3`. The Live Transcript
   footer reads `DEEPGRAM NOVA-3 · ENGLISH · 16 KHZ`; loading/error states use
   Deepgram wording. Detection cards label Deepgram sources `Deepgram ASR`,

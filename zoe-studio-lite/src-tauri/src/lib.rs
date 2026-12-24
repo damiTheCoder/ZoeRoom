@@ -214,6 +214,34 @@ struct SubscriptionState {
 // to produce a release build without it, so installers can never fall back to
 // a public development key.
 include!(concat!(env!("OUT_DIR"), "/signing_secret.rs"));
+include!(concat!(env!("OUT_DIR"), "/deepgram_key.rs"));
+
+fn resolve_deepgram_api_key() -> Option<String> {
+    if let Ok(key) = std::env::var("DEEPGRAM_API_KEY") {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if DEEPGRAM_API_KEY_MASKED.is_empty() {
+        return None;
+    }
+    let decoded: Vec<u8> = DEEPGRAM_API_KEY_MASKED
+        .iter()
+        .enumerate()
+        .map(|(i, byte)| {
+            byte ^ DEEPGRAM_API_KEY_MASK[i % DEEPGRAM_API_KEY_MASK.len()]
+                ^ (i as u8).wrapping_mul(37)
+        })
+        .collect();
+    let key = String::from_utf8(decoded).ok()?;
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct ActivationPayload {
@@ -2105,11 +2133,8 @@ fn start_ai_engine(
         .env("ZOE_HTTP_DISABLED", "1")
         .env("ZOE_WS_PORT", AI_WS_PORT);
 
-    if let Ok(api_key) = std::env::var("DEEPGRAM_API_KEY") {
-        let api_key = api_key.trim();
-        if !api_key.is_empty() {
-            command = command.env("DEEPGRAM_API_KEY", api_key);
-        }
+    if let Some(api_key) = resolve_deepgram_api_key() {
+        command = command.env("DEEPGRAM_API_KEY", api_key);
     }
     if let Ok(ws_url) = std::env::var("ZOE_ASR_WS_URL") {
         let ws_url = ws_url.trim();

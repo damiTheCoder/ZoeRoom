@@ -20,6 +20,10 @@ DEEPGRAM_API_KEY=your-key-here
 ```
 
 Or export it in the environment that launches the app. Never commit the key.
+Release installers embed the key at build time from the `DEEPGRAM_API_KEY`
+GitHub Actions secret (`src-tauri/build.rs` masks it in the binary and
+`src-tauri/src/lib.rs` passes it to the sidecar), so packaged apps transcribe
+out of the box without any manual environment setup.
 
 Reference detection, verse lookup and manual search stay local: a deterministic
 parser, phonetic normalization, smart search and SQLite FTS5 operate against
