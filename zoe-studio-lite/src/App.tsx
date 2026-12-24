@@ -14,7 +14,7 @@ import { ScriptureBrowserPanel } from "@/components/scripture-browser-panel";
 import { PreviewPanel } from "@/components/panels/preview-panel";
 import { VersionManager } from "@/components/version-manager";
 import { HardLockModal } from "@/components/hard-lock-modal";
-import { generateRoomCode, useBroadcast } from "@/hooks/useBroadcast";
+import { getOrCreateServiceRoomCode, useBroadcast } from "@/hooks/useBroadcast";
 import { useWallet } from "@/hooks/useWallet";
 import {
   CHURCH_BIBLE_SOURCE_KEY,
@@ -688,8 +688,9 @@ function App() {
   });
 
   // Congregation live bridge. Every settled transcript line and every verse
-  // that goes to the projector is mirrored to this service's room.
-  const [roomCode, setRoomCode] = useState<string | null>(null);
+  // that goes to the projector is mirrored to this installation's permanent
+  // service room.
+  const [roomCode] = useState<string>(() => getOrCreateServiceRoomCode());
   const {
     broadcastVerse,
     broadcastTranscript,
@@ -834,10 +835,8 @@ function App() {
       );
       return;
     }
-    // A new recording starts a fresh congregation room. Reset any phones still
-    // on the previous room before switching channels.
-    broadcastClear();
-    setRoomCode(generateRoomCode());
+    // Recording keeps the same permanent room code so already-connected
+    // phones continue receiving room notes when Stop/Record is toggled.
     sendCommand("START_RECORDING");
   };
 

@@ -153,6 +153,35 @@ def _reference_words(
     return matched_words, confidences
 
 
+def _normalize_tail_words(
+    words: Sequence[Word],
+) -> Tuple[str, List[Word]]:
+    """Normalize spoken text and keep word confidences aligned to its spans.
+
+    Normalization can change token length (``three`` -> ``3``), merge two
+    words (``twenty one`` -> ``21``) or split one (``leukogenesis`` ->
+    ``luke genesis``).  Fast-path per-word normalization keeps exact
+    confidences; for phrase-level rewrites every normalized token inherits
+    the minimum confidence in the tail, which keeps the gate conservative.
+    """
+    raw_text = " ".join(word for word, _ in words)
+    normalized = phonetic_parser.normalize_text(raw_text)
+    normalized_tokens = normalized.split()
+    per_word: List[Word] = []
+    for word, confidence in words:
+        parts = phonetic_parser.normalize_text(word).split()
+        for part in parts or [word]:
+            per_word.append((part, float(confidence)))
+    if [token for token, _ in per_word] == normalized_tokens:
+        return normalized, per_word
+    if not normalized_tokens:
+        return normalized, []
+    minimum = min((float(conf) for _, conf in words), default=0.0)
+    return normalized, [
+        (token, minimum) for token in normalized_tokens
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Detection telemetry
 # ---------------------------------------------------------------------------
@@ -616,6 +645,13 @@ def _strip_reference_tail_noise(text: str) -> str:
     parses as a valid reference, truncate to that reference sentence.  The
     same check also handles an artifact suffix with no sentence punctuation.
     """
+    def prefix_has_complete_reference(prefix: str) -> bool:
+        metadata = extract_reference_with_metadata(prefix)
+        return (
+            metadata is not None
+            and int(metadata.get("verse_end", 0)) < 999
+        )
+
     cleaned = " ".join((text or "").split())
     if not cleaned:
         return ""
@@ -627,7 +663,7 @@ def _strip_reference_tail_noise(text: str) -> str:
             prefix
             and tail
             and transcript_word_count(tail) <= 3
-            and extract_reference_with_metadata(prefix) is not None
+            and prefix_has_complete_reference(prefix)
         ):
             return prefix
     words = cleaned.split()
@@ -638,7 +674,7 @@ def _strip_reference_tail_noise(text: str) -> str:
         if not is_artifact_text(tail):
             continue
         prefix = " ".join(words[:-tail_len])
-        if extract_reference_with_metadata(prefix) is not None:
+        if prefix_has_complete_reference(prefix):
             return prefix
     return cleaned
 
@@ -674,9 +710,7 @@ def process_update(
     # Parse every settled turn.  The ASR service already endpointed it, so there is
     # no per-chunk churn to suppress here.
     tail = words[-TAIL_WORDS:]
-    tail_text = phonetic_parser.normalize_text(
-        " ".join(word for word, _ in tail)
-    )
+    tail_text, tail = _normalize_tail_words(tail)
     state.dedup.observe(tail_text)
 
     now = time.monotonic()

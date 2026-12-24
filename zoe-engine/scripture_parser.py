@@ -173,6 +173,188 @@ _ALIASES_BY_LENGTH: List[Tuple[Tuple[str, ...], str]] = sorted(
     _ALIAS_TO_BOOK.items(), key=lambda item: len(item[0]), reverse=True
 )
 
+
+def _levenshtein(left: str, right: str) -> int:
+    """Small edit-distance helper used for fuzzy book-name recovery."""
+    if left == right:
+        return 0
+    if not left:
+        return len(right)
+    if not right:
+        return len(left)
+    if len(left) > len(right):
+        left, right = right, left
+    previous = list(range(len(left) + 1))
+    for row, right_char in enumerate(right, start=1):
+        current = [row]
+        for column, left_char in enumerate(left, start=1):
+            cost = 0 if left_char == right_char else 1
+            current.append(
+                min(
+                    current[column - 1] + 1,
+                    previous[column] + 1,
+                    previous[column - 1] + cost,
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _phonetic_key(value: str) -> str:
+    letters = re.sub(r"[^a-z]", "", (value or "").lower())
+    if not letters:
+        return ""
+    letters = (
+        letters.replace("ph", "f")
+        .replace("ck", "k")
+        .replace("qu", "k")
+        .replace("x", "ks")
+        .replace("c", "k")
+        .replace("q", "k")
+        .replace("z", "s")
+        .replace("v", "f")
+    )
+    key = letters[0]
+    for character in letters[1:]:
+        if character in "aeiouyhw":
+            continue
+        if character != key[-1]:
+            key += character
+    return key
+
+
+# All 66 canonical books and their common aliases feed the fuzzy index.
+_FUZZY_ALIASES: List[Tuple[Tuple[str, ...], str, str, str]] = []
+for _alias, _book in _ALIAS_TO_BOOK.items():
+    _joined = "".join(_alias)
+    if not _joined.isalpha() or len(_joined) < 4:
+        continue
+    _FUZZY_ALIASES.append(
+        (_alias, _joined, _phonetic_key(_joined), _book)
+    )
+_FUZZY_ALIASES.sort(key=lambda item: len(item[1]), reverse=True)
+
+_SINGLE_WORD_ALIASES: List[str] = sorted(
+    {
+        alias[0]
+        for alias in _ALIAS_TO_BOOK
+        if len(alias) == 1 and alias[0].isalpha() and len(alias[0]) >= 4
+    },
+    key=len,
+    reverse=True,
+)
+
+def _reference_number_follows(tokens: List["_Token"], index: int) -> bool:
+    """True when a candidate book token is followed by reference numbers."""
+    limit = min(len(tokens), index + 8)
+    for probe in range(index, limit):
+        token = tokens[probe]
+        if token.kind == "num":
+            return True
+        if token.kind in ("sep", "dot", "range", "list"):
+            continue
+        if token.kind == "word":
+            if token.norm in _NUMBER_WORDS:
+                return True
+            if (
+                token.norm in _FILLERS
+                or token.norm in _SEPARATOR_WORDS
+                or token.norm in _RANGE_WORDS
+                or token.norm in _LIST_WORDS
+                or token.norm in _CHAPTER_WORDS
+                or token.norm in _VERSE_WORDS
+            ):
+                continue
+            return False
+        return False
+    return False
+
+
+def _expand_fuzzy_composite_tokens(tokens: List["_Token"]) -> List["_Token"]:
+    """Split run-together book names such as ``leukogenesis`` into parts.
+
+    ``leukogenesis`` ends with the exact alias ``genesis``; splitting it into
+    ``leuko`` + ``genesis`` lets the parser recover Genesis 1:4 even when the
+    leading phonetic fragment is not a valid book on its own.
+    """
+    expanded: List[_Token] = []
+    for token in tokens:
+        if token.kind != "word" or len(token.norm) < 6 or token.norm.isdigit():
+            expanded.append(token)
+            continue
+        suffix = next(
+            (
+                alias
+                for alias in _SINGLE_WORD_ALIASES
+                if len(token.norm) > len(alias) + 1
+                and token.norm.endswith(alias)
+            ),
+            None,
+        )
+        if suffix is None:
+            expanded.append(token)
+            continue
+        prefix = token.norm[: -len(suffix)]
+        expanded.append(
+            _Token(token.text, prefix, token.start, token.end, "word")
+        )
+        expanded.append(
+            _Token(token.text, suffix, token.start, token.end, "word")
+        )
+    return expanded
+
+
+def _collapse_repeated_chapters(tokens: List["_Token"]) -> List["_Token"]:
+    """Keep the final chapter phrase in ``chapter X ... to chapter Y ...``.
+
+    The operation works on the token stream and keeps the surviving tokens'
+    original character spans, so metadata offsets still map back to the
+    transcript for confidence gating.
+    """
+    markers = [
+        index
+        for index, token in enumerate(tokens)
+        if token.kind == "word" and token.norm in _CHAPTER_WORDS
+    ]
+    if len(markers) < 2:
+        return tokens
+
+    remove = set()
+    previous_marker: Optional[int] = None
+    for marker in markers:
+        if previous_marker is not None:
+            between = tokens[previous_marker + 1 : marker]
+            has_number = any(
+                token.kind == "num"
+                or (token.kind == "word" and token.norm in _NUMBER_WORDS)
+                for token in between
+            )
+            all_glue = all(
+                token.kind in ("num", "sep", "dot", "range", "list")
+                or (
+                    token.kind == "word"
+                    and (
+                        token.norm in _NUMBER_WORDS
+                        or token.norm in _FILLERS
+                        or token.norm in _SEPARATOR_WORDS
+                        or token.norm in _RANGE_WORDS
+                        or token.norm in _LIST_WORDS
+                        or token.norm in _CHAPTER_WORDS
+                        or token.norm in _VERSE_WORDS
+                    )
+                )
+                for token in between
+            )
+            if between and has_number and all_glue:
+                remove.update(range(previous_marker, marker))
+        previous_marker = marker
+
+    if not remove:
+        return tokens
+    return [
+        token for index, token in enumerate(tokens) if index not in remove
+    ]
+
 # ---------------------------------------------------------------------------
 # Spoken-number vocabulary
 # ---------------------------------------------------------------------------
@@ -193,8 +375,16 @@ _TENS: Dict[str, int] = {
 }
 _NUMBER_WORDS = set(_UNITS) | set(_TEENS) | set(_TENS) | {"hundred", "thousand"}
 
+_CHAPTER_WORDS = {
+    "chapter", "chapters", "ch", "cha", "chap", "chapt", "chs",
+}
+_VERSE_WORDS = {
+    "verse", "verses", "vs", "v", "vv", "vers", "vrs",
+}
 _FILLERS = {
-    "chapter", "chapters", "verse", "verses", "book", "the", "of", "please",
+    "chapter", "chapters", "verse", "verses", "vs", "v", "vv",
+    "ch", "cha", "chap", "chapt", "chs", "vers", "vrs",
+    "book", "the", "of", "please",
     "turn", "turning", "go", "going", "open", "opening", "read", "reading",
     "let", "lets", "let's", "us", "at", "now", "and", "a", "an", "to",
     "look", "looking", "find", "finding", "says", "say", "said",
@@ -206,6 +396,14 @@ _FILLERS = {
 _SEPARATOR_WORDS = {"colon", "dot", "point"}
 _RANGE_WORDS = {"to", "through", "thru", "until", "till", "dash", "hyphen"}
 _LIST_WORDS = {"and", "plus", "also"}
+
+_FUZZY_SKIP_WORDS = _FILLERS | _SEPARATOR_WORDS | _RANGE_WORDS | _LIST_WORDS | {
+    "with", "me", "my", "our", "we", "us", "is", "are", "was", "were",
+    "be", "been", "being", "so", "okay", "ok", "oh", "o", "dot", "colon",
+    "point", "bible", "scripture", "scriptures", "verse", "verses",
+    "chapter", "chapters", "back", "later", "then", "this", "that", "these",
+    "those", "it", "its", "as", "if", "not", "no", "yes", "will", "can",
+}
 
 # ---------------------------------------------------------------------------
 # Tokenizer
@@ -271,7 +469,9 @@ def _tokenize(text: str) -> List[_Token]:
 # ---------------------------------------------------------------------------
 
 
-def _match_book(tokens: List[_Token], index: int) -> Optional[Tuple[str, int]]:
+def _match_book_exact(
+    tokens: List[_Token], index: int
+) -> Optional[Tuple[str, int]]:
     for alias, book in _ALIASES_BY_LENGTH:
         length = len(alias)
         if index + length > len(tokens):
@@ -284,6 +484,53 @@ def _match_book(tokens: List[_Token], index: int) -> Optional[Tuple[str, int]]:
                 break
         if matched:
             return book, index + length
+    return None
+
+
+def _match_book(tokens: List[_Token], index: int) -> Optional[Tuple[str, int]]:
+    exact = _match_book_exact(tokens, index)
+    if exact is not None:
+        return exact
+
+    # Fuzzy phonetic/Levenshtein matching for a small window of words, but
+    # only when the candidate is actually followed by a reference number.
+    best: Optional[Tuple[int, int, str, int]] = None
+    for length in (1, 2, 3):
+        end = index + length
+        if end > len(tokens):
+            break
+        window = tokens[index:end]
+        if any(token.kind not in ("word", "num") for token in window):
+            continue
+        first_norm = window[0].norm
+        if first_norm in _FUZZY_SKIP_WORDS or first_norm in _FILLERS:
+            continue
+        candidate = "".join(token.norm for token in window)
+        if not candidate or candidate.isdigit():
+            continue
+        if not _reference_number_follows(tokens, end):
+            continue
+        candidate_phonetic = _phonetic_key(candidate)
+        for alias, joined, alias_phonetic, book in _FUZZY_ALIASES:
+            if len(alias) != length or candidate == joined:
+                continue
+            longest = max(len(candidate), len(joined))
+            if longest < 4:
+                continue
+            distance = _levenshtein(candidate, joined)
+            threshold = 2 if longest >= 7 else 1
+            phonetic_match = (
+                candidate_phonetic == alias_phonetic
+                and abs(len(candidate) - len(joined)) <= 2
+            )
+            if distance > threshold:
+                if not (phonetic_match and longest >= 5 and distance <= 2):
+                    continue
+            score = (distance, -len(joined))
+            if best is None or score < (best[0], best[1]):
+                best = (distance, -len(joined), book, end)
+        if best is not None:
+            return best[2], best[3]
     return None
 
 
@@ -612,12 +859,14 @@ def _parse_after(
     }
 
 
-def _extract(text: str) -> Optional[Dict[str, object]]:
+def _extract_all(text: str) -> List[Dict[str, object]]:
     if not text or not text.strip():
-        return None
+        return []
 
     tokens = _tokenize(text)
-    last_result: Optional[Dict[str, object]] = None
+    tokens = _expand_fuzzy_composite_tokens(tokens)
+    tokens = _collapse_repeated_chapters(tokens)
+    results: List[Dict[str, object]] = []
     index = 0
     while index < len(tokens):
         match = _match_book(tokens, index)
@@ -628,11 +877,33 @@ def _extract(text: str) -> Optional[Dict[str, object]]:
         book, book_end = match
         result = _parse_after(text, tokens, book, index, book_end)
         if result is not None:
-            last_result = result
+            results.append(result)
         # Skip the book tokens so "1 John" does not also match "John".
         index = max(book_end, index + 1)
 
-    return last_result
+    return results
+
+
+def _extract(text: str) -> Optional[Dict[str, object]]:
+    results = _extract_all(text)
+    return results[-1] if results else None
+
+
+def extract_references(text: str) -> List[Dict[str, object]]:
+    """Return every valid reference found in ``text``, in spoken order."""
+    references: List[Dict[str, object]] = []
+    for result in _extract_all(text):
+        if result.get("_rejected"):
+            continue
+        references.append(
+            {
+                "book": result["book"],
+                "chapter": result["chapter"],
+                "verse_start": result["verse_start"],
+                "verse_end": result["verse_end"],
+            }
+        )
+    return references
 
 
 def extract_reference_with_metadata(text: str) -> Optional[Dict[str, object]]:

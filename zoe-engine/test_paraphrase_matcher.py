@@ -65,6 +65,11 @@ class RealParaphraseMatcherTests(unittest.TestCase):
         self.assertIn("the lord is my shepherd", match["matched_text"])
         self.assertGreaterEqual(match["confidence"], 0.86)
 
+    def test_psalm_146_1_quote(self):
+        match = self.matcher.search("Praise the Lord, O my soul")
+        self.assertIsNotNone(match, "Psalms 146:1 was not matched")
+        self.assertEqual(match["reference"], "Psalms 146:1")
+
     def test_john_3_16_quote(self):
         match = self.matcher.search("For God so loved the world")
         self.assertIsNotNone(match, "John 3:16 was not matched")

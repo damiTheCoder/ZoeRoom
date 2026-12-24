@@ -453,23 +453,194 @@ fn normalize_tokens(input: &str) -> Vec<String> {
             "second" | "2nd" | "ii" => "2",
             "third" | "3rd" | "iii" => "3",
             "cor" | "corinth" => "corinthians",
-            "cha" | "ch" => "chapter",
-            "vers" | "vrs" => "verse",
+            "cha" | "ch" | "chap" | "chapt" | "chs" => "chapter",
+            "vers" | "vrs" | "vs" | "v" | "vv" => "verse",
             _ => raw,
         };
         tokens.push(token.to_string());
     }
 
-    // The common ASR error "5 Corinthians" is almost always "Second
-    // Corinthians"; 2 Corinthians 5:17 is a real verse.
-    for index in 0..tokens.len().saturating_sub(1) {
-        if (tokens[index] == "5" || tokens[index] == "five")
-            && tokens[index + 1] == "corinthians"
+    // Split run-together book names such as "leukogenesis" -> "leuko" +
+    // "genesis" so the final recognized book (Genesis) still parses.
+    let mut expanded: Vec<String> = Vec::new();
+    let mut suffix_aliases: Vec<String> = book_aliases()
+        .iter()
+        .filter(|(alias, _)| {
+            alias.len() == 1
+                && alias[0].len() >= 4
+                && alias[0].chars().all(|character| character.is_ascii_alphabetic())
+        })
+        .map(|(alias, _)| alias[0].clone())
+        .collect();
+    suffix_aliases.sort_by_key(|alias| std::cmp::Reverse(alias.len()));
+    suffix_aliases.dedup();
+    for token in tokens {
+        let mut split = false;
+        if token.len() >= 6
+            && token.chars().all(|character| character.is_ascii_alphabetic())
         {
-            tokens[index] = "2".to_string();
+            for alias in &suffix_aliases {
+                if token.len() > alias.len() + 1 && token.ends_with(alias) {
+                    expanded.push(token[..token.len() - alias.len()].to_string());
+                    expanded.push(alias.clone());
+                    split = true;
+                    break;
+                }
+            }
+        }
+        if !split {
+            expanded.push(token);
         }
     }
-    tokens
+
+    // Convert spoken cardinal numbers to digits before reference parsing.
+    let mut converted: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < expanded.len() {
+        if card_number_word(&expanded[index]).is_some()
+            || expanded[index] == "hundred"
+            || expanded[index] == "thousand"
+        {
+            if let Some((value, next)) = number_phrase_at(&expanded, index) {
+                converted.push(value.to_string());
+                index = next;
+                continue;
+            }
+        }
+        converted.push(expanded[index].clone());
+        index += 1;
+    }
+
+    // The common ASR error "5 Corinthians" is almost always "Second
+    // Corinthians"; 2 Corinthians 5:17 is a real verse.
+    for index in 0..converted.len().saturating_sub(1) {
+        if (converted[index] == "5" || converted[index] == "five")
+            && converted[index + 1] == "corinthians"
+        {
+            converted[index] = "2".to_string();
+        }
+    }
+    converted
+}
+
+fn card_number_word(token: &str) -> Option<i64> {
+    Some(match token {
+        "one" => 1,
+        "two" => 2,
+        "three" => 3,
+        "four" => 4,
+        "five" => 5,
+        "six" => 6,
+        "seven" => 7,
+        "eight" => 8,
+        "nine" => 9,
+        "ten" => 10,
+        "eleven" => 11,
+        "twelve" => 12,
+        "thirteen" => 13,
+        "fourteen" => 14,
+        "fifteen" => 15,
+        "sixteen" => 16,
+        "seventeen" => 17,
+        "eighteen" => 18,
+        "nineteen" => 19,
+        "twenty" => 20,
+        "thirty" => 30,
+        "forty" => 40,
+        "fifty" => 50,
+        "sixty" => 60,
+        "seventy" => 70,
+        "eighty" => 80,
+        "ninety" => 90,
+        _ => return None,
+    })
+}
+
+fn small_number_at(tokens: &[String], index: usize) -> Option<(i64, usize)> {
+    let word = tokens.get(index)?;
+    let value = card_number_word(word)?;
+    if (20..100).contains(&value) {
+        if let Some(unit) = tokens.get(index + 1).and_then(|next| card_number_word(next)) {
+            if (1..=9).contains(&unit) {
+                return Some((value + unit, index + 2));
+            }
+        }
+    }
+    Some((value, index + 1))
+}
+
+fn number_phrase_at(tokens: &[String], index: usize) -> Option<(i64, usize)> {
+    let (mut value, mut next_index) = small_number_at(tokens, index)?;
+    if tokens.get(next_index).map(String::as_str) == Some("hundred") {
+        value *= 100;
+        next_index += 1;
+        if tokens.get(next_index).map(String::as_str) == Some("and") {
+            next_index += 1;
+        }
+        if let Some((sub, sub_end)) = small_number_at(tokens, next_index) {
+            value += sub;
+            next_index = sub_end;
+        }
+    } else if tokens.get(next_index).map(String::as_str) == Some("thousand") {
+        value *= 1000;
+        next_index += 1;
+        if tokens.get(next_index).map(String::as_str) == Some("and") {
+            next_index += 1;
+        }
+        if let Some((sub, sub_end)) = number_phrase_at(tokens, next_index) {
+            value += sub;
+            next_index = sub_end;
+        }
+    }
+    Some((value, next_index))
+}
+
+fn levenshtein_distance(left: &str, right: &str) -> usize {
+    if left == right {
+        return 0;
+    }
+    let left_chars: Vec<char> = left.chars().collect();
+    let right_chars: Vec<char> = right.chars().collect();
+    let mut previous: Vec<usize> = (0..=left_chars.len()).collect();
+    for (row, right_char) in right_chars.iter().enumerate() {
+        let mut current = vec![row + 1; left_chars.len() + 1];
+        for (column, left_char) in left_chars.iter().enumerate() {
+            let cost = usize::from(left_char != right_char);
+            current[column + 1] = (current[column] + 1)
+                .min(previous[column + 1] + 1)
+                .min(previous[column] + cost);
+        }
+        previous = current;
+    }
+    previous[left_chars.len()]
+}
+
+fn fuzzy_book_for_token(token: &str) -> Option<&'static str> {
+    if token.len() < 4
+        || !token.chars().all(|character| character.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let mut best: Option<(usize, &'static str)> = None;
+    for (alias, book) in book_aliases() {
+        if alias.len() != 1 || alias[0].len() < 4 {
+            continue;
+        }
+        let joined = &alias[0];
+        let longest = token.len().max(joined.len());
+        let distance = levenshtein_distance(token, joined);
+        let threshold = if longest >= 7 { 2 } else { 1 };
+        if distance > threshold {
+            continue;
+        }
+        if best
+            .map(|(best_distance, _)| distance < best_distance)
+            .unwrap_or(true)
+        {
+            best = Some((distance, book));
+        }
+    }
+    best.map(|(_, book)| book)
 }
 
 fn word_number(token: &str) -> Option<i64> {
@@ -714,30 +885,83 @@ fn parse_reference(input: &str) -> Option<ParsedReference> {
     {
         tokens.remove(0);
     }
+    if tokens.is_empty() {
+        return None;
+    }
 
-    for (alias, book) in book_aliases() {
-        if tokens.len() < alias.len() {
-            continue;
-        }
-        if tokens[..alias.len()]
+    let has_number = |slice: &[String]| {
+        slice
             .iter()
-            .zip(alias.iter())
-            .all(|(left, right)| left == right)
-        {
-            let rest = &tokens[alias.len()..];
-            let numbers = extract_numbers(rest);
+            .any(|token| !token.is_empty() && token.chars().all(|c| c.is_ascii_digit()))
+    };
+
+    let mut best: Option<ParsedReference> = None;
+    let mut index = 0;
+    while index < tokens.len() {
+        let mut matched: Option<(&'static str, usize)> = None;
+        let mut exact_alias = false;
+        for (alias, book) in book_aliases() {
+            if index + alias.len() > tokens.len() {
+                continue;
+            }
+            if tokens[index..index + alias.len()]
+                .iter()
+                .zip(alias.iter())
+                .all(|(left, right)| left == right)
+            {
+                matched = Some((*book, alias.len()));
+                exact_alias = true;
+                break;
+            }
+        }
+        if matched.is_none() {
+            let token = &tokens[index];
+            let rest = &tokens[index + 1..];
+            let is_filler = LEADING_FILLERS.contains(&token.as_str())
+                || matches!(
+                    token.as_str(),
+                    "chapter"
+                        | "verse"
+                        | "with"
+                        | "and"
+                        | "of"
+                        | "dot"
+                        | "colon"
+                        | "point"
+                );
+            if !is_filler && has_number(rest) {
+                if let Some(book) = fuzzy_book_for_token(token) {
+                    matched = Some((book, 1));
+                }
+            }
+        }
+
+        let Some((book, alias_len)) = matched else {
+            index += 1;
+            continue;
+        };
+        let rest = &tokens[index + alias_len..];
+        // A phrase with repeated chapter markers ("chapter four one to
+        // chapter four verse eight") uses the final chapter phrase.
+        let numeric_slice = match rest.iter().rposition(|token| token == "chapter") {
+            Some(last_chapter) => &rest[last_chapter..],
+            None => rest,
+        };
+        if exact_alias && index == 0 || has_number(numeric_slice) {
+            let numbers = extract_numbers(numeric_slice);
             let chapter = numbers.first().copied().unwrap_or(1);
             // A chapter-only reference selects its first verse so the preview
             // pane and Space-to-present work without an extra keystroke.
             let verse = numbers.get(1).copied().or(Some(1));
-            return Some(ParsedReference {
+            best = Some(ParsedReference {
                 book: (*book).to_string(),
                 chapter,
                 verse,
             });
         }
+        index += alias_len.max(1);
     }
-    None
+    best
 }
 
 fn reference_label(book: &str, chapter: i64, verse: Option<i64>) -> String {
@@ -2665,6 +2889,64 @@ mod smart_search_tests {
     #[test]
     fn quote_is_not_a_reference() {
         assert!(parse_reference("the lord is my shepherd").is_none());
+    }
+
+    #[test]
+    fn parses_spoken_deepgram_formats() {
+        let parsed =
+            parse_reference("book of Genesis one verse four").expect("reference");
+        assert_eq!(parsed.book, "Genesis");
+        assert_eq!(parsed.chapter, 1);
+        assert_eq!(parsed.verse, Some(4));
+
+        let parsed = parse_reference(
+            "the book of Matthew chapter four one to chapter four verse eight",
+        )
+        .expect("reference");
+        assert_eq!(parsed.book, "Matthew");
+        assert_eq!(parsed.chapter, 4);
+        assert_eq!(parsed.verse, Some(8));
+
+        let parsed = parse_reference(
+            "Turn with me to First Corinthians chapter five verse seventeen.",
+        )
+        .expect("reference");
+        assert_eq!(parsed.book, "1 Corinthians");
+        assert_eq!(parsed.chapter, 5);
+        assert_eq!(parsed.verse, Some(17));
+
+        let parsed =
+            parse_reference("John ch 3 vs 16").expect("reference");
+        assert_eq!(parsed.book, "John");
+        assert_eq!(parsed.chapter, 3);
+        assert_eq!(parsed.verse, Some(16));
+    }
+
+    #[test]
+    fn recovers_fuzzy_deepgram_book_names() {
+        let parsed =
+            parse_reference("leukogenesis one verse four").expect("reference");
+        assert_eq!(parsed.book, "Genesis");
+        assert_eq!(parsed.chapter, 1);
+        assert_eq!(parsed.verse, Some(4));
+
+        let parsed =
+            parse_reference("mathews chapter five verse three").expect("reference");
+        assert_eq!(parsed.book, "Matthew");
+        assert_eq!(parsed.chapter, 5);
+        assert_eq!(parsed.verse, Some(3));
+
+        let first_sentence = "So let's open our bible to the book of Matthew chapter four One to chapter four verse eight.";
+        let parsed = parse_reference(first_sentence).expect("Matthew");
+        assert_eq!(parsed.book, "Matthew");
+        assert_eq!(parsed.chapter, 4);
+        assert_eq!(parsed.verse, Some(8));
+
+        let second_sentence = "Let's look now back to the leukogenesis one verse four.";
+        let parsed = parse_reference(second_sentence).expect("Genesis");
+        assert_eq!(parsed.book, "Genesis");
+        assert_eq!(parsed.chapter, 1);
+        assert_eq!(parsed.verse, Some(4));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import type { DragEvent } from "react";
 import {
+  Check,
+  Copy,
   ListMusic,
   Loader2,
   Monitor,
@@ -10,6 +12,7 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
+import { liveRoomUrl } from "@/hooks/useBroadcast";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -99,6 +102,7 @@ export function MainOutputPanel({
   className,
 }: MainOutputPanelProps) {
   const [dropActive, setDropActive] = useState(false);
+  const [roomLinkCopied, setRoomLinkCopied] = useState(false);
   const outputHidden = blackout || !live || !payload;
   const onAir = live && !!payload && !blackout;
   const slideHasMedia =
@@ -179,10 +183,33 @@ export function MainOutputPanel({
       {roomCode ? (
         <div className="mx-3 mt-3 flex items-center justify-between gap-3 rounded-md border border-emerald-500/20 bg-emerald-500/[0.06] px-2.5 py-1.5">
           <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-emerald-300/80">
-            Congregation room
+            Room notes code
           </span>
-          <span className="font-mono text-[15px] font-bold leading-none tracking-[0.28em] text-emerald-200">
-            {roomCode}
+          <span className="flex items-center gap-2">
+            <span className="font-mono text-[15px] font-bold leading-none tracking-[0.28em] text-emerald-200">
+              {roomCode}
+            </span>
+            <button
+              type="button"
+              title="Copy live room link"
+              onClick={() => {
+                void navigator.clipboard
+                  .writeText(liveRoomUrl(roomCode))
+                  .then(() => {
+                    setRoomLinkCopied(true);
+                    window.setTimeout(() => setRoomLinkCopied(false), 1600);
+                  })
+                  .catch(() => {});
+              }}
+              className="inline-flex h-5 items-center gap-1 rounded border border-emerald-500/20 px-1.5 text-[9px] font-semibold uppercase tracking-[0.1em] text-emerald-300/80 transition-colors hover:bg-emerald-500/10 hover:text-emerald-200"
+            >
+              {roomLinkCopied ? (
+                <Check className="size-3" />
+              ) : (
+                <Copy className="size-3" />
+              )}
+              {roomLinkCopied ? "Copied" : "Link"}
+            </button>
           </span>
         </div>
       ) : null}

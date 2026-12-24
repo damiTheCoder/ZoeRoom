@@ -13,6 +13,7 @@ import unittest
 from scripture_parser import (
     extract_reference,
     extract_reference_with_metadata,
+    extract_references,
     format_reference,
 )
 
@@ -93,6 +94,36 @@ class ValidReferenceTests(unittest.TestCase):
         ("Isaiah 53:5", "Isaiah", 53, 5, 5),
         ("read Psalm 23 please", "Psalms", 23, 1, 999),
         ("turn to John 3:16 through 18", "John", 3, 16, 18),
+        # Deepgram spoken formats
+        ("book of Genesis one verse four", "Genesis", 1, 4, 4),
+        (
+            "the book of Matthew chapter four one to chapter four verse eight",
+            "Matthew",
+            4,
+            8,
+            8,
+        ),
+        (
+            "Matthew chapter four verse one to chapter four verse eight",
+            "Matthew",
+            4,
+            8,
+            8,
+        ),
+        ("John ch 3 vs 16", "John", 3, 16, 16),
+        ("John chapter 4 verse 1 to verse 8", "John", 4, 1, 8),
+        ("John chapter twenty one verse thirty one", "John", 21, 31, 31),
+        (
+            "Turn with me to First Corinthians chapter five verse seventeen.",
+            "1 Corinthians",
+            5,
+            17,
+            17,
+        ),
+        # Fuzzy book recovery
+        ("leukogenesis one verse four", "Genesis", 1, 4, 4),
+        ("mathews chapter five verse three", "Matthew", 5, 3, 3),
+        ("genisis one verse four", "Genesis", 1, 4, 4),
     ]
 
     def test_valid_cases(self):
@@ -128,6 +159,54 @@ class ValidReferenceTests(unittest.TestCase):
         self.assertEqual(result["chapter"], 8)
         self.assertEqual(result["verse_start"], 28)
         self.assertEqual(result["verse_end"], 28)
+
+    def test_deepgram_screenshot_transcript(self):
+        transcript = (
+            "So let's open our bible to the book of Matthew chapter four "
+            "One to chapter four verse eight. Okay. Let's look now back to "
+            "the leukogenesis one verse four."
+        )
+        references = extract_references(transcript)
+        self.assertEqual(
+            references,
+            [
+                {
+                    "book": "Matthew",
+                    "chapter": 4,
+                    "verse_start": 8,
+                    "verse_end": 8,
+                },
+                {
+                    "book": "Genesis",
+                    "chapter": 1,
+                    "verse_start": 4,
+                    "verse_end": 4,
+                },
+            ],
+        )
+        # Using the sentence slice for each settled turn / partial.
+        first_sentence = transcript.split(" Okay.", 1)[0]
+        second_sentence = "Let's look now back to the leukogenesis one verse four."
+        self.assertEqual(
+            extract_reference(first_sentence),
+            {
+                "book": "Matthew",
+                "chapter": 4,
+                "verse_start": 8,
+                "verse_end": 8,
+            },
+        )
+        second = extract_reference(second_sentence)
+        self.assertIsNotNone(second)
+        self.assertEqual(second["book"], "Genesis")
+        self.assertEqual(second["chapter"], 1)
+        self.assertEqual(second["verse_start"], 4)
+        self.assertEqual(second["verse_end"], 4)
+
+        # The single-reference API keeps its last-reference-wins contract.
+        last = extract_reference(transcript)
+        self.assertIsNotNone(last)
+        self.assertEqual(last["book"], "Genesis")
 
 
 class RejectionTests(unittest.TestCase):
