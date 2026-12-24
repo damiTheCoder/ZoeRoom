@@ -698,9 +698,9 @@ function App() {
     broadcastClear,
   } = useBroadcast(roomCode);
 
-  // Mirror the studio's recording state so the congregation page shows a flat
-  // line when idle and animates the waveform only while recording. The short
-  // heartbeat lets phones that join mid-service pick up the current state.
+  // Mirror the studio's recording state so the congregation page shows the
+  // waveform only while recording. The short heartbeat lets phones that join
+  // mid-service pick up the current state.
   useEffect(() => {
     broadcastRecording(recording);
     const timer = window.setInterval(() => {
