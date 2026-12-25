@@ -564,13 +564,15 @@ function App() {
     // The engine can report a range ("John 3:16-17"); resolve its first verse.
     const single = reference.replace(/(\d+)\s*[-–]\s*\d+/, "$1");
     const parsed = parseReference(single);
-    if (!parsed || parsed.verse == null) return;
+    if (!parsed) return;
 
     const book = message.book?.trim() || parsed.book;
     const chapter =
       typeof message.chapter === "number" ? message.chapter : parsed.chapter;
+    // Spoken chapter-only references ("Matthew chapter 5") resolve to the
+    // chapter's first verse so they appear and can be presented.
     const verse =
-      typeof message.verse === "number" ? message.verse : parsed.verse;
+      typeof message.verse === "number" ? message.verse : parsed.verse ?? 1;
     const text = typeof message.text === "string" ? message.text.trim() : "";
     const hasText = text.length > 0;
 

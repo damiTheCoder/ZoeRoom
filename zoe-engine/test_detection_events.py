@@ -94,6 +94,80 @@ class DetectionEventTests(unittest.TestCase):
         self.assertEqual(state.sent, 0)
         self.assertEqual(self.references, [])
 
+    def test_chapter_only_detection_resolves_to_opening_verse(self):
+        spoken = "let's open our bible to the book of Matthew chapter nine"
+        events = []
+        with patch.object(
+            main.bridge, "broadcast", side_effect=events.append
+        ), patch.object(
+            main.PARAPHRASE_MATCHER,
+            "verse_text",
+            side_effect=lambda book, chapter, verse: (
+                f"{book} {chapter}:{verse} opening verse"
+            ),
+        ), patch.object(
+            main.PARAPHRASE_MATCHER,
+            "status",
+            return_value={
+                "translation": "eng-kjv2006",
+                "ready": True,
+                "verses": 31102,
+            },
+        ):
+            self.run_update(
+                [(word, 0.97) for word in spoken.split()]
+            )
+
+        detection = next(
+            event
+            for event in events
+            if event.get("type") == "DETECTION"
+        )
+        self.assertEqual(detection["reference"], "Matthew 9")
+        self.assertEqual(detection["kind"], "reference")
+        self.assertEqual(detection["book"], "Matthew")
+        self.assertEqual(detection["chapter"], 9)
+        self.assertEqual(detection["verse"], 1)
+        self.assertEqual(detection["text"], "Matthew 9:1 opening verse")
+        self.assertEqual(detection["translation"], "eng-kjv2006")
+
+    def test_spoken_matthew_chapters_produce_verse_payloads(self):
+        for spoken, chapter in (
+            (
+                "let's open our bible to the book of Matthew chapter five",
+                5,
+            ),
+            ("Matthew chapter five", 5),
+            ("The book of Matthew chapter nine", 9),
+        ):
+            with self.subTest(spoken=spoken):
+                events = []
+                self.detections.clear()
+                with patch.object(
+                    main.bridge, "broadcast", side_effect=events.append
+                ), patch.object(
+                    main.PARAPHRASE_MATCHER,
+                    "verse_text",
+                    side_effect=lambda book, ch, verse: (
+                        f"{book} {ch}:{verse} text"
+                    ),
+                ):
+                    self.run_update(
+                        [(word, 0.97) for word in spoken.split()]
+                    )
+                detection = next(
+                    event
+                    for event in events
+                    if event.get("type") == "DETECTION"
+                )
+                self.assertEqual(detection["reference"], f"Matthew {chapter}")
+                self.assertEqual(detection["book"], "Matthew")
+                self.assertEqual(detection["chapter"], chapter)
+                self.assertEqual(detection["verse"], 1)
+                self.assertEqual(
+                    detection["text"], f"Matthew {chapter}:1 text"
+                )
+
     def test_low_confidence_reference_is_reported_but_not_queued(self):
         state = self.run_update(
             [("John", 0.90), ("three", 0.72), ("sixteen", 0.70)]

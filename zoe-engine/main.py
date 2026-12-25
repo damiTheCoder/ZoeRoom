@@ -351,12 +351,10 @@ def _detection_verse_fields(reference: Optional[str]) -> dict:
     book = match.group(1).strip()
     chapter = int(match.group(2))
     verse_group = match.group(3)
-    fields = {"book": book, "chapter": chapter}
-    if verse_group is None:
-        return fields
-
-    verse = int(verse_group)
-    fields["verse"] = verse
+    # Chapter-only references resolve to the chapter's opening verse so the
+    # studio can show and present them instead of dropping the detection.
+    verse = int(verse_group) if verse_group is not None else 1
+    fields = {"book": book, "chapter": chapter, "verse": verse}
     text = PARAPHRASE_MATCHER.verse_text(book, chapter, verse)
     if text:
         fields["text"] = text
