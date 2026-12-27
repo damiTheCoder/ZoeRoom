@@ -59,7 +59,7 @@ CANONICAL_BOOKS: Tuple[str, ...] = (
 # Abbreviations keyed by the *base* name (without a numeric prefix).
 _BASE_ABBREVIATIONS: Dict[str, List[str]] = {
     "genesis": ["gen"],
-    "exodus": ["ex", "exo"],
+    "exodus": ["ex", "exo", "exod"],
     "leviticus": ["lev"],
     "numbers": ["num"],
     "deuteronomy": ["deut", "dt"],

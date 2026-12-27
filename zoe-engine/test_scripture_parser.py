@@ -73,6 +73,7 @@ class ValidReferenceTests(unittest.TestCase):
         ("jn 3:16", "John", 3, 16, 16),
         ("Jhn 3:16", "John", 3, 16, 16),
         ("Matt 5:3", "Matthew", 5, 3, 3),
+        ("Exod 20:1", "Exodus", 20, 1, 1),
         ("Gen one one", "Genesis", 1, 1, 1),
         ("ps 23 1", "Psalms", 23, 1, 1),
         ("Psalm 23:1", "Psalms", 23, 1, 1),
